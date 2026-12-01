@@ -88,6 +88,8 @@ func countdown_active() -> bool
   AC 的 `turboWastegate` / 表盘贴图系列。
 - 刹车分配（BB）页没做：`VehicleSpec` 没有可调刹车分配量。
 - 素材许可证只允许本地自用，见 `styles/gt7/assets/README.md`。
+- GT7 风格**代码**不单独授权，随项目整体许可（仓库当前未声明 LICENSE，
+  默认保留所有权利）；公开构建请用 `--hud classic`。
 
 ## 经典风格（`styles/classic/`）
 

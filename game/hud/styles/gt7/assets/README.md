@@ -24,3 +24,8 @@ cp -R "$SRC/fonts" "$SRC/img" "$SRC/sounds" game/hud/styles/gt7/assets/
 ```bash
 python3 scripts/build.py apk --hud classic   # 打包经典 HUD，gt7 目录整体排除
 ```
+
+> GT7 风格**代码**（`../*.gd`）不单独授权，随项目整体许可（仓库当前没有根
+> LICENSE，默认保留所有权利）。上游素材的来源与限制见
+> [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与
+> [`LICENSE.GT7-HUD.txt`](LICENSE.GT7-HUD.txt)；这两份是**来源声明**，不是分发授权。
