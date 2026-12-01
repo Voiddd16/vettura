@@ -1,12 +1,20 @@
-# 平台相关的 cargo 配置（主机构建不受影响）。
+# 仓库级 cargo 配置：对根目录下所有独立 crate 生效。
 #
+# 1. 共享编译缓存：所有独立工程（kn5/、ext/sim/、tools/* …）共用根 `target/`，
+#    避免 godot / godot-ffi / oxijolt 这类重依赖被每个工程各编一遍。
+#    这里只是缓存复用，不产生任何代码依赖；想彻底隔离，删掉下面 [build] 即可。
+# 2. Android 链接参数（见下）。
+[build]
+# 相对本文件所在目录（仓库根）解析。
+target-dir = "target"
+
 # Android 必须显式写上 libc++ 依赖：Godot 的 Android 导出模板自带
 # libc++_shared.so，但 Rust 的 linker wrapper 默认不会把 DT_NEEDED 补上，
 # 于是 .so 里一堆 libc++abi 符号（__cxa_pure_virtual、__cxa_guard_* …）
 # 处于"未解析但不声明依赖"的状态。GDExtension 在引擎初始化早期被 dlopen 时，
 # 链接器不会为它加载 libc++_shared.so，直接：
 #
-#   ERROR: Can't open dynamic library: .../libvettura_native.so.
+#   ERROR: Can't open dynamic library: .../libvettura_*.so.
 #   Error: dlopen failed: cannot locate symbol "__cxa_pure_virtual" ...
 #
 # 加 `-lc++_shared` 是为了让 DT_NEEDED 出现，dlopen 时自动加载模板里那份，

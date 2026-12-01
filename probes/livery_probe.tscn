@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://probes/livery_probe.gd" id="1_livery"]
+
+[node name="LiveryProbe" type="Node3D"]
+script = ExtResource("1_livery")

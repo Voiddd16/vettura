@@ -1,0 +1,23 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.7"
+reloadable = true
+
+; Vettura 视觉兼容扩展（AcVisualCompat）。
+[libraries]
+macos = "res://target/debug/libvettura_ext_render.dylib"
+macos.arm64 = "res://target/debug/libvettura_ext_render.dylib"
+macos.x86_64 = "res://target/debug/libvettura_ext_render.dylib"
+macos.release = "res://target/release/libvettura_ext_render.dylib"
+macos.arm64.release = "res://target/release/libvettura_ext_render.dylib"
+macos.x86_64.release = "res://target/release/libvettura_ext_render.dylib"
+linux.x86_64 = "res://target/debug/libvettura_ext_render.so"
+linux.x86_64.release = "res://target/release/libvettura_ext_render.so"
+windows.x86_64 = "res://target/debug/vettura_ext_render.dll"
+windows.x86_64.release = "res://target/release/vettura_ext_render.dll"
+android.arm64 = "res://target/android/arm64-v8a/libvettura_ext_render.so"
+android.arm64.release = "res://target/android/arm64-v8a/libvettura_ext_render.so"
+android.x86_64 = "res://target/android/x86_64/libvettura_ext_render.so"
+android.x86_64.release = "res://target/android/x86_64/libvettura_ext_render.so"
+android.arm32 = "res://target/android/armeabi-v7a/libvettura_ext_render.so"
+android.arm32.release = "res://target/android/armeabi-v7a/libvettura_ext_render.so"

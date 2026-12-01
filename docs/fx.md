@@ -24,7 +24,7 @@ FxManager                           ▼
   ├─ 生命周期                    ├─ snapshot
   └─ 兼容报告                    └─ warnings
 
-gdext/src/fx（后续）
+ext/render/src/fx（后续）
   └─ 把 FxReport 的状态接成 Godot 材质/灯光/粒子/SubViewport
 ```
 
@@ -166,14 +166,14 @@ Off < Low < Medium < High < Ultra
 4. 在 `builtin_definitions()` 注册；
 5. 加测试：启用、依赖、质量门槛、快照；
 6. 如果需要 ext_config，在 `ExtConfigKind` / resolver 增加映射；
-7. 在渲染桥（`gdext/src/fx`）实现对应 pass/材质/粒子；
+7. 在渲染桥（`ext/render/src/fx`）实现对应 pass/材质/粒子；
 8. 在 `docs/fx.md` 增加模块说明。
 
 新增模块不应修改核心渲染代码，也不应绕过 `FxManager` 的预算/质量协商。
 
 ## 8. 后续渲染桥
 
-`gdext/src/fx` 计划提供：
+`ext/render/src/fx` 计划提供：
 
 - `FxNode`：场景节点，持有 `FxManager`；
 - `FxRenderBridge`：把 `FxReport` 状态映射到 Godot 材质/灯光/粒子；

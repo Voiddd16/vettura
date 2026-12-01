@@ -1,0 +1,29 @@
+[package]
+name = "vettura-ext-kn5"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Vettura KN5 GDExtension: Kn5File resource and Kn5SceneBuilder"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_ext_kn5"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glam = { version = "0.34", features = ["serde"] }
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+vettura-godot-common = { path = "../../godot/common" }
+vettura-godot-kn5 = { path = "../../godot/kn5" }
+vettura-kn5 = { path = "../../kn5" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

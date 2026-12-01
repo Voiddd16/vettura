@@ -31,7 +31,7 @@ let state = sim.backend().state();    // 读位姿/车轮状态
 ## 边界（不放入）
 
 - AC 字段名与解析（`assets/physics_mapping.rs`）——SI 转换发生在该资产边界；
-- 渲染与 Godot 资源（`gdext/`）；
+- 渲染与 Godot 资源（`probes/`）；
 - 赛道碰撞与多车世界（`world/`，Jolt 侧）；赛道数据在 `track/`；
 - 文件 IO：核心不读文件，输入由上层构造好结构体传入；
 - Godot 类型。
@@ -39,8 +39,8 @@ let state = sim.backend().state();    // 读位姿/车轮状态
 ## 验证
 
 ```bash
-cargo test -p vettura-physics
-cargo build -p vettura-physics --features chrono    # 需 third_party/chrono（见其 README）
+cargo test --manifest-path physics/Cargo.toml
+cargo build --manifest-path physics/Cargo.toml --features chrono    # 需 third_party/chrono（见其 README）
 ```
 
 确定性：同输入 ⇒ 位级一致状态（`identical_inputs_produce_bit_identical_states`）。

@@ -6,7 +6,12 @@
     cd scripts
     python3 fetch_fmod.py                 # 拉取当前平台
     python3 fetch_fmod.py --all           # 拉取 macOS / Windows / Linux
+    python3 fetch_fmod.py --android       # 拉取 Android（arm64-v8a + x86_64）
     python3 fetch_fmod.py --extract-only  # 已下载过，只重新解压
+
+Android 与桌面不同：SDK 里每个 ABI 一套 `.so`，所以运行期缓存按 ABI 分目录
+（`runtime/android/<abi>/`）；Distance Filter 插件用 NDK 的 clang++ 编，
+没有 NDK 时跳过（只影响引用外部 bus 的老 AC bank）。
 
 凭证来源（二选一）：
   1) 仓库根目录的本地文件 `.fmod.env`（已 gitignore，禁止提交）
@@ -14,7 +19,9 @@
 
 产物目录（gitignore，禁止提交）：
   <repo>/.cache/fmod/archives/       # 安装包
-  <repo>/.cache/fmod/unpacked/<os>/  # 解压后的 SDK
+  <repo>/.cache/fmod/unpacked/<os>/  # 解压后的 SDK（android 也是这一个目录）
+  <repo>/.cache/fmod/runtime/<os>/   # 桌面：动态库平铺
+  <repo>/.cache/fmod/runtime/android/<abi>/  # Android：每个 ABI 一套
   <repo>/.cache/fmod_sdk.json        # build.rs 可直接读取的定位文件
 """
 
@@ -63,6 +70,40 @@ PLATFORMS = {
         "file": "fmodstudioapi{version}linux.tar.gz",
         "ext": "tar.gz",
     },
+    # Android 只有 tar.gz（没有安装器），解压后 `api/{core,studio}/lib/<abi>/`。
+    "android": {
+        "path": "files/fmodstudio/api/Android/",
+        "file": "fmodstudioapi{version}android.tar.gz",
+        "ext": "tar.gz",
+    },
+}
+
+# 桌面平台（`--all` 覆盖的范围）；Android 需要显式 `--android`。
+DESKTOP_PLATFORMS = ("windows", "macos", "linux")
+
+# 本工程实际导出的 ABI（oxijolt-sys 只支持 64 位，见 export_presets.cfg）。
+ANDROID_ABIS = ("arm64-v8a", "x86_64")
+
+# Rust target arch → Android ABI 目录名。
+ABI_BY_ARCH = {
+    "aarch64": "arm64-v8a",
+    "arm64": "arm64-v8a",
+    "arm64-v8a": "arm64-v8a",
+    "arm": "armeabi-v7a",
+    "armv7": "armeabi-v7a",
+    "armeabi-v7a": "armeabi-v7a",
+    "x86_64": "x86_64",
+    "x64": "x86_64",
+    "x86": "x86",
+    "i686": "x86",
+}
+
+# NDK clang 前缀；与 scripts/android.py 的 ABIS 保持一致（API 24）。
+NDK_CLANG_PREFIX = {
+    "arm64-v8a": "aarch64-linux-android",
+    "armeabi-v7a": "armv7a-linux-androideabi",
+    "x86_64": "x86_64-linux-android",
+    "x86": "i686-linux-android",
 }
 
 # 每个平台运行期必须随游戏分发的动态库（发行版默认 release 命名）。
@@ -70,17 +111,20 @@ RELEASE_LIBRARIES = {
     "windows": ["fmod.dll", "fmodstudio.dll"],
     "macos": ["libfmod.dylib", "libfmodstudio.dylib"],
     "linux": ["libfmod.so", "libfmodstudio.so"],
+    "android": ["libfmod.so", "libfmodstudio.so"],
 }
 DEBUG_LIBRARIES = {
     "windows": ["fmodL.dll", "fmodstudioL.dll"],
     "macos": ["libfmodL.dylib", "libfmodstudioL.dylib"],
     "linux": ["libfmodL.so", "libfmodstudioL.so"],
+    "android": ["libfmodL.so", "libfmodstudioL.so"],
 }
 # AC/mod 老 bank 依赖的 DSP 插件；Windows 二进制需要 MSVC，本机脚本不编。
 PLUGIN_NAME = {
     "windows": "fmod_distance_filter.dll",
     "macos": "libfmod_distance_filter.dylib",
     "linux": "libfmod_distance_filter.so",
+    "android": "libfmod_distance_filter.so",
 }
 
 
@@ -92,8 +136,22 @@ def expected_libraries(plat: str, profile: str = "release") -> list[str]:
     return names
 
 
-def runtime_dir_for(cache: Path, plat: str) -> Path:
-    return cache / "runtime" / plat
+def runtime_dir_for(cache: Path, plat: str, abi: str | None = None) -> Path:
+    """运行期动态库目录。
+
+    Android 一个 ABI 一套 `.so`（同名文件不能平铺），所以多一层 `<abi>/`；
+    其它平台仍是一层平铺。
+    """
+    base = cache / "runtime" / plat
+    return base / abi if abi else base
+
+
+def android_abi(arch: str | None) -> str | None:
+    """把 `arm64` / `aarch64` / `x86_64` 归一化成 Android ABI 目录名。"""
+    if not arch:
+        return None
+    key = arch.strip().lower()
+    return ABI_BY_ARCH.get(key, key)
 
 
 def repo_root() -> Path:
@@ -294,11 +352,20 @@ def fetch_platform(
 
 
 def runtime_ready(plat: str, cache: Path) -> bool:
-    """`.cache/fmod/runtime/<plat>` 是否已经齐了发行 + 调试运行期动态库。"""
+    """运行期目录是否已经齐了发行 + 调试动态库。
+
+    Android 要求每个 ABI 目录都齐（缺一个就重新收集，避免只打了一半）。
+    """
+    needed = expected_libraries(plat, "both")
+    if plat == "android":
+        return all(
+            all((runtime_dir_for(cache, plat, abi) / name).is_file() for name in needed)
+            for abi in ANDROID_ABIS
+        )
     runtime = runtime_dir_for(cache, plat)
     if not runtime.is_dir():
         return False
-    return all((runtime / name).is_file() for name in expected_libraries(plat, "both"))
+    return all((runtime / name).is_file() for name in needed)
 
 
 def unpacked_api(plat: str, cache: Path) -> Path | None:
@@ -306,17 +373,85 @@ def unpacked_api(plat: str, cache: Path) -> Path | None:
     return find_api(cache / "unpacked" / plat)
 
 
-def build_plugin(api_dir: Path, plat: str, runtime_dir: Path) -> str:
+def android_ndk() -> Path | None:
+    """定位 NDK：环境变量优先，其次 Android SDK 下最新的 `ndk/<版本>`。"""
+    for key in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"):
+        value = os.environ.get(key)
+        if value and Path(value).is_dir():
+            return Path(value)
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    roots = [Path(sdk)] if sdk else []
+    roots.append(Path.home() / "Library" / "Android" / "sdk")
+    roots.append(Path.home() / "Android" / "sdk")
+    for root in roots:
+        ndk_root = root / "ndk"
+        if not ndk_root.is_dir():
+            continue
+        versions = sorted((path for path in ndk_root.iterdir() if path.is_dir()), reverse=True)
+        if versions:
+            return versions[0]
+    return None
+
+
+def find_plugin_source(api_dir: Path) -> Path | None:
+    """定位 `fmod_distance_filter.cpp`。
+
+    Android 安装包里**没有** `examples/plugins`（只给 inc/lib），所以缺源码时去
+    其它平台解压出来的同版本 SDK 里找——插件源码是纯 C++，与平台无关，用 NDK
+    的 clang++ 编出来就是 Android 版。
+    """
+    direct = api_dir / "core" / "examples" / "plugins" / "fmod_distance_filter.cpp"
+    if direct.is_file():
+        return direct
+    for parent in api_dir.parents:
+        if parent.name == "unpacked":
+            for candidate in sorted(parent.rglob("fmod_distance_filter.cpp")):
+                return candidate
+            break
+    return None
+
+
+def build_plugin(api_dir: Path, plat: str, runtime_dir: Path, abi: str | None = None) -> str:
     """编译 AC/mod bank 可能依赖的 FMOD Distance Filter DSP 插件，返回产物路径。
 
     只能在**目标平台本机**编译：在 macOS 上给 Linux/Windows 编出来的二进制没法用，
-    这种情况只提示，由 CI 或对应平台的机器补。
+    这种情况只提示，由 CI 或对应平台的机器补。Android 例外——NDK 的 clang 本来就
+    是交叉编译器，宿主机上有 NDK 就能编（每个 ABI 一份）。
     """
-    source = api_dir / "core" / "examples" / "plugins" / "fmod_distance_filter.cpp"
     include = api_dir / "core" / "inc"
     target = runtime_dir / PLUGIN_NAME[plat]
-    if not source.is_file():
-        sys.exit(f"SDK 里缺少 fmod_distance_filter.cpp：{source}")
+    source = find_plugin_source(api_dir)
+    if source is None:
+        print(f"[warn] 找不到 fmod_distance_filter.cpp：跳过 {plat} DSP 插件编译")
+        return str(target)
+
+    if plat == "android":
+        ndk = android_ndk()
+        if ndk is None:
+            print(f"[warn] 找不到 Android NDK：跳过 {abi} DSP 插件编译"
+                  "（需要插件时设 ANDROID_NDK_HOME 后重跑）")
+            return str(target)
+        host = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
+        prefix = NDK_CLANG_PREFIX[abi or "arm64-v8a"]
+        compiler = ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"{prefix}24-clang++"
+        if not compiler.is_file():
+            print(f"[warn] NDK 里没有 {compiler.name}：跳过 {abi} DSP 插件编译")
+            return str(target)
+        command = [
+            str(compiler),
+            "-std=c++17",
+            "-O2",
+            "-fPIC",
+            "-shared",
+            f"-I{include}",
+            str(source),
+            "-o",
+            str(target),
+        ]
+        print(f"[build] {' '.join(command)}")
+        subprocess.run(command, check=True)
+        print(f"[ok] {abi} DSP plugin: {target}")
+        return str(target)
 
     if host_platform() != plat:
         print(f"[warn] 跨平台打包：跳过 {plat} DSP 插件编译（需在 {plat} 上执行）")
@@ -402,11 +537,20 @@ def arch_candidates(plat: str) -> list[str]:
     return seen
 
 
+# 动态库/静态库的真实后缀；Android SDK 的 `api/core/lib/` 里还躺着 `fmod.jar`，
+# 不能靠"名字以 fmod 开头"判断（否则会把只有 jar 的目录当成库目录）。
+LIBRARY_SUFFIXES = (".so", ".dylib", ".dll", ".lib", ".a")
+
+
+def is_library_file(path: Path) -> bool:
+    return path.is_file() and path.name.lower().endswith(LIBRARY_SUFFIXES)
+
+
 def lib_root(base: Path, candidates: list[str]) -> Path | None:
     """动态库实际所在目录：直接放在 lib/ 或 lib/<arch>/，按架构挑选。"""
     if not base.is_dir():
         return None
-    if any(path.is_file() and path.name.lower().startswith(("fmod", "libfmod")) for path in base.iterdir()):
+    if any(is_library_file(path) for path in base.iterdir()):
         return base
 
     arch_dirs = sorted(path for path in base.iterdir() if path.is_dir())
@@ -419,12 +563,38 @@ def lib_root(base: Path, candidates: list[str]) -> Path | None:
     return arch_dirs[0]
 
 
+def collect_android_runtime(api_dir: Path, cache: Path, abis: list[str], plugin: bool = True) -> str:
+    """按 ABI 收集 Android 运行期 `.so`（每个 ABI 一个子目录）。"""
+    root = runtime_dir_for(cache, "android")
+    for abi in abis:
+        abi_dir = root / abi
+        abi_dir.mkdir(parents=True, exist_ok=True)
+        for api in ("core", "studio"):
+            source_dir = api_dir / api / "lib" / abi
+            if not source_dir.is_dir():
+                sys.exit(f"Android SDK 里缺少 {api}/lib/{abi}：{source_dir}")
+            for library in sorted(source_dir.iterdir()):
+                if is_library_file(library):
+                    shutil.copy2(library, abi_dir / library.name)
+        missing = [name for name in expected_libraries("android", "both") if not (abi_dir / name).is_file()]
+        if missing:
+            sys.exit(f"Android runtime {abi} 缺少 {missing}")
+        if plugin:
+            build_plugin(api_dir, "android", abi_dir, abi=abi)
+        print(f"[ok] android {abi}: {abi_dir}")
+    return str(root.resolve())
+
+
 def collect_runtime(api_dir: Path, plat: str, cache: Path, arch: str | None = None) -> str:
     """把动态库复制到无空格路径，供 Rust build.rs 链接、rpath 与打包使用。
 
     `arch` 用于跨平台打包：Windows/Linux SDK 里每个架构一套库，必须选对，
-    否则会把 arm64 的 dll 当成 x64 发出去。
+    否则会把 arm64 的 dll 当成 x64 发出去。Android 里它就是 ABI 名。
     """
+    if plat == "android":
+        abi = android_abi(arch)
+        return collect_android_runtime(api_dir, cache, [abi] if abi else list(ANDROID_ABIS))
+
     runtime_dir = runtime_dir_for(cache, plat)
     runtime_dir.mkdir(parents=True, exist_ok=True)
 
@@ -435,7 +605,7 @@ def collect_runtime(api_dir: Path, plat: str, cache: Path, arch: str | None = No
     for root in [root for root in roots if root is not None]:
         print(f"[lib] {root.relative_to(api_dir)}")
         for library in sorted(root.iterdir()):
-            if library.is_file():
+            if is_library_file(library):
                 shutil.copy2(library, runtime_dir / library.name)
                 copied.add(library.name)
 
@@ -470,9 +640,10 @@ def host_platform() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fetch the pinned FMOD Engine SDK")
-    parser.add_argument("--all", action="store_true", help="拉取全部三个平台")
+    parser.add_argument("--all", action="store_true", help="拉取桌面三个平台（macOS / Windows / Linux）")
+    parser.add_argument("--android", action="store_true", help="拉取 Android SDK（arm64-v8a + x86_64）")
     parser.add_argument("--extract-only", action="store_true", help="跳过下载，只重新解压")
-    parser.add_argument("--arch", help="指定 lib/<arch>/（跨平台打包用，默认按宿主机）")
+    parser.add_argument("--arch", help="指定 lib/<arch>/ 或 Android ABI（跨平台打包用，默认按宿主机）")
     args = parser.parse_args()
 
     user, password = load_credentials()
@@ -484,7 +655,12 @@ def main() -> int:
     if version != DEFAULT_VERSION:
         print(f"警告：当前锁定版本是 {DEFAULT_VERSION}，正在拉取覆盖版本 {version}。", file=sys.stderr)
 
-    plats = list(PLATFORMS) if args.all else [host_platform()]
+    if args.all:
+        plats = list(DESKTOP_PLATFORMS)
+    else:
+        plats = [host_platform()]
+    if args.android and "android" not in plats:
+        plats.append("android")
     token = None if args.extract_only else login(user, password)
 
     results: dict[str, str] = {}
@@ -511,7 +687,7 @@ def main() -> int:
 
     write_sdk_json(results, version, runtimes)
     print(f"[ok] SDK 定位文件：{cache / 'fmod_sdk.json'}")
-    print("[next] 构建 vettura-audio：cargo build -p vettura-audio --features fmod")
+    print("[next] 构建 audio 扩展：cargo build --manifest-path ext/audio/Cargo.toml --features fmod")
     return 0
 
 

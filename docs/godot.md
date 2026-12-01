@@ -5,26 +5,30 @@
 - Godot 4.7（工程 `project.godot` 使用 4.7.2）
 - `godot` crate 0.5.5，feature `api-4-7`
 - `godot` crate 额外启用 `register-docs`，用于把 Rust 文档注释发布到 Godot 编辑器
-- 扩展产物：`libvettura_native.dylib`（macOS）
+- 扩展产物：4 个 `libvettura_ext_*.dylib`（macOS），各由一个 `.gdextension` 加载
 
 ## 构建
 
-Rust workspace 就在本 Godot 工程根目录（每个 crate 一个顶层目录，`gdext/` 是
-GDExtension 桥接层）：
+没有 cargo workspace：每个 crate 是独立工程，kn5 / sim / audio / render 各出一个
+扩展，扩展之间零依赖。
 
 ```bash
-cargo build -p vettura-godot            # 产物 target/debug/libvettura_native.dylib
-cargo build -p vettura-godot --features fmod   # 接真机 FMOD 声音
+python3 scripts/build.py host            # 构建 4 个扩展 -> target/debug/libvettura_ext_*.dylib
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真机 FMOD 声音
 ```
 
 产物：
 
 ```
-target/debug/libvettura_native.dylib
+target/debug/libvettura_ext_kn5.dylib     # Kn5File / Kn5SceneBuilder
+target/debug/libvettura_ext_sim.dylib     # AcCar / VehicleBody / WorldBody / VetturaLogger
+target/debug/libvettura_ext_audio.dylib   # FmodSystem
+target/debug/libvettura_ext_render.dylib  # AcVisualCompat
 ```
 
-`gdext/vettura_native.gdextension` 已配置（注意 Rust 包名是 `vettura-godot`，
-目录名是 `gdext/`，库名是 `libvettura_native`）：
+每个扩展一个描述文件：`ext/kn5/vettura_kn5.gdextension`、
+`ext/sim/vettura_sim.gdextension`、`ext/audio/vettura_audio.gdextension`、
+`ext/render/vettura_render.gdextension`。格式一致（库名不同）：
 
 ```ini
 [configuration]
@@ -33,39 +37,39 @@ compatibility_minimum = "4.7"
 reloadable = true
 
 [libraries]
-macos = "res://target/debug/libvettura_native.dylib"
-linux.x86_64 = "res://target/debug/libvettura_native.so"
-windows.x86_64 = "res://target/debug/vettura_native.dll"
+macos = "res://target/debug/libvettura_ext_kn5.dylib"
+linux.x86_64 = "res://target/debug/libvettura_ext_kn5.so"
+windows.x86_64 = "res://target/debug/vettura_ext_kn5.dll"
 ```
 
-`.gdextension` 里的路径相对本工程根目录解析，workspace 根就是工程根，所以
-`res://target/...` 直接可用；Godot 4.3 起 macOS 平台按架构细分
-feature tag（`macos` / `macos.arm64` / `macos.x86_64`），所以几种写法都列了出来。
-`target/` 里有 `.gdignore`，Godot 的资源系统会整目录跳过，不会去导入构建产物。
+`.gdextension` 里的路径相对本工程根目录解析，所以 `res://target/...` 直接可用；
+Godot 4.3 起 macOS 平台按架构细分 feature tag（`macos` / `macos.arm64` /
+`macos.x86_64`），所以几种写法都列了出来。`target/` 里有 `.gdignore`，Godot 的
+资源系统会整目录跳过，不会去导入构建产物。
 
 ## 主项目接入（已就位）
 
 Rust 代码已经在工程里，不需要额外链接步骤：
 
 ```bash
-cargo build -p vettura-godot
-godot --headless --path . res://gdext/baseline.tscn
+python3 scripts/build.py host
+godot --headless --path . res://probes/baseline.tscn
 ```
 
 `baseline.tscn` 是主项目接入冒烟：加载 Daytona `roadcourse`，从
 `cim_2008_ferrari` 生成真实规格车辆，全油门 20 秒，输出
 `[baseline] ... PASS` 并以退出码 `0` 结束。失败会 `push_error` + `quit(1)`。
 
-> `.godot/extension_list.cfg` 记录已加载的扩展，内容应至少包含：
-> `res://gdext/vettura_native.gdextension`。改了 `.gdextension` 位置后在编辑器里
-> 重新打开一次工程即可。
+> `.godot/extension_list.cfg` 记录已加载的扩展，内容应包含 4 行：
+> `res://ext/kn5/vettura_kn5.gdextension`、`res://ext/sim/vettura_sim.gdextension`、
+> `res://ext/audio/vettura_audio.gdextension`、`res://ext/render/vettura_render.gdextension`。
+> 改了 `.gdextension` 位置后在编辑器里重新打开一次工程即可。
 
 ## 编辑器代码提示与文档
 
-本 workspace 已经为 `godot` crate 启用了 `register-docs`：
+各扩展的 `Cargo.toml` 都为 `godot` crate 启用了 `register-docs`：
 
 ```toml
-# 根 Cargo.toml
 godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
 ```
 
@@ -105,7 +109,7 @@ impl Kn5File {
 修改 Rust 文档注释后必须重新编译扩展，然后让 Godot 重新加载：
 
 ```bash
-cargo build -p vettura-godot
+python3 scripts/build.py host
 ```
 
 如果编辑器没有立即刷新脚本补全，可以重启 Godot，或用：
@@ -148,7 +152,7 @@ if kn5.load("res://cars/my_car.kn5"):
 - KN5 里标记为不可见的节点及其子树默认跳过；`instantiate_with_options()` 可以
   保留它们（`visible = false`），Physics 层仍可用 `find_child()` 找挂点；
 - 部分车模同时带 `WINDOWS`（车外玻璃）和 `WIND_IN`（车内挡风玻璃覆盖层），
-  后者常与前者几何完全重复。两层半透明 + 折射叠加会在座舱视角产生双影，
+  后者常与前者几何完全重复。过去两层半透明 + 折射叠加会在座舱视角产生双影，
   构建期检测到同名/同几何的 `WIND_IN` 会直接跳过（992 GT3 R 实测）；
 - KN5 的多级 LOD 是独立节点（`*_lodHI*`/`*_lodLOW*`、`*_LOW`）。我们没有
   运行时 LOD 替换，会保留主 LOD（`lod_in == 0`）并跳过 AABB 重合的低 LOD；
@@ -272,7 +276,7 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
 3. **贴图**
    - 内嵌 DDS 原样交给 `Image::load_dds_from_buffer`；解码结果按贴图名缓存；
    - **KN5 导出器的 DDS 头千奇百怪**，Godot 会整张贴图拒绝。修复链按顺序试
-     （`gdext/src/kn5/texture.rs`，每一级都拿 Daytona/F1 2008 真实贴图验过）：
+     （`godot/kn5/src/texture.rs`，每一级都拿 Daytona/F1 2008 真实贴图验过）：
      0. 修自相矛盾的头（flags 没声明 PITCH/LINEARSIZE、值却非零 —— Daytona
         274 张里 42 张，看台/人群因此全黑）；
      1. 原样加载（完整链的保留压缩格式与原有 mip，省显存）；
@@ -294,7 +298,7 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
    - **显存与平台**：修复链的 RGBA8 贴图按平台重压缩（桌面 S3TC / 移动 ETC2）；
      移动端超过 1024 边的贴图等比降采样，桌面保持原尺寸。原样加载成功的 DDS
      保留原压缩格式。
-   - **静态网格合并**（`gdext/src/kn5/merge.rs`）：加载完赛道视觉模型后按
+   - **静态网格合并**（`godot/kn5/src/merge.rs`）：加载完赛道视觉模型后按
      「材质 + 200 m 空间块」合并 `MeshInstance3D`，Daytona 从 2008 个网格压到
      773 个批次（draw call 高速时约减半），同时保留空间剔除。湿路面层/蒙皮/
      半透明/隐藏节点不合并。
@@ -303,9 +307,9 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
      按 `lod_out` 裁掉就是整块网格消失——Daytona 看台分层 `gar_*_KSLAYER4`
      的 `lod_out=400` 会让 400 m 外观众席下半截消失、看起来悬空。字段保留
      解析，但不参与渲染裁剪。
-   - **按平台画质**（`gdext/weather_visuals.gd`）：桌面 MSAA 4x + 8x 各向异性，
+   - **按平台画质**（`probes/weather_visuals.gd`）：桌面 MSAA 4x + 8x 各向异性，
      移动端 MSAA 关 + 4x 各向异性。
-   - **跨文件贴图去重**（`gdext/src/kn5/cache.rs`）：按内容哈希共享
+   - **跨文件贴图去重**（`godot/kn5/src/cache.rs`）：按内容哈希共享
      `ImageTexture`，赛道模组把同一张图嵌进多个 KN5 时只解一次（Nürburgring
      310 张里 60 张命中，加载时间减半）。去重表持有强引用，必须在
      `on_stage_deinit` 里清空——否则退出时在已销毁的引擎上析构 `Gd` 会崩。
@@ -334,7 +338,7 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
      环境反射发亮，映射成 metal + 低 roughness。
 
    终点线（`startfinishline` → `sfline.dds`）需要两个特判：它的网格与路面**完全
-   共面**（AABB 相同），`gdext/src/kn5/mesh.rs` 沿局部 Y 微抬 4 mm（2 cm 过大，会
+   共面**（AABB 相同），`godot/kn5/src/mesh.rs` 沿局部 Y 微抬 4 mm（2 cm 过大，会
    把黑格挡掉）；它的 `ksDiffuse = 0.3` 在 AC 的 `ksMultilayer` shader 里是多层
    混合权重而不是 albedo 系数，`convert.rs` 对该材质固定 albedo = 1.0，否则白格
    变灰、黑格被偏蓝环境光染成深蓝。`is_start_finish_material()` 按材质名匹配
@@ -353,12 +357,12 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
      `sun_disc_intensity` / `fog_color` 这类 3.x/早期 4.x 属性在 4.7 不存在，分别
      用 `energy_multiplier` / `fog_light_color`。
 
-7. **天气视觉系统**（`gdext/weather_visuals.gd` + `.tscn`）：把 `vettura-track` 的
+7. **天气视觉系统**（`probes/weather_visuals.gd` + `.tscn`）：把 `vettura-track` 的
    `Weather` 物理参数映射成画面——晴/阴天色与太阳强度、雾、`GPUParticles3D` 雨丝
    （跟随相机）、以及**干湿路面层切换**。最后一点也是“赛道起点地面闪烁”的根因：
    AC 赛道 KN5 把干/湿两套路面放在**完全相同的坐标**上（Daytona 有 396 个
    `_WET` 网格），以前两套全画 → 终点线前方路面在移动时剧烈闪烁（z-fighting）。
-   现在 `gdext/src/kn5/mesh.rs` 给湿滑层打 `vettura_wet_layer` 元数据并**整体下移
+   现在 `godot/kn5/src/mesh.rs` 给湿滑层打 `vettura_wet_layer` 元数据并**整体下移
    3 mm**：不与干层共面（闪烁消除），又保留几何（赛道边/路肩往往只有湿层，隐藏
    会让赛道边整圈消失、车看起来悬空）。曾试过 AABB 量化配对（命中率仅 5%）和
    全部隐藏两种方案，前者无效、后者导致赛道边消失，均废弃。3 mm 在正常视角下
@@ -381,9 +385,22 @@ var car: VehicleBody = world.spawn_vehicle_from_path(
 
 游戏统一的 mod 入口是 `mods/`。autoload `game/mod_library.gd` 启动时递归扫描：
 
-1. `res://mods`（开发期工程内目录）
-2. `user://mods`（自动创建，Android/沙盒可用）
-3. 桌面导出版可执行文件旁的 `mods/`
+1. `ModRoots.mods_dir()`（玩家自选的模组根目录，Android 共享存储；桌面也可自选）
+2. `res://mods`（开发期工程内目录）
+3. `user://mods`（自动创建；Android 上是应用私有目录，放不了大车模）
+4. 桌面导出版可执行文件旁的 `mods/`
+
+移动端的根目录由 autoload `game/mod_roots.gd` 管理：`game/mod_root_picker.tscn`
+只有一个主按钮，点它会调 `DisplayServer.file_dialog_show(OPEN_DIR)` 拉起**系统**
+选择器（Android = SAF 的「选择文件夹」，桌面 = 原生对话框），选一个**空文件夹**
+后游戏在其中创建 `mods/`，路径存 `user://settings.cfg` 的 `[mods] root`；
+`root_changed` 一发，`ModLibrary` 立即重建索引。SAF 回的是
+`content://.../tree/primary%3Avettura`，`ModRoots.resolve_selected_path()` 负责
+映射回真实路径（`primary:` → 内部存储，`downloads:` → `Download/`，`home:` →
+`Documents/`，`1A2B-3C4D:` → SD 卡；没有卷标的第三方 provider 明确拒绝）。Android 11+ 直读共享存储需要「所有文件访问」
+（`MANAGE_EXTERNAL_STORAGE`），面板上带授权入口与从系统设置返回后的自动复查。
+结果不用 Callable 回传，而是 autoload 上的 `root_pick_finished` 信号——选择器
+开着时面板可能已经被关掉，信号没有监听者也不会打到已释放的节点。
 
 目录识别到 mod 根后停止下钻，因此 `某车包/assettocorsa/content/cars/xxx` 这种
 包结构也能找到；`skins`、`textures`、`sfx`、`ui`、`data` 等子目录不会当成新 mod。
@@ -413,7 +430,8 @@ print(ModLibrary.counts())                 # {car, track, garage}
 ```
 
 车模库、车库模组选择器和大厅都复用这份索引；「导入」写入
-`user://mods/imported_cars/`，随后 `ModLibrary.rescan()` 即可立即出现。
+`<模组根目录>/mods/imported_cars/`（没有根目录时退回 `user://mods/imported_cars/`），
+随后 `ModLibrary.rescan()` 即可立即出现。
 `ModLibrary` 只读元信息（名称/预览图路径），不解析 KN5；实际加载仍由
 `Kn5SceneBuilder` / `AcCar` 按选择执行。
 
@@ -437,19 +455,19 @@ print(ModLibrary.counts())                 # {car, track, garage}
 
 分几个层次：
 
-1. **模型管线**：`gdext/kn5_probe.tscn` + `kn5_probe.gd` 用 `mods/` 下的真实
+1. **模型管线**：`probes/kn5_probe.tscn` + `kn5_probe.gd` 用 `mods/` 下的真实
    F1 2008 mod 把三台车实例化进场景，打印节点/网格/材质/挂点统计：
 
    ```bash
    godot --headless --path /path/to/godot/project \
-       res://gdext/kn5_probe.tscn
+       res://probes/kn5_probe.tscn
    ```
 
    期望输出（示例）：`mesh instances = 125 surfaces = 125`、
    `materials = 125 with albedo = 125 with normal = 121`、
    `WHEEL_LF -> (-0.70, 0.30, -1.53)`。
 
-2. **主项目接入**：`gdext/baseline.tscn` 加载真实赛道 + 真实车，全油门 20 秒，
+2. **主项目接入**：`probes/baseline.tscn` 加载真实赛道 + 真实车，全油门 20 秒，
    打印 `[baseline] ... PASS` 并以退出码 `0` 结束。见到 `[baseline] PASS`
    就说明 `.gdextension` 的 `res://target/...` 路径、`WorldBody` / `VehicleBody`、
    `AcCar → VehicleSpec`、Jolt step、轮子绑定这条链路都是通的。
@@ -462,51 +480,64 @@ print(ModLibrary.counts())                 # {car, track, garage}
 4. **ModLibrary**：`game/mod_library_smoke.tscn` 在 `user://mods` 下造合成目录，
    验证递归发现与车辆/赛道/车库分类、清理后索引同步，不需要真实资产。
 
-5. **i18n**：`game/i18n_smoke.tscn` 验证中文 key、英文翻译、运行时切换与映射
+5. **模组根目录**：`game/mod_roots_smoke.tscn` 用 `user://` 临时目录验证
+   「不存在 / 是文件 / 非空目录」三种拒绝路径、空目录建 `mods/`、写入探针、
+   `[mods] root` 持久化、清除后索引同步，以及系统选择器返回值的映射
+   （SAF 的 `primary:` / SD 卡卷标 tree URI、`file://`、绝对路径、下载 provider
+   被拒绝）与面板能实例化；不依赖真实资产与真机。
+
+6. **i18n**：`game/i18n_smoke.tscn` 验证中文 key、英文翻译、运行时切换与映射
    完整性（不依赖资产）。
 
-6. **自由驾驶**：`game/drive_smoke.tscn` 用真实赛道 + 真实车验证
-   `WorldBody` 加载、车辆生成、HUD、重置、暂停设置，并实际踩 1.5 秒油门确认
-   车会移动；本地没有 `mods/` 时 SKIP。
+7. **驾驶页**：`game/drive_smoke.tscn` 用真实赛道 + 真实车验证
+   `WorldBody` 加载、车辆/AI 对手生成、GT7 HUD 状态、发车倒计时、重置与暂停
+   设置，并实际踩 1.5 秒油门确认车会移动；本地没有 `mods/` 时 SKIP。HUD 由
+   `HudManager` 按 `[ui] hud_style` 选择风格（构建期 `--hud` 筛可用集合），
+   模块与数据来源见 [`game/hud/README.md`](../game/hud/README.md)。
 
-7. **日志链路**：`game/log_smoke.tscn` 验证 `VetturaLogger` GDScript API
+8. **日志链路**：`game/log_smoke.tscn` 验证 `VetturaLogger` GDScript API
    （ring/recent/dump/reload/set_level/dump_to_file），打印 `[log-smoke] PASS`；
    `LOG_SMOKE_PANIC=1` 前缀触发一次真实 Rust panic，之后 `last-crash.log`
    应包含 panic 消息 + backtrace + 环形缓冲转储（命令见
    [`logging.md`](logging.md) §10）。
 
-8. **AI 整圈**：`gdext/ai_lap.tscn` 让 `AiDriver` 遥控真车沿 `fast_lane.ai`
+9. **AI 整圈**：`probes/ai_lap.tscn` 让 `AiDriver` 遥控真车沿 `fast_lane.ai`
    跑完整一圈，逐秒打印遥测，结束打印 `[ai-lap] PASS`。见
    [`architecture.md`](architecture.md) 的「AI 司机与 AC 难度档」。
-8. **显示管线**：`game/display_smoke.tscn` 验证 `DisplayPipeline` 的能力探测、
+10. **显示管线**：`game/display_smoke.tscn` 验证 `DisplayPipeline` 的能力探测、
    上采样回退、动态分辨率滞回、VRS 状态与 `engine/mods` manifest 扫描，打印
    `[display-smoke] PASS`。FSR3.1 的引擎扩展契约见 [`engine/README.md`](../engine/README.md)。
 
 ## 录一整圈 AI 驾驶视频
 
-`scripts/record_ai_lap.py`：Godot 抓帧 + ffmpeg 编码，不需要录屏权限。
+`scripts/record_ai_lap.py`：**引擎 MovieWriter 直出整段视频**（`--write-movie`），
+再由 ffmpeg 转 H.264/AAC；不做逐帧截图/拼帧，也不需要录屏权限。
 
 ```bash
-python3 scripts/record_ai_lap.py                # 完整一圈，720p30 / H.264 CRF 24
-python3 scripts/record_ai_lap.py --every 3      # 抓帧抽稀（20fps 视频）
-python3 scripts/record_ai_lap.py --skill 60     # 换 AI 难度档（0..=110）
-python3 scripts/record_ai_lap.py --view drone   # 换视角（见下）
-python3 scripts/record_ai_lap.py --keep-frames  # 保留 JPEG 帧目录
+python3 scripts/record_ai_lap.py                                  # 完整一圈，1080p60 / CRF 20
+python3 scripts/record_ai_lap.py --resolution 2560x1440 --crf 18  # 高分辨率高画质
+python3 scripts/record_ai_lap.py --skill 60                       # 换 AI 难度档（0..=110）
+python3 scripts/record_ai_lap.py --view drone                     # 换视角（见下）
+python3 scripts/record_ai_lap.py --keep-avi                       # 保留中间 AVI/WAV
 ```
 
+- 录制链路：Godot `--write-movie <file>.avi` 让 MovieWriter 一边跑一边把每个
+  渲染帧写进**同一个 AVI**（MJPEG 视频 + PCM 音轨），跑完只有一个连续文件；
+  声音来自 FMOD 独立输出（不经 Godot 混音总线，MovieWriter 录不到），由
+  `VETTURA_AUDIO_WAV` 同步写 WAV，最后按圈速 atempo 微调后混流；
+- 分辨率：MovieWriter 按**根视口**录制。工程 `stretch/mode=canvas_items` 会把
+  根视口固定在 1280×720，脚本在录制期间临时写 `override.cfg`（viewport =
+  `--resolution`、关掉拉伸），结束后删除/还原；
 - 视角（`--view` / `AI_LAP_VIEW`）：`chase` 车后、`cockpit` 驾驶位、
   `hood` 前机盖、`bumper` 前保险杠低机位、`wheel` 轮胎特写（`AI_LAP_WHEEL`
   选 `lf/rf/lr/rr`）、`drone` 无人机高空滞后跟随、`tcam` 赛道边定点机位
   追踪（车靠近时切下一个机位）、`orbit` 环绕跟拍；
 - 各镜头焦段/距离/高度可用 `AI_LAP_*_FOV` 等环境变量微调，机盖与保险杠
   的局部锚点用 `AI_LAP_HOOD_X/Y/Z`、`AI_LAP_BUMPER_X/Y/Z` 适配不同车型；
-- 帧落在 `user://ai_lap_frames`（macOS 在
-  `~/Library/Application Support/Godot/app_userdata/Vettura/ai_lap_frames`），
-  编码后默认清理；
 - 物理走 `--fixed-fps 60`，所以视频时长 = 圈速，与机器快慢无关；
 - 环境变量 `AI_LAP_TRACK` / `AI_LAP_LAYOUT` / `AI_LAP_CAR` 可换赛道与车；
-- 产物落在 `build/ai_lap_<track>_<layout>_<时间戳>.mp4`。Daytona roadcourse
-  175 秒一圈实测约 48 MB。
+- 产物落在 `build/ai_lap_<track>_<layout>_<car>_<view>_<时间戳>.mp4`；
+  `scripts/run_ai_lap_test.py` 是同一条链路的全流程版（编译+测试+多视角+QA）。
 
 ## 注意事项
 
@@ -527,7 +558,7 @@ python3 scripts/record_ai_lap.py --keep-frames  # 保留 JPEG 帧目录
   与内存环形缓冲；级别/target 可用 `VETTURA_LOG`（或 `user://log.cfg`）调，
   GDScript 侧用 `VetturaLogger`（运行期调级别 / 读最近日志 / 导出转储）；崩溃时
   panic hook 写 `user://logs/last-crash.log`；详见 [`logging.md`](logging.md)；
-- `cargo build -p vettura-godot` 失败时先确认 `godot` crate 的 `api-4-7`
+- `python3 scripts/build.py host` 失败时先确认 `godot` crate 的 `api-4-7`
   feature；
 - 扩展未加载时检查 `.gdextension` 路径和 dylib 是否存在；之前这里踩过一次坑：
   crate 目录改名后 `.gdextension` 仍指向旧路径，导致扩展静默不加载；
@@ -537,7 +568,7 @@ python3 scripts/record_ai_lap.py --keep-frames  # 保留 JPEG 帧目录
 
 车模加载的耗时集中在**重复解码**：同一台车被 `AcCar`、`Kn5File` 或多个实例引用
 时，早期实现会重新解析整份 `.kn5`、重新解压每张贴图、给每个网格节点各建一份
-材质。现在由 `gdext/src/kn5/cache.rs` 统一处理：
+材质。现在由 `godot/kn5/src/cache.rs` 统一处理：
 
 | 缓存 | 键 | 失效时机 |
 | --- | --- | --- |

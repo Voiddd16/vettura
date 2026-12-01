@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGET_DIR = ROOT / "target" / "probe"
 MODEL = TARGET_DIR / "car.kn5"
-PROBE_SCENE = "res://gdext/load_probe.tscn"
+PROBE_SCENE = "res://probes/load_probe.tscn"
 
 # 平台默认的 Godot 可执行文件；`$GODOT` 优先，都找不到时用 `--godot` 指定。
 GODOT_CANDIDATES = (
@@ -52,10 +52,12 @@ def default_godot() -> str:
 
 
 def run(command: list[str], *, cwd: Path = ROOT) -> None:
-    print(f"$ {' '.join(str(part) for part in part_list(command))}")
+    # argparse 的数值参数是 int，subprocess 只接受 str/PathLike。
+    command = [str(part) for part in command]
+    print(f"$ {' '.join(part_list(command))}")
     result = subprocess.run(command, cwd=cwd)
     if result.returncode != 0:
-        sys.exit(f"命令失败（exit {result.returncode}）：{' '.join(map(str, command))}")
+        sys.exit(f"命令失败（exit {result.returncode}）：{' '.join(command)}")
 
 
 def part_list(command: list[str]) -> list[str]:
@@ -65,24 +67,26 @@ def part_list(command: list[str]) -> list[str]:
 def generate_model(godot: str, args: argparse.Namespace) -> None:
     """先构建 kn5-inspect，再由它生成合成 .kn5。"""
     TARGET_DIR.mkdir(parents=True, exist_ok=True)
-    run(["cargo", "build", "-p", "kn5-inspect"])
+    run(["cargo", "build", "--manifest-path",
+         str(ROOT / "tools" / "kn5-inspect" / "Cargo.toml")])
     inspect = ROOT / "target" / "debug" / "kn5-inspect"
-    run(
-        [
-            inspect,
-            "--synth",
-            MODEL,
-            "--synth-meshes",
-            args.meshes,
-            "--synth-vertices",
-            args.vertices,
-            "--synth-textures",
-            args.textures,
-            "--synth-texture-bytes",
-            args.texture_bytes,
-            f"--synth-truncated-mips={'true' if args.truncated_mips else 'false'}",
-        ]
-    )
+    command = [
+        inspect,
+        "--synth",
+        MODEL,
+        "--synth-meshes",
+        args.meshes,
+        "--synth-vertices",
+        args.vertices,
+        "--synth-textures",
+        args.textures,
+        "--synth-texture-bytes",
+        args.texture_bytes,
+    ]
+    # 它是 clap 的布尔开关，不能写成 `--synth-truncated-mips=true`。
+    if args.truncated_mips:
+        command.append("--synth-truncated-mips")
+    run(command)
     if not MODEL.exists():
         sys.exit(f"合成模型没有生成：{MODEL}")
 

@@ -40,7 +40,7 @@ Vettura 物理帧（`+X` 右/`+Y` 上/`-Z` 前，转换走 `vettura_physics::coo
 
 ## 边界（不放入）
 
-- 渲染网格/材质（`gdext/` 的 KN5 管线）；
+- 渲染网格/材质（`probes/` 的 KN5 管线）；
 - 车辆动力学契约本身（`physics/` + Jolt vehicle constraint；本 crate 只做世界与适配）；
 - **赛道/环境纯数据**（`vettura-track`）：表面表、橡胶、天气、AI 线、分段；
 - AC 资产解析（`assets/`）：车目录与赛道目录的文件/INI/KN5 解析都在 assets，
@@ -49,9 +49,9 @@ Vettura 物理帧（`+X` 右/`+Y` 上/`-Z` 前，转换走 `vettura_physics::coo
 ## 验证
 
 ```bash
-cargo test -p vettura-world                                  # 单元 + 集成（60+ 例）
-cargo test -p vettura-assets --test track_module -- --ignored # 真赛道（需 mods/daytona_2017）
-cargo bench -p vettura-world --bench step                    # 物理步进吞吐（可选真赛道/真车）
+cargo test --manifest-path world/Cargo.toml                                  # 单元 + 集成（60+ 例）
+cargo test --manifest-path assets/Cargo.toml --test track_module -- --ignored # 真赛道（需 mods/daytona_2017）
+cargo bench --manifest-path world/Cargo.toml --bench step                    # 物理步进吞吐（可选真赛道/真车）
 ```
 
 ## 相关文档

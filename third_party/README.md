@@ -3,7 +3,7 @@
 **使用指定的 release 版本而不是 master**
 
 放置**从远端拉取的第三方源码**（vendored，不交给 Cargo 管理）。这些内容不参与
-workspace 编译，只被某个 crate 在需要时通过 `build.rs` / CMake 引用。
+默认构建，只被某个 crate 在需要时通过 `build.rs` / CMake 引用。
 
 当前内容：
 
@@ -31,7 +31,7 @@ git clone --depth 1 --branch 10.0.0 \
 1. 环境变量 `VETTURA_CHRONO_ROOT`（指向含 `CMakeLists.txt` 的目录）；
 2. 仓库根 `third_party/chrono/`；
 3. 都没有时链 `chrono_bridge_stub.cpp`，Rust 侧得到
-   `ChronoError::NotLinked`，workspace 仍可正常编译与测试。
+   `ChronoError::NotLinked`，默认构建仍可正常编译与测试。
 
 Chrono 的 CMake 构建产物落在 Cargo 的 `OUT_DIR`（`target/.../out/chrono-build/`），
 不会污染源码目录；直接用 CMake 构建 `third_party/chrono` 时才会在源码里留下

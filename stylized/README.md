@@ -3,7 +3,7 @@
 画面风格增强子项目：**纯 shader（`.gdshader`）+ 少量 GDScript**，
 不依赖 Rust/GDExtension 构建，按用途分成六类 + 公共工具。
 
-> 背景：主渲染管线（`gdext/kn5`）全部使用内置 `StandardMaterial3D`，
+> 背景：主渲染管线（`probes/kn5`）全部使用内置 `StandardMaterial3D`，
 > 无自定义 shader、无 WorldEnvironment——本子项目补的就是这块。
 
 ## 分类（按用途）

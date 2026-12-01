@@ -4,21 +4,23 @@
 （Phase 1：骨架可用；Phase 2：环形缓冲 / `VetturaLogger` / panic 转储 / 热重载 /
 warn 聚合）。
 
-- **实现位置**：[`gdext/src/logging/`](../gdext/src/logging/mod.rs)（不单独开
+- **实现位置**：[`godot/common/src/logging/`](../godot/common/src/logging/mod.rs)（不单独开
   crate，理由见下）；
-- **触发点**：GDExtension `InitStage::Scene`（`gdext/src/lib.rs` 的
-  `on_stage_init`）安装全局 `tracing` subscriber；
+- **触发点**：每个扩展的 `InitStage::Scene`（`ext/{kn5,sim,audio,render}/src/lib.rs`
+  的 `on_stage_init`）各调 `logging::init_for("<扩展名>")`——`tracing` 的全局
+  dispatcher 静态链接进每个 dylib，彼此不共享；
 - **配置**：`user://log.cfg`（Godot `ConfigFile` / INI）；优先级
   `VetturaLogger.set_level` > `VETTURA_LOG` / `RUST_LOG` > 配置文件 > 默认值，
   级别类键支持热重载；
-- **依赖**：`tracing` + `tracing-subscriber` + `tracing-appender`（workspace 级）。
+- **依赖**：`tracing` + `tracing-subscriber` + `tracing-appender`（`godot/common`
+  的 Cargo.toml 里声明；其它 crate 只依赖 `tracing`）。
 
 ## 1. 目标与非目标
 
 **目标**
 
 1. 记录运行状态：加载（KN5/ACD/INI）→ 组装（CarFolder/TrackModule）→ 模拟
-   （World/step）→ 渲染桥接（gdext）→ 音频（FMOD）；
+   （World/step）→ 渲染桥接（`ext/*`）→ 音频（FMOD）；
 2. 出错时给线索：span 上下文（哪条赛道 / 哪个 layout / 哪个文件）、文件名 +
    行号、线程名、启动 banner；
 3. 运行期可调：级别 / 开关通过配置与环境变量调整，不重编译；
@@ -34,10 +36,10 @@ warn 聚合）。
 ## 2. 架构与边界
 
 ```
-业务 crate：use tracing::*（只依赖 workspace 的 tracing，不加其它依赖）
+业务 crate：use tracing::*（只依赖各自 Cargo.toml 的 tracing，不加其它依赖）
    │ events + spans
    ▼
-gdext/src/logging（filter + 多 sink fan-out；唯一认识 Godot 的地方）
+godot/common/src/logging（filter + 多 sink fan-out；唯一认识 Godot 的地方）
    ├── FileSink     轮转落盘 user://logs/vettura.YYYY-MM-DD.log（非阻塞 writer 线程）
    ├── ConsoleSink  转 stdout（Godot 编辑器 Output / headless 终端可见）
    └── RingSink     有界环形缓冲（默认 4096 条，ring_capacity 可调）：
@@ -48,10 +50,12 @@ gdext/src/logging（filter + 多 sink fan-out；唯一认识 Godot 的地方）
 三个 sink 各挂一把 warn 聚合 gate（见 §3 / §5）；FileSink / ConsoleSink 的级别
 由自研 `DynamicFilter`（`RwLock<EnvFilter>`）驱动，运行期可热换指令串。
 
-**为什么不新建 crate**（评审结论）：插件本身只 `use tracing` 宏，不需要依赖我们
-的安装层；只有主程序侧（`gdext`）需要"装 subscriber / 落盘 / 读 `user://log.cfg`",
-而这些本来就必须放在唯一认识 Godot 的 crate 里。另开 crate 只会多一个 workspace
-成员和一条所有插件都要加的依赖。
+**为什么放在胶水库而不是各扩展**（评审结论）：插件本身只 `use tracing` 宏，不需要
+依赖安装层；只有 sim 扩展需要"装 subscriber / 落盘 / 读 `user://log.cfg`"，而
+但 `tracing` 的全局 dispatcher 是**静态链接进每个 dylib** 的，彼此不共享；
+所以四个扩展各自在 `InitStage::Scene` 调 `init_for("<扩展名>")`，各装一份
+subscriber，写同一个 `user://log.cfg` 指定的文件（O_APPEND）。实现放在不定义
+类的 `godot/common`，被多个 dylib 链接也安全。
 
 **边界**：`logging/` 不解析资产、不懂物理；`tools/` CLI 不加载 GDExtension，
 各自 `println!` + anyhow，不走本模块。
@@ -79,7 +83,7 @@ ring_capacity=4096    ; 环形缓冲条数（64..=65536，越界回默认并记 
 
   ```bash
   VETTURA_LOG="info,vettura_world=debug,vettura_assets::track=trace" \
-    /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://gdext/baseline.tscn
+    /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/baseline.tscn
   ```
 
   默认值：`enabled=true`、`level=info`、`file=true`、`rotate=daily`、
@@ -100,8 +104,8 @@ warn 提醒需重启生效。
 其次 console，最后 ring），其余 sink 经 bypass 收到同一份，不重复报数：
 
 ```
-WARN vettura_native::logging: log config: line 2: rotate="hourly" 无法识别，已用默认值
-WARN vettura_log: 同类日志聚合：5s 窗口内抑制了 4 条 original_target="vettura_native::logging" original_level=WARN file="..." line=368 suppressed=4
+WARN vettura_godot_common::logging: log config: line 2: rotate="hourly" 无法识别，已用默认值
+WARN vettura_log: 同类日志聚合：5s 窗口内抑制了 4 条 original_target="vettura_godot_common::logging" original_level=WARN file="..." line=368 suppressed=4
 ```
 
 `vettura_log` 前缀 target（我们自己的诊断事件）bypass 所有 gate，防递归。
@@ -112,7 +116,7 @@ WARN vettura_log: 同类日志聚合：5s 窗口内抑制了 4 条 original_targ
 target / 文件名 / 行号 / span 上下文：
 
 ```
-INFO vettura-godot::logging: vettura.2026-11-14.log dir="user://logs" file=true ...: vettura log online
+INFO vettura_godot_common::logging: vettura.2026-11-14.log dir="user://logs" file=true ...: vettura log online
 INFO track_load{root="/mods/daytona_2017", layout="roadcourse"}:vettura_assets::track: track module loaded models=5 surfaces=6 triangles=28611 sections=3 groove=true
 WARN vettura_assets::track: track model listed in models.ini is missing; skipping model=xxx
 ```
@@ -121,7 +125,7 @@ RingSink 用自写的紧凑格式（时间 / 级别 / target / 消息 / 字段 /
 `VetturaLogger.recent/dump` 与 last-crash.log 都输出这种行：
 
 ```
-2026-11-14T05:17:03.634195Z INFO vettura_native::logging vettura log online version=0.0.1 ...
+2026-11-14T05:17:03.634195Z INFO vettura_godot_common::logging vettura log online version=0.0.1 ...
 2026-11-14T05:17:03.735060Z INFO vettura_log 运行期级别覆盖已应用 set_target=vettura_kn5 set_level=DEBUG
 ```
 
@@ -133,11 +137,11 @@ RingSink 用自写的紧凑格式（时间 / 级别 / target / 消息 / 字段 /
 === vettura crash @ 2026-11-14T05:17:03.735298Z ===
 thread: <unnamed>
 panic: vettura-log: simulated panic (last-crash.log verification)
-location: gdext/src/logging/logger.rs:104:9
+location: ext/sim/src/logger.rs:104:9
 backtrace:
    0: std::backtrace_rs::backtrace::libunwind::trace ...
 --- 最近日志（环形缓冲）---
-2026-11-14T05:17:03.634195Z INFO vettura_native::logging vettura log online ...
+2026-11-14T05:17:03.634195Z INFO vettura_godot_common::logging vettura log online ...
 ```
 
 ## 5. 插桩约定
@@ -167,14 +171,14 @@ backtrace:
 
 ## 7. Godot 集成
 
-- `gdext/src/lib.rs`：`on_stage_init(InitStage::Scene)` → `logging::init_from_user_config()`。
+- `ext/sim/src/lib.rs`：`on_stage_init(InitStage::Scene)` → `logging::init_from_user_config()`。
   选 Scene 而非更早的 Core/Servers：业务日志都发生在场景加载后，且保持默认
   `min_level = Scene` 不动扩展加载级别；
 - `on_main_loop_frame()`（每帧，内部 0.5s 节流）→ `logging::poll_config_reload()`：
   warn 聚合 flush + 配置 mtime 轮询。注意**不要**给 override 加
   `#[cfg(since_api)]`——那是 godot-ffi 内部 build.rs 的 cfg，不会传播到本
   crate，加了会被静默裁掉；
-- `gdext/src/logging/` 导出：`LOG_CONFIG_PATH` / `LogConfig::parse` /
+- `godot/common/src/logging/` 导出：`LOG_CONFIG_PATH` / `LogConfig::parse` /
   `install` / `InstallOutcome` / `init_from_user_config` / `poll_config_reload`；
 - **`VetturaLogger`**（`RefCounted`，`logger.rs`）：GDScript 侧入口——
   `reload() -> bool`（重读 log.cfg）、`set_level(target, level) -> bool`（空
@@ -223,7 +227,7 @@ backtrace:
 
 | 决策 | 选择 | 理由 |
 | --- | --- | --- |
-| 放置 | `gdext/src/logging`，不开 crate | 插件只用 tracing 宏，安装层必须认识 Godot，只此一处 |
+| 放置 | `godot/common/src/logging`，不开 crate | 插件只用 tracing 宏，安装层必须认识 Godot，只此一处 |
 | 落盘默认 | 开（daily / 7 天） | 出问题时用户机器上必须有日志，磁盘有上限兜底 |
 | 文件级别 vs 控制台级别 | 控制台取更严者 | 文件留全量线索，控制台保可读性 |
 | 环境变量优先级 | 高于配置文件 | 本地 / CI 调试免改文件 |
@@ -238,7 +242,7 @@ backtrace:
 ## 10. 验证
 
 ```bash
-cargo test -p vettura-godot          # logging 的 parse/ring/gate 单测（headless，不依赖引擎）
+cargo test --manifest-path ext/sim/Cargo.toml          # logging 的 parse/ring/gate 单测（headless，不依赖引擎）
 
 # 日志冒烟：VetturaLogger API + reload 链路（ring 内容来自启动 banner）
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/log_smoke.tscn

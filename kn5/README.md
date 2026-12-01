@@ -28,20 +28,20 @@ println!("{} nodes, {} textures", kn5.node_count(), kn5.textures.len());
 
 - `Kn5` / `Node` / `NodeKind`：保留完整节点层级（挂点、轮子、可动部件），
   `WHEEL_LF` 等命名约定由上层（`gdext`）解释；
-- 材质：shader 名、参数 KV、贴图槽位原样保留，Godot 侧翻译在 `gdext/kn5/material.rs`。
+- 材质：shader 名、参数 KV、贴图槽位原样保留，Godot 侧翻译在 `probes/kn5/material.rs`。
 
 ## 边界（不放入）
 
-- Godot 资源构造（`ArrayMesh` / `Image` / 材质翻译在 `gdext/kn5/`）；
+- Godot 资源构造（`ArrayMesh` / `Image` / 材质翻译在 `probes/kn5/`）；
 - 车目录组织与参数语义（`assets/`）；
 - INI / ACD / LUT（`acdata/`）。
 
 ## 验证
 
 ```bash
-cargo test -p vettura-kn5                                     # 合成样本，无需真车
-cargo run -p kn5-inspect -- car.kn5 --nodes --materials       # 真车排查
-cargo run -p kn5-inspect -- --synth                           # 生成合成车模
+cargo test --manifest-path kn5/Cargo.toml                                     # 合成样本，无需真车
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- car.kn5 --nodes --materials       # 真车排查
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- --synth                           # 生成合成车模
 ```
 
 ## 相关文档

@@ -1,0 +1,25 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.7"
+reloadable = true
+
+; Vettura KN5 扩展（Kn5File / Kn5SceneBuilder）。
+; 所有扩展共用根 `target/`（见仓库根 .cargo/config.toml）；库名与
+; `ext/kn5/Cargo.toml` 的 [lib] name 一致。
+[libraries]
+macos = "res://target/debug/libvettura_ext_kn5.dylib"
+macos.arm64 = "res://target/debug/libvettura_ext_kn5.dylib"
+macos.x86_64 = "res://target/debug/libvettura_ext_kn5.dylib"
+macos.release = "res://target/release/libvettura_ext_kn5.dylib"
+macos.arm64.release = "res://target/release/libvettura_ext_kn5.dylib"
+macos.x86_64.release = "res://target/release/libvettura_ext_kn5.dylib"
+linux.x86_64 = "res://target/debug/libvettura_ext_kn5.so"
+linux.x86_64.release = "res://target/release/libvettura_ext_kn5.so"
+windows.x86_64 = "res://target/debug/vettura_ext_kn5.dll"
+windows.x86_64.release = "res://target/release/vettura_ext_kn5.dll"
+android.arm64 = "res://target/android/arm64-v8a/libvettura_ext_kn5.so"
+android.arm64.release = "res://target/android/arm64-v8a/libvettura_ext_kn5.so"
+android.x86_64 = "res://target/android/x86_64/libvettura_ext_kn5.so"
+android.x86_64.release = "res://target/android/x86_64/libvettura_ext_kn5.so"
+android.arm32 = "res://target/android/armeabi-v7a/libvettura_ext_kn5.so"
+android.arm32.release = "res://target/android/armeabi-v7a/libvettura_ext_kn5.so"

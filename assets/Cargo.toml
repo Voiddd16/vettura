@@ -1,19 +1,28 @@
 [package]
 name = "vettura-assets"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-publish.workspace = true
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
 description = "Assetto Corsa car folder resolver and physics mapping"
 
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
 [dependencies]
-glam.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
-vettura-acdata.workspace = true
-vettura-kn5.workspace = true
-vettura-physics.workspace = true
-vettura-track.workspace = true
-vettura-world.workspace = true
+glam = { version = "0.34", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+vettura-acdata = { path = "../acdata" }
+vettura-kn5 = { path = "../kn5" }
+vettura-physics = { path = "../physics" }
+vettura-track = { path = "../track" }
+vettura-world = { path = "../world" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

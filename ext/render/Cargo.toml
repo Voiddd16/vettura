@@ -1,0 +1,28 @@
+[package]
+name = "vettura-ext-render"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Vettura visual compatibility GDExtension: material recipes, ext_config and FX inspection"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_ext_render"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+serde_json = "1"
+vettura-godot-common = { path = "../../godot/common" }
+vettura-render = { path = "../../render" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

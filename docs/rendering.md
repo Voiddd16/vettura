@@ -147,7 +147,8 @@ FSR 3.1 的补丁/扩展契约见 [`engine/README.md`](../engine/README.md)。
 - **MSAA**：MetalFX Temporal/FSR2 与 3D MSAA 不兼容，引擎会关闭 MSAA；只有
   Spatial 才保留 2x/4x；
 - **透明效果**：玻璃/粒子不写 motion vector，MetalFX 的 reactive mask 在 Godot
-  4.7 尚未暴露；座舱玻璃重影明显时优先切 Spatial，或降低时域比例/关闭折射。
+  4.7 尚未暴露；座舱玻璃重影明显时优先切 Spatial 或降低时域比例。挡风玻璃的
+  屏幕空间折射已关闭，因为它会直接移动玻璃后的景物，与透明历史重投影无关。
 
 **动态分辨率**：
 
@@ -189,9 +190,40 @@ print(DisplayPipeline.state())        # 当前 upscaler/scale/vrs/target
 DisplayPipeline.refresh()             # 重新扫描 engine/mods 并探测能力
 ```
 
+### 3.4 视距与视锥剔除
+
+Godot 会对每个 `MeshInstance3D` 自动做**视锥剔除**；赛道视觉按
+`godot/kn5/src/merge.rs` 合并后，剔除单位是「材质 × 200 m 空间块」的批次
+（约 1481 个，纽北），碰撞体是 Jolt 的静态三角网，**与视觉剔除完全独立**。
+
+相机远平面是视锥的距离边界，`DisplayPipeline` 统一管理：
+
+| 平台 | 视距 | 说明 |
+| --- | --- | --- |
+| 桌面 | 2500 m | `game/drive.tscn` 默认；2.5 km 处雾已遮住约 86% 远景 |
+| Android / iOS | 1800 m | `DisplayPipeline.view_distance_m()` 自动切换 |
+
+```gdscript
+DisplayPipeline.apply_view_distance(camera)  # 相机进场景时调用一次
+```
+
+实测（M1 / 1280×720 / 纽北追逐视角）：
+
+| far | draw call | 每帧三角形 | fps |
+| --- | --- | --- | --- |
+| 4000 m | ~1500 | 6.3M | 48 |
+| 2500 m | ~1040 | 4.4M | 58 |
+| 1800 m | ~950 | 4.1M | 60 |
+
+> **不要按三角形再切空间块**：试过把每个三角形按质心分到 200 m 块，纽北的
+> 批次从 1481 涨到 **10 208**（材质 × 沿整条赛道的块），Daytona 上
+> 三角形反而从 1.2–1.5M 涨到 1.45–1.88M、fps 下降。长赛道几何的
+> draw call/剔除粒度矛盾靠远平面解决更划算；真正需要更细剔除时应上
+> 烘焙遮挡（occluder），而不是无限切块。
+
 ## 4. 材质映射（KN5 → StandardMaterial3D）
 
-`gdext/src/kn5/convert.rs` 是纯数据层，`gdext/src/kn5/material.rs` 写引擎属性。
+`godot/kn5/src/convert.rs` 是纯数据层，`godot/kn5/src/material.rs` 写引擎属性。
 与 AC 语义相关的关键点：
 
 | AC | Godot | 备注 |
@@ -203,13 +235,27 @@ DisplayPipeline.refresh()             # 重新扫描 engine/mods 并探测能力
 | `ksSpecularEXP` | `roughness = sqrt(2/(exp+2))` | 路面类下限 0.6 |
 | `isAdditive == 2` | clearcoat | 车漆单独清漆层 |
 | `ksEmissive` + `txEmissive`/`txDiffuse` | EMISSION + emission texture | 车灯/屏幕/招牌保留贴图细节 |
-| `ksWindscreen` / glass | ALPHA + 折射（仅 Forward+） | 反射类仍按金属/电介质区分 |
+| `ksWindscreen` / glass | ALPHA（无屏幕空间折射） | 避免座舱内窗外景物相对窗框错位；反射类仍按金属/电介质区分 |
 | `ksTree` / `ksGrass` / `ksFlags` | 双面渲染 | 单面卡片从背面看不再消失 |
 
 `ksPerPixelReflection` / `ksMultilayer_fresnel_nm` 的高光在加载时被压掉
 （没有 AC 的 envmap，低粗糙度会反射成纯白）。湿路面由 `WeatherRig` 在运行时
 换成 `wet_road.gdshader`，按统一 wetness 部分恢复介电高光并压低金属度，
 避免太阳低角度反射成过曝白斑。
+
+### 4.1 赛道视觉的投影策略
+
+赛道视觉模型（`ext/sim/src/world/track_models.rs`）不整体关投影，而是按材质分流：
+
+| 类别 | 投影 | 原因 |
+| --- | --- | --- |
+| 路面/路肩/标线/草地/场坪/赛道胶/天空环/湿层 | 关 | 跨度数公里的近共面大网格，CSM 深度精度不足会自遮挡出条纹（acne） |
+| 小道具（底面短边 <1.5 m 且高 <1 m） | 关 | shadow pass 每个 split 都要重画，锥桶/小旗的阴影不值得 |
+| 看台/建筑/帐篷/房车/围栏/灯杆/赛道边车辆 | 按 KN5 `cast_shadows` | 没有接触阴影时，明亮地面上的结构会读成“悬空/离地有缝” |
+
+判定纯函数 `keeps_shadow_in()` 有单测覆盖（路面/草地图层、纽北帐篷/看台、
+湿层、小道具）。静态网格合并按「材质 × 投影标志 × 200 m 块」分组，分流不增加
+draw call。车辆由 `VehicleBody` 自己投射，不受此策略影响。
 
 ## 5. 天气联动
 
@@ -228,7 +274,7 @@ DisplayPipeline.refresh()             # 重新扫描 engine/mods 并探测能力
 `set_weather()/debug_set_wetness()` 后 `manual_override` 生效，不再被物理天气覆盖。
 8 秒 `move_toward` 渐变，不瞬切。
 
-`gdext/weather_visuals.gd` 是旧版天气视觉（ai_lap / desktop_probe 仍在用），
+`probes/weather_visuals.gd` 是旧版天气视觉（ai_lap / desktop_probe 仍在用），
 接口相同但只做天空/太阳/雾/轻量雨丝；`WeatherFX` 会优先复用场景里任何带
 `sync_from_world` 的节点（即 `WeatherRig`），找不到才创建这个旧节点。
 
@@ -252,19 +298,19 @@ GrassFX 参考 `acc-shaders/recreated/ksGrass_ps.fx` 与 `smoothA2C.hlsl`：
 
 ```bash
 # Rust 侧材质映射单测
-cargo test -p vettura-godot
+cargo test --manifest-path ext/sim/Cargo.toml
 
 # 桌面窗口看真实效果（会写 user://fx_probe.png）
-/Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+/Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 
 # 晴/雨对比
 FX_RAIN=0 FX_WET=0 FX_SUN=1 FX_FOG=0 \
-  /Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+  /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 FX_RAIN=0.85 FX_WET=0.9 FX_SUN=0.6 \
-  /Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+  /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 
 # 车模预览 + 赛道追逐（会写 /tmp/.../vettura_shots/*.png）
-/Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/desktop_probe.tscn
+/Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/desktop_probe.tscn
 
 # 移动端后端冒烟：确认不打印 Forward+ 专属警告
 /Applications/Godot.app/Contents/MacOS/Godot --headless --rendering-method mobile \

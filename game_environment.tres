@@ -6,7 +6,7 @@
 ; 天空用 game/render/sky.gdshader：纯渐变天空会让车漆、湿路面、玻璃的反射
 ; 变成一条死板的色带；带云层/太阳盘的天空给 IBL 提供结构。云噪声来自
 ; FastNoiseLite 预生成的 seamless 纹理，避免每像素重算 fBm。天气系统
-; （gdext/weather_visuals.gd）会在此基础上按天气改天色/云量/星/雾。
+; （probes/weather_visuals.gd）会在此基础上按天气改天色/云量/星/雾。
 ;
 ; 环境光仍用 AMBIENT_SOURCE_COLOR（恒定色）而不是 SKY：实测本机 Godot 4.7
 ; 里运行时用代码建的 AMBIENT_SOURCE_SKY 不产生环境光，只有显式颜色才照得亮。

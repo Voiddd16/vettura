@@ -46,8 +46,8 @@ let wet = Weather::wet(0.6);
 ## 验证
 
 ```bash
-cargo test -p vettura-track
-cargo bench -p vettura-track --bench spline   # AI 线投影全量 vs 提示窗口
+cargo test --manifest-path track/Cargo.toml
+cargo bench --manifest-path track/Cargo.toml --bench spline   # AI 线投影全量 vs 提示窗口
 ```
 
 ## 相关文档

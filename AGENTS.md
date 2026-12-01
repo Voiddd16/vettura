@@ -5,7 +5,9 @@
 
 ## 项目一句话
 
-拟真赛车游戏主工程：**Godot 4.7（GDExtension）+ Rust workspace**。
+拟真赛车游戏主工程：**Godot 4.7 + 4 个独立 GDExtension + Rust（无 workspace）**。
+每个 crate 都是独立 Cargo 工程；kn5 / sim / audio / render 各出一个 `.gdextension`，
+**扩展之间零依赖**，共享代码放在不定义 `GodotClass` 的胶水库里。
 Rust 负责 AC 格式解析（KN5/ACD/INI）、车辆物理（Jolt 底座 + Chrono 可选后端）、
 FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，不做资产转换。
 
@@ -23,12 +25,14 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `track/` | `vettura-track`：赛道/环境**纯数据**——表面表、橡胶进化、天气、AI 线（`AiSpline`）、计时分段（**无 Jolt、不解析资产**） | 不含控制律/世界/解析 |
 | `world/` | `vettura-world`：Jolt 世界——碰撞三角网安装、多车调度、车辆适配、AI 控制律、圈速计时、遥测、碎片（**只吃纯数据，不解析资产**） | 不做渲染 |
 | `audio/` | `vettura-audio`：`sfx/GUIDs.txt` 事件表 + bank 定位 + **FMOD Studio runtime 直连** | 不解析 bank/FSB（FMOD 负责） |
-| `gdext/` | `vettura-godot`：GDExtension 桥（cdylib）+ Rust/桌面验证探针；内含全系统日志（`src/logging`，`user://log.cfg` 驱动，见 docs/logging.md） | 不是游戏 UI |
-| `game/` | 主游戏场景与回归冒烟（GDScript）：大厅/车库/车辆预览/设置/布局 | 不是 Rust 冒烟 |
+| `godot/` | **Godot 胶水库**（依赖 godot，但**不定义任何 `GodotClass`**，可被多个扩展安全链接）：`common/`（日志、`res://` 路径）、`kn5/`（KN5→网格/材质/贴图缓存/分帧） | 不放扩展类、不放业务逻辑 |
+| `ext/` | **4 个独立扩展**（各自 cdylib + `.gdextension`，互不依赖）：`kn5/`（`Kn5File`/`Kn5SceneBuilder`）、`sim/`（`AcCar`/`VehicleBody`/`WorldBody`/`VetturaLogger`）、`audio/`（`FmodSystem`）、`render/`（`AcVisualCompat`） | 不互相依赖；类必须各自独占 |
+| `probes/` | 只剩 **Rust/桌面验证探针**（GDScript 场景，无 Rust 代码，见其 README） | 不是 crate，不放游戏 UI |
+| `game/` | 主游戏场景与回归冒烟（GDScript）：大厅/车库/车辆预览/模组目录/设置/布局；`game/hud/` 是可切换 HUD（`styles/gt7`、`styles/classic`，见其 README） | 不是 Rust 冒烟 |
 | `stylized/` | 风格化渲染子项目：玻璃/HUD/颜色/形状/光照/滤镜 shader 框架（纯 shader+GDScript，见其 README） | 不放游戏逻辑/物理/Rust |
-| `tools/` | `kn5-inspect` / `acd-inspect` CLI（格式逆向排查用） | — |
+| `tools/` | `kn5-inspect` / `acd-inspect` / `render-inspect` CLI（格式逆向排查用，各自独立工程） | — |
 | `engine/` | **魔改引擎落点**：Godot 补丁序列（`patches/`）、显示能力契约（`display_contract.json`）、扩展 manifest（`mods/`） | 不是 crate；不放引擎源码/二进制 |
-| `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`clean.py`、`fetch_fmod.py`、`load_probe.py` | 不是游戏代码 |
+| `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`extensions.py`（扩展清单）、`clean.py`、`fetch_fmod.py`、`load_probe.py` | 不是游戏代码 |
 | `docs/` | 设计文档 + `plans/`（方案文档，如主项目方案评审稿） | — |
 | `mods/` | **游戏 mod 根目录**（车模/赛道/车库，递归扫描自动分类；数 GB，gitignore + `.gdignore`） | **不是测试代码！** |
 | `addons/` | `godot_mcp` 编辑器插件（AI 操作 Godot 的 MCP 服务） | 导出 APK 时会被临时摘除（见下） |
@@ -38,39 +42,55 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 
 ## Godot 场景分工约定
 
-- **`gdext/*.tscn` = Rust / 桌面验证探针**：`baseline`（真实赛道+车 20s）、`kn5_probe`、
+- **`probes/*.tscn` = Rust / 桌面验证探针**：`baseline`（真实赛道+车 20s）、`kn5_probe`、
   `fmod_probe`、`load_probe`、`desktop_probe`。headless 或桌面窗口可跑，验证的是
   Rust/GDExtension 链路与真实渲染结果。
 - **`game/*.tscn` = 主游戏场景**：`lobby`（游戏大厅：车库模组 + 选车/选赛道 +
-  环绕镜头，也是 `project.godot` 主场景）、`drive`（WorldBody 真实赛道自由驾驶）、
+  环绕镜头，也是 `project.godot` 主场景）、`drive`（WorldBody 真实赛道 + AI 对手 + GT7 HUD）、
   `track_picker`（赛道/布局选择）、`main`（展厅：浮空车+触摸+多视角+HUD）、
   `garage`（车模库）、`garage_mod_picker`（车库模组选择）、`settings_popup`
   （游戏内设置弹窗）、`smoke` / `garage_smoke` / `lobby_smoke` / `drive_smoke` /
-  `i18n_smoke` / `layout_smoke`（回归冒烟）、`log_smoke`（日志/GDScript API
+  `i18n_smoke` / `layout_smoke` / `gyro_smoke`（倾斜转向映射与设置页同步，回归冒烟）、
+  `log_smoke`（日志/GDScript API
   冒烟，含 `LOG_SMOKE_PANIC=1` panic 转储验证）。
 - **`stylized/showcase.tscn` = 风格化效果展示页**：六大类 shader 各一个展台（纯合成几何，
   不依赖 `mods/`），桌面窗口运行看效果。
-- 新增游戏页面/控件放 `game/`；shader 效果放 `stylized/`；不要往 `gdext/` 里加游戏 UI。
+- 新增游戏页面/控件放 `game/`；shader 效果放 `stylized/`；不要往 `probes/` 里加游戏 UI。
 
 ## 常用命令
 
 ```bash
-cargo fmt --all && cargo check --workspace && cargo test --workspace   # 日常三连
-cargo build -p vettura-godot                        # 构建 GDExtension（gdext 不在 default-members）
-cargo build -p vettura-godot --features fmod        # 接真 FMOD 声音（需先 scripts/fetch_fmod.py）
+# 日常：没有 workspace，逐 crate 检查/测试（脚本内部按 manifest-path 跑）
+python3 scripts/build.py check                       # cargo check + clippy（逐 crate，警告视为错误）
+python3 scripts/build.py test                        # cargo test（逐 crate）
 
-python3 scripts/build.py check|test|host|android|apk|all   # 一站式构建（详见 scripts/README.md）
+# 只改某个 crate 时，直接对它跑
+cargo check --manifest-path kn5/Cargo.toml
+cargo test  --manifest-path world/Cargo.toml
+
+# 构建 4 个扩展（debug）
+python3 scripts/build.py host
+for d in ext/kn5 ext/sim ext/audio ext/render; do cargo build --manifest-path $d/Cargo.toml; done
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真 FMOD（先 scripts/fetch_fmod.py）
+
+python3 scripts/build.py                             # 交互 TUI：选「平台+架构」→ 动作 → 确认
+python3 scripts/build.py --list                      # 矩阵与可用性（哪些能编、哪些能导出）
+python3 scripts/build.py -p macos+arm64 -p android+arm64 --release --export   # 参数化组合
+python3 scripts/build.py --platform all --dry-run     # 只打印计划
+python3 scripts/build.py check|test|host|android|apk|all   # 固定动作（老用法，详见 scripts/README.md）
+python3 scripts/build.py apk --hud classic                 # HUD 构建选项：auto|gt7|classic|all
 python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk
+python3 scripts/build.py android --fmod && python3 scripts/build.py apk --fmod   # Android 接 FMOD（需先 fetch_fmod.py --android）
 
 # 冒烟（--quit-after N 是帧数不是秒！）
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit-after 1500 res://game/garage_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/i18n_smoke.tscn      # 中英切换/翻译完整性
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/drive_smoke.tscn    # 真实赛道+车驾驶冒烟
-/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://gdext/baseline.tscn   # 需 mods/ 真车
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/baseline.tscn   # 需 mods/ 真车
 
 # 日志冒烟：上面任一场景跑完后，user 目录应有 vettura.<日期>.log
 ls ~/Library/Application\ Support/Godot/app_userdata/Vettura/logs/   # macOS
-VETTURA_LOG="info,vettura_assets::track=debug" /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://gdext/baseline.tscn
+VETTURA_LOG="info,vettura_assets::track=debug" /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/baseline.tscn
 
 python3 scripts/load_probe.py                        # 合成车模加载性能探针（不依赖 mods/）
 
@@ -81,8 +101,8 @@ python3 scripts/engine_patch.py --source <godot> --check   # 校验补丁能否�
 真机资产测试（需本地 `mods/` 在位）：
 
 ```bash
-cargo test -p vettura-assets --test track_module -- --ignored   # 真赛道（TrackModule/解析在 assets）
-cargo test -p vettura-assets --test real_car     -- --ignored   # 真车数据映射
+cargo test --manifest-path assets/Cargo.toml --test track_module -- --ignored   # 真赛道
+cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   # 真车数据映射
 ```
 
 ## 代码约定
@@ -91,11 +111,19 @@ cargo test -p vettura-assets --test real_car     -- --ignored   # 真车数据�
 - **UI 文案 / i18n**：当前支持 zh_CN / en。中文原文就是翻译 key：静态 `.tscn`
   文本靠 `auto_translate`，动态文本用 `I18n.t("中文模板", [参数])`；新增任何
   可见文案必须同时在 `game/i18n/i18n.gd` 的 `EN` 字典补英文。
-- **位置**：GDScript 场景→`game/`；Python 脚本→`scripts/`；新 crate→顶层新目录
-  （workspace 根就是 Godot 工程根，`Cargo.toml` 在 `project.godot` 旁边）。
-- **crate 边界**：格式解析/物理不依赖 godot-rust；只有 `gdext/` 认识 Godot。
-  插件（`kn5`/`acdata`/`audio`）之间零依赖，编排只在
-  `gdext`/`assets`；`world` 只吃组装好的纯数据（NumPy 模式：插件算完回传）。
+- **位置**：GDScript 场景→`game/`（验证探针→`probes/`）；Python 脚本→`scripts/`；
+  新扩展→`ext/<name>/`；新纯库→顶层新目录。**没有 cargo workspace**：每个 crate
+  自带 `Cargo.toml` + `Cargo.lock` + 空 `[workspace]` 表，共用根 `target/`
+  （见 `.cargo/config.toml` 的 `build.target-dir`）。
+- **crate 边界（硬约束）**：
+  - 纯 Rust 库（`kn5`/`acdata`/`physics`/`track`/`world`/`assets`/`audio`/`render`）
+    不依赖 godot-rust，保持 headless 可测；
+  - `godot/` 胶水库可以依赖 godot，但**绝不能定义 `GodotClass`**——它会被多个
+    扩展同时链接；
+  - `ext/*` 是唯一定义类的层，**扩展之间不能互相依赖**（两个 `#[gdextension]`
+    会在同一个 dylib 里重复导出 `gdext_rust_init`，类也会被注册两次）；
+  - 需要共享的 Godot 代码 → 放进 `godot/` 胶水库，不要 ext→ext。
+- **依赖**：纯库之间可以用普通 path 依赖；扩展只依赖「纯库 + 胶水库」。
   宁可加 feature，不开新空 crate（Chrono 适配器只是 physics 的 feature，前车之鉴）。
 - **提交**：中文 commit message，一事一提交，写清动机；推送方式
   `git push origin release/0.0.1:main`。
@@ -113,8 +141,13 @@ cargo test -p vettura-assets --test real_car     -- --ignored   # 真车数据�
 3. **Android 链接**：`.cargo/config.toml` 里三个 android target 的
    `-C link-arg=-lc++_shared` 不能删——否则 dlopen 报 `__cxa_pure_virtual`，
    整个 GDExtension 加载失败。
-4. **FMOD 不进 APK**：SDK 凭证在 `.fmod.env`，`fetch_fmod.py` 拉取，`pack_fmod.py`
-   打包进导出目录；APK 默认无声音是预期行为。
+4. **FMOD 与 APK**：SDK 凭证在 `.fmod.env`，`fetch_fmod.py` 拉取（`--android` 拉
+   Android 包，按 ABI 落到 `.cache/fmod/runtime/android/<abi>/`）。Android 的运行期
+   `.so` **必须进 APK 的 `lib/<abi>/`**（模板 `extractNativeLibs=false`），所以是
+   「`build.py apk --fmod` 导出 → `pack_fmod.py` 注入 Stored + `zipalign -p 4` →
+   `apksigner` 用 debug keystore 重签」；不要试图把 FMOD 写进 `.gdextension` 的
+   `libraries`（缺 SDK 的机器会连普通 APK 都导不出来）。没加 `--fmod` 时 APK 无声音
+   是预期行为。
 5. **`--quit-after N` 是帧数**，不是秒；headless 编辑器会加载 EditorPlugin，
    插件日志走 `log_message` 信号不进 stdout。
 6. **物理引擎**：`project.godot` 用 Jolt（`3d/physics_engine="Jolt Physics"`），
@@ -127,6 +160,31 @@ cargo test -p vettura-assets --test real_car     -- --ignored   # 真车数据�
    统一走 autoload `DisplayPipeline`（`game/render/display_pipeline.gd`）；
    `RenderQuality` 会在全屏/设置变化时覆盖。FSR3.1 需要 `engine/` 补丁，stock
    4.7 只有 FSR1/FSR2/MetalFX/VRS/XR。
+9. **Android 的 mods 只能从共享存储读**：`user://` 在
+   `/data/data/com.vettura.game/files`，文件管理器进不去；SAF 的 `content://`
+   又只有 Godot 认得（Rust `std::fs` 读不了 KN5/ACD）。所以玩家必须先在
+   「模组目录」（`game/mod_root_picker.tscn`）里选一个**空文件夹**当根目录，
+   游戏在里面建 `mods/`，并需要「所有文件访问」
+   （`MANAGE_EXTERNAL_STORAGE`，已在 `export_presets.cfg` 声明）。
+   **选目录一律用系统选择器**（`ModRoots.pick_root()` →
+   `DisplayServer.file_dialog_show(OPEN_DIR)`），别在游戏里自绘目录列表；
+   SAF 回的 `content://.../tree/primary%3Axxx` 由
+   `ModRoots.resolve_selected_path()` 映射成真实路径（`primary:` = 内部存储，
+   `downloads:` = 下载目录，`1A2B-3C4D:` = SD 卡；没有卷标的第三方 provider 拒绝）。
+   选择失败时面板会显示「系统返回 / 解析为」两行——真机排查先看这两行。路径存
+   `user://settings.cfg` 的 `[mods] root`；扫描根由 `ModRoots.mods_dir()` 提供，
+   别再往 `ModLibrary` 里硬编码 `res://mods`。选择结果走 autoload 的
+   `root_pick_finished` 信号，不要给系统对话框传绑定面板的 Callable。
+10. **4 个扩展互不依赖**：`ext/kn5`、`ext/sim`、`ext/audio`、`ext/render` 各自
+    cdylib + `.gdextension`，共用根 `target/`。不要写 `ext/sim` 依赖 `ext/kn5`
+    这类路径——两个 `#[gdextension]` 会让 `gdext_rust_init` 重复定义。需要复用
+    Godot 转换代码就放进 `godot/kn5` / `godot/common`（它们没有类）。
+    `tracing` 的全局 dispatcher 是**静态链接进每个 dylib** 的，不共享；所以
+    每个扩展都在 `InitStage::Scene` 各装一次 subscriber，写同一个 `user://log.cfg`
+    指定的日志文件（O_APPEND），`VetturaLogger` 只管理 sim 扩展自己的那份。
+11. **每个 crate 有自己的 `Cargo.lock`**：改依赖后在对应目录跑一次 `cargo check`，
+    别指望根目录有 workspace 锁文件；版本漂移时以 `scripts/extensions.py` 的
+    清单为准逐个对齐。
 
 ## 文档索引
 

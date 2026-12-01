@@ -41,7 +41,7 @@
 - 把 `ksEmissive` / `*_emissive` 的 `txEmissive`（没有则 `txDiffuse`）接进
   EMISSION，车灯/屏幕/招牌保留贴图细节；
 - 树叶/草/旗帜类 shader 双面渲染（KN5 里常见单面卡片）；
-- 车窗在 Forward+ 下开屏幕空间折射；
+- 车窗保持固定半透明，不用屏幕空间折射移动玻璃后的景物（避免座舱视角错位）；
 - 湿路面由 RainSystem 运行时恢复部分介电高光（细节见
   [`docs/rendering.md`](rendering.md)）。
 
@@ -100,11 +100,36 @@
 入口：把 `game/fx/fx_runtime.tscn` 放到 `WorldBody` 同级；它会自动 attach。
 详见 [`game/fx/README.md`](../game/fx/README.md) 与 [`docs/fx.md`](fx.md)。
 
+### 2.4 涂装（`skins/`）
+
+车模目录下的 `skins/<涂装名>/` 是 AC 的标准涂装结构，现在已经能被选择和应用：
+
+- **扫描**（`assets/src/car.rs` 的 `CarFolder::skins()`）：目录名就是涂装 id；
+  显示名取 `ui_skin.json` 的 `skinname`，缺失用目录名；多套同名（Porsche 992
+  有 4 套都叫 `Porsche AG`）自动补 `· <目录名>` 区分。隐藏目录跳过。
+- **预览**：`preview.jpg` / `preview.jpeg` / `preview.png` / `livery.png`，
+  选择面板右侧显示，HUD 车手卡片也用它（优先当前涂装）。
+- **贴图覆盖**（`godot/kn5/src/cache.rs` 的 `Livery`）：涂装目录里的同名文件
+  覆盖 KN5 内嵌贴图，其余贴图（轮胎、内饰、车手）保持原厂。匹配不区分大小写，
+  并且按文件名与去扩展名的 stem 各建一份索引——涂装用 `.png` 覆盖 `.dds`
+  也能命中。覆盖贴图解码失败会回退内嵌贴图并打 warning，不会把整车变白。
+- **缓存**：贴图/材质缓存键是 `(KN5 路径, 涂装目录)`，同一台车不同涂装可以
+  同时在场（玩家 + AI），切回原厂也不用重新解码。
+- **入口**：大厅「车辆库」面板右侧的涂装列（`game/garage.tscn`，选车即列出这台车
+  的 skins，选中当场写 `GameSettings.skin_for_car()`）；展厅仍用独立的
+  `game/livery_picker.tscn`（那里没有车辆列表）。按车目录
+  记忆在 `settings.cfg` 的 `garage/skins`；驾驶页生成车辆、展厅预览、HUD
+  缩略图都读同一份选择。
+
+不支持：涂装里的 `data_override/`（物理参数覆盖）与皮肤级 `ext_config.ini`
+shader 替换——前者属于物理数据链，后者按本文的 T2 规则走源码扩展。
+
+
 ## 3. 用户：怎么检查一个 mod
 
 ```bash
-cargo run -p vettura-render-inspect -- "mods/某车包"
-cargo run -p vettura-render-inspect -- "mods/某车包" --json
+cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/某车包"
+cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/某车包" --json
 ```
 
 报告示例：
@@ -154,7 +179,7 @@ print(compat.inspect_text("res://mods/某车包"))
 
 1. 材质：在 `render/data/recipes.toml` 加 recipe；shader 实现放 `render/shaders/`（后续）并接到 `gdext` 材质创建；
 2. FX：在 `render/src/fx/modules.rs` 加 `FxDefinition`，声明 scope/依赖/质量/成本；
-3. 在 `gdext/src/fx` 实现渲染桥（材质/灯光/粒子/SubViewport）；
+3. 在 `ext/render/src/fx` 实现渲染桥（材质/灯光/粒子/SubViewport）；
 4. 加测试：启用、依赖、质量门槛、快照；
 5. 更新 `docs/fx.md`。
 

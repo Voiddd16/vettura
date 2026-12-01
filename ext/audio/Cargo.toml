@@ -1,0 +1,32 @@
+[package]
+name = "vettura-ext-audio"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Vettura audio GDExtension: FMOD Studio runtime node"
+build = "build.rs"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_ext_audio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+vettura-audio = { path = "../../audio" }
+vettura-godot-common = { path = "../../godot/common" }
+
+[features]
+# 链接 FMOD Engine；需要先跑 scripts/fetch_fmod.py。
+fmod = ["vettura-audio/fmod"]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

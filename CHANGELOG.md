@@ -5,6 +5,295 @@
 
 ## 未发布
 
+### 架构：去掉 cargo workspace，拆成 4 个独立 GDExtension
+
+- 删除根 `Cargo.toml` / `Cargo.lock`：每个 crate 变成独立工程（自带
+  `Cargo.toml` / `Cargo.lock` / 空 `[workspace]` 表），共用根 `target/`
+  （`.cargo/config.toml` 的 `build.target-dir`）。
+- `gdext/`（`vettura-godot`）拆成 4 个扩展 + 2 个无类胶水库：
+  - `ext/kn5`：`Kn5File`、`Kn5SceneBuilder`
+  - `ext/sim`：`AcCar`、`VehicleBody`、`WorldBody`、`VetturaLogger`
+  - `ext/audio`：`FmodSystem`
+  - `ext/render`：`AcVisualCompat`
+  - `godot/kn5`：KN5 → Godot 转换/缓存/分帧（不定义类）
+  - `godot/common`：日志、`res://` 路径（不定义类）
+- 扩展之间零依赖：每个扩展独立 `#[gdextension]`，`.gdextension` 各自一份。
+  共享的 Godot 代码下沉到胶水库，避免同一个 dylib 里出现两个
+  `gdext_rust_init` 与类重复注册。
+- 日志：`tracing` 的全局 dispatcher 按 dylib 独立，四个扩展各自在
+  `InitStage::Scene` 装自己的 subscriber，写同一个日志文件（O_APPEND）；
+  `VetturaLogger` 只管理 sim 那份。
+- `FmodSystem` 去掉 `load_car(Gd<AcCar>)`，统一走 `load_car_path()`，audio
+  不再依赖 sim。
+- 构建：新增 `scripts/extensions.py`（扩展清单）；`build.py` / `android.py` /
+  `run_ai_lap_test.py` 改为逐 crate `--manifest-path` 构建，Android 每个 ABI
+  产出 4 个 `.so`；`gdext/` 只剩探针场景。
+- 验证：4 个 dylib 同时被 Godot 加载（4 条 `Initialize godot-rust`），
+  `game/log_smoke.tscn` PASS。
+
+### 构建脚本：TUI + 「平台 × 架构」组合 + 参数化
+
+- `scripts/build.py` 重写成「平台 + 架构矩阵 → 执行计划」模型：`Variant`
+  （平台/架构/Rust target/产物名/导出预设/ABI）→ `Plan`（要不要编库、导出、
+  check、test，release / fmod / hud / jobs）→ `execute()`。三种入口最终都落到
+  同一份计划上，行为一致。
+- **TUI**：不带参数且是 TTY 时进四页问答（平台+架构多选 → 动作 → 选项 → 确认），
+  方向键/空格/`a`/`n`/回车/`q`；新增 `scripts/tui.py`（纯标准库，ANSI +
+  `termios`），Windows 没有 `termios` 或非 TTY 时自动降级成「输序号」问答。
+- **参数化**：`--platform macos+arm64,windows+x86_64`（逗号或重复 `-p`）、
+  `--arch` 过滤、`--list`、`--dry-run`、`--strict`、`--jobs`。别名覆盖
+  `mac/osx/darwin`、`win`、`x64/x86/amd64`、`armv8a/arm64-v8a`、`armv7/arm32`。
+- **组合语义**：桌面原生直接 `cargo build`；跨架构先 `rustup target add`，产物落
+  `target/<triple>/<profile>/`（不覆盖宿主库）；macOS 多架构自动 `lipo` 成
+  universal（对齐预设里的 `architecture="universal"`）；Android 按 ABI 转发
+  `android.py lib --abi`（`step_lib`/`step_export` 新增 `--abi` 过滤）。
+- **预检**：Windows/Linux 目标在非对应主机上、Android `armv7`（oxijolt 只支持
+  64 位）、缺 NDK，都会在编译前给出人话原因；默认**跳过并继续**编其它目标，
+  `--strict` 才直接失败。
+- **导出**：`--export` 时导出路径从 `export_presets.cfg` 读（不再写死），同一预设
+  只导一次。
+- 预检里补了一条 macOS 交叉编译的实测坑：只装 CommandLineTools 的机器缺 x86_64
+  的 libc++ 头，Jolt（C++ 源码）会报 `'new' file not found`；现在 `--list` 和
+  执行前就标成不可用，不用等 cmake 刷 30 行日志。
+- 修了 `tui` 的一个真坑：读按键必须走 `os.read()`，`sys.stdin.read(1)` 会把整块
+  输入吃进 Python 缓冲区，导致 `select()` 认为没有后续字节，方向键 `\x1b[B` 被
+  判成「取消」。
+- 附：本机 `~/.rustup` 工具链当时处于半安装损坏状态（`cargo` 缺失），已
+  `rustup toolchain uninstall` + 重装修复；与脚本改动无关。
+
+### 车辆库：修「返回」不可点 + 涂装并入车辆选择
+
+- **返回按钮点不了**：`game/garage.tscn` 里的 `CloseButton` 写死了 `disabled = true`，
+  脚本从头到尾没解开过——面板一打开就回不去（键盘/手柄的 Esc 还能用，所以不容易
+  发现）。现在「返回」永远可用，只有「载入预览 / 重命名 / 删除 / 打开目录」跟选中项
+  联动。`garage_smoke` 加了回归断言。
+- **涂装并入车辆库**：`garage.tscn` 改成三列 —— 车模列表 / 车辆信息 / **涂装 + 预览**。
+  选中一台车就列出它的 `skins/`（首项「原厂外观」），选中涂装当场写
+  `GameSettings.skin_for_car()` 并刷新预览图与信息区里的「涂装：」行；没有额外
+  涂装时标题变成「涂装（这辆车没有额外涂装）」。
+- **大厅去掉独立的「涂装」按钮**：入口合并到「车辆库」。车辆库关闭时如果当前车的
+  涂装变过，大厅会重建一次预览（`_livery_dirty` → `_on_garage_panel_closed`）。
+  展厅（`main.tscn`）没有车辆列表，仍用它自己的 `livery_picker`。
+- **验证**：`garage_smoke`（含返回按钮/涂装列断言）、`i18n_smoke`、`layout_smoke` PASS；
+  截图确认三列布局、涂装预览图、信息区「涂装：Porsche AG · ROWE 4」；
+  真车（Porsche 992 GT3 R）列出 19 套涂装，选中后 `GameSettings` 正确落盘。
+
+### 移动端模组目录（Android 共享存储）
+
+- **问题**：Android 上 `user://` 是应用私有目录（文件管理器进不去），`res://mods`
+  又不会进 APK，真机上一个 mod 都扫不到。
+- **做法**：新增 autoload `ModRoots`（`game/mod_roots.gd`）——玩家挑一个**空文件夹**
+  当软件根目录（例如 `/storage/emulated/0/vettura`），游戏在里面创建 `mods/`，
+  路径存 `user://settings.cfg` 的 `[mods] root`；`ModLibrary` 把它作为第一扫描根，
+  并在 `root_changed` 时自动重建索引。导入的车模落到
+  `<根目录>/mods/imported_cars/`（没设根目录时仍退回 `user://mods/imported_cars/`）。
+- **为什么不用 SAF 目录直读**：`content://` 只有 Godot 认得，KN5/ACD/INI 的解析全在
+  Rust `std::fs`；整包拷进私有目录还要双倍空间。所以走真实路径 +
+  「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`，`export_presets.cfg` 已声明）。
+- **选目录用系统选择器**（修掉了首版自绘目录列表的体验问题）：
+  `ModRoots.pick_root()` 调 `DisplayServer.file_dialog_show(OPEN_DIR)`——Android 上
+  就是 SAF 的「选择文件夹」界面，桌面是原生对话框。SAF 回的
+  `content://.../tree/primary%3Avettura` 由 `resolve_selected_path()` 映射回
+  `/storage/emulated/0/vettura`（`primary:` = 内部存储，`downloads:` = 下载目录，
+  `home:` = 文档，`1A2B-3C4D:` = SD 卡）。结果通过 autoload 上的
+  `root_pick_finished` 信号回传，面板在对话框开着时被关掉也不会打到已释放节点。
+- **UI**：`game/mod_root_picker.tscn/.gd` 简化成「当前根目录 + 一个主按钮
+  （选择文件夹…）+ 清除根目录 + 状态提示」，Android 未授权时盖一层授权卡片
+  （去授权 / 重新检查）；仅在平台没有原生对话框时才退回 Godot 自带的
+  `FileDialog`。大厅新增「模组目录」按钮，Android 首次运行且没有任何 mod 时
+  自动弹出。所有新文案补齐英文。
+- **修「选完文件夹没进到下一步」**（真机反馈）：
+  1. SAF 选择器默认落在「下载」，而老版本把 `downloads:` 卷整个拒绝，玩家在那儿
+     新建的文件夹怎么选都不生效——现在按 `downloads:` → `<内部存储>/Download/…`、
+     `home:` → `Documents/…` 映射；
+  2. tree id 被 provider 再包一层 `/document/<同一个 id>` 时，整串映射会得到不存在的
+     路径：改成 `candidate_paths()` 给多个候选，存在的优先；
+  3. 没权限时 `stat` 失败会伪装成「文件夹不存在」：Android 上共享存储的目录在
+     `permission_state() == denied` 时改报权限问题；
+  4. 失败时面板追加两行「系统返回：…／解析为：…」，`[mod-root]` 日志同步打印，
+     不再只有一句无从下手的原因；
+  5. 大厅改成直接听 `ModRoots.root_changed` 刷新（不再依赖面板发 `root_selected`），
+     activity 被重建、面板已经没了也能刷新；
+  6. 从选择器切回前台 6 秒还没收到回调时，状态里会写明「系统没有返回选择结果」。
+- **修「选完根目录但没建出 mods/」**（真机反馈）：
+  1. `ensure_mods_dir_for()` 不再相信 `make_dir_recursive_absolute()` 的返回值
+     （Android 上会返回 OK 却没建出来）：建完回读 `dir_exists_absolute()`，失败再
+     用 `DirAccess.open(root).make_dir("mods")` 兜一次，仍失败就报新的
+     `ERR_MODS_DIR`（和「没权限」区分开）；
+  2. 权限判定从「能不能列目录」改成**真实写入探测**：列得出来 ≠ 写得进去，
+     老实现会把未授权误判成已授权，玩家选完目录才发现建不出 `mods/`；
+  3. 面板新增**自检行**（`ModRoots.diagnose()`）：权限 / 目录存在 / 可写 /
+     `mods/` 状态 / 条目数，全部实测；
+  4. 授权卡片加「仍然选择」，权限误判也不会把人锁死。
+- **修「去授权按钮点了没反应」**（真机反馈）：
+  1. 提示原来写到面板的 `_status`，而授权卡片盖在整张面板上 —— 玩家看不见，看着就像
+     没反应。授权卡片里新增 `PermissionStatus` 行，所有授权反馈写在这里；
+  2. `OS.shell_open("package:…")` 在 Android 上必失败（Godot 包成 `ACTION_VIEW`，
+     `package:` 没有 Activity 能处理）。改成 JavaClassWrapper 构造
+     `Intent(MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, package:<包名>)`；
+  3. `ActivityThread` 是隐藏 API，加了 `currentActivityThread().getApplication()` 与
+     `AppGlobals.getInitialApplication()` 两条后路取 Context；
+  4. 精确页在老系统 / 部分 ROM 上不存在（`startActivity` 抛异常在 GDScript 里看不见）：
+     面板「离场」探测（`APPLICATION_FOCUS_OUT`）+ 2 秒计时器，没跳走就自动改开
+     **应用详情页**，再不行把「设置 → 应用 → Vettura → 权限 → 所有文件访问」写清楚。
+- **修「去授权不跳转」的真根因**：`JavaClassWrapper` 的方法表是**动态**的，
+  `has_method()` 看不到里面的 Java 方法；而且 4.7 的 `JavaClass` 把构造器注册在
+  **类简名**下（`Intent`），不是老文档的 `new`。之前用
+  `has_method("new")` / `has_method("currentApplication")` 当守门，导致
+  **一次 Java 调用都没执行过**，静默失败。现在：
+  1. 新增 `_new_java()`（类简名构造 + `new` 兜底）与 `_java_has()`
+     （用 `has_java_method()` 判断），所有 `has_method` 守卫清掉；
+  2. 改为**Activity 上下文**（`Godot.getInstance(app).getActivity()`），和官方
+     Kotlin 一致；拿不到时退回 Application + `FLAG_ACTIVITY_NEW_TASK`；
+  3. 降级链补齐为 精确页 → 「所有文件访问」列表页 → 应用详情页（`GRANT_ACTIONS`）；
+  4. 发 Intent 前先用 `PackageManager.queryIntentActivities()` 预检——`startActivity`
+     抛 `ActivityNotFoundException` 会留下 pending 的 Java 异常，之后所有 JNI 调用
+     都会报错；
+  5. 每一步都记进 `grant_debug_text()`，失败时显示在授权卡片里（「（诊断：…）」）。
+- **验证**：`game/mod_roots_smoke.tscn` 覆盖不存在/文件/非空/空目录、建 `mods/`、
+  写入探针、持久化、`primary` / `downloads` / `home` / SD 卡 tree URI 映射、
+  嵌套 `/document/` 变体、`file://` 与绝对路径、无卷标 provider 拒绝、面板实例化，
+  以及模拟 SAF 回调后落盘 + 建 `mods/` + 面板自关；`mod_library_smoke` / `i18n_smoke` /
+  `layout_smoke` 全 PASS；桌面上实测 `pick_root()` 会弹出 macOS 原生文件夹
+  选择框。导出的 APK 用 `aapt2 dump permissions` 确认带上三项存储权限。
+  **真机 SAF 链路仍未验证**（当前无连接设备）。
+
+### Android 端 FMOD
+
+- **SDK 拉取**（`scripts/fetch_fmod.py`）：新增 `--android`，下载
+  `fmodstudioapi20222android.tar.gz` 并按 ABI 收集到
+  `.cache/fmod/runtime/android/<abi>/`（`arm64-v8a` / `x86_64`）。`--all` 仍只覆盖
+  桌面三平台，Android 必须显式指定。Distance Filter 插件用 NDK 的
+  `<abi>-linux-android24-clang++` 编（Android 包里没有 `examples/plugins`，源码
+  复用同版本桌面包，纯 C++ 与平台无关）；没有 NDK 时只提示、不阻断。
+  `lib_root()` 改用扩展名判库，避免把 `api/core/lib/fmod.jar` 当成库目录。
+- **链接**（`audio/build.rs`、`gdext/build.rs`）：按 `target_arch` 映射 ABI 目录
+  （`aarch64`→`arm64-v8a` …），从 `api/{core,studio}/lib/<abi>/` 取库并加
+  `link-search`，链接 `libfmod` / `libfmodstudio`；Android 上**不写 rpath**
+  （bionic 从 APK 的 `lib/<abi>/` 解析 `DT_NEEDED`），`locate_runtime()` 改用
+  `runtime/android/<abi>/`。
+- **插件加载**（`audio/src/runtime/plugins.rs`）：Android 上 `current_exe()` 是
+  `app_process64`、cwd 是 `/`，目录扫描无效；改为直接传裸库名
+  `libfmod_distance_filter.so` 让 FMOD 走 `dlopen`（nativeLibraryDir 在默认搜索路径）。
+- **打包进 APK**（`scripts/pack_fmod.py`）：新增 `--platform android`，把库以
+  Stored（不压缩）写进 APK 的 `lib/<abi>/`，然后 `zipalign -f -p 4` 重排、
+  用 Godot 导出时的同一把 debug keystore `apksigner sign` 重签（改包后原签名必然
+  失效），最后 `apksigner verify` 校验；证书指纹与改包前一致，`adb install -r` 可
+  直接覆盖安装。`--dest` 是目录时按 `<dest>/<abi>/` 铺开（jniLibs 风格）。
+- **构建接线**（`scripts/android.py`、`scripts/build.py`）：新增 `--fmod`：
+  编译期给 `vettura-godot` 开 `fmod` feature、注入 `FMOD_CACHE_DIR`，导出后自动注入
+  APK；`doctor` 会报每个 ABI 的 FMOD 运行期库是否就位。不加 `--fmod` 时导出链路与
+  以前完全一致，缺 Android SDK 不会让普通 APK 导出失败。
+- **验证**：`fetch_fmod.py --android` 两个 ABI 的库与插件产出正常；
+  `build.py android --fmod` 两个 ABI 的 `libvettura_native.so` 的 `DT_NEEDED` 含
+  `libfmod.so` / `libfmodstudio.so` / `libc++_shared.so`；`build.py apk --fmod`
+  导出的 APK 内 `lib/{arm64-v8a,x86_64}/` 共 6 个 FMOD 库，
+  `zipalign -c -p 4` 通过、`apksigner verify` 通过。**真机听感尚未验证**（`mods/`
+  不进 APK，真机默认没有 bank 可加载）。
+
+### 移动端倾斜（陀螺仪）转向
+
+- **重力→舵量重做**（`game/input/game_input.gd`）：原来用 `gravity.x * 2.2` 直接
+  当舵量，死区/满舵点写死（0.06 / 固定增益），且与视角灵敏度共用一个系数。
+  现在先归一化重力方向、用 `asin` 求相对校准中位的横向倾角，再过
+  `steer_from_lean()`：灵敏度（满舵角度，100% = 30°）→ 死区（按满舵行程比例，
+  死区外重新铺满，不跳变）→ 饱和度（输出上限）→ 速度（指数平滑，越大越跟手）。
+- **轴与量纲**：Godot 的 Android 输入层会把三轴传感器按 `Surface.ROTATION_*`
+  重排到屏幕坐标系，横屏下左右倾斜仍落在 `x`、前后俯仰落在 `y`；因此俯仰
+  不再误判成转向（旧实现横屏时 `x` 是俯仰轴）。归一化后不再依赖设备报 1g
+  还是 9.8 m/s²。
+- **可调参数**：`[input] gyro_steer_speed / gyro_steer_sensitivity /
+  gyro_steer_deadzone / gyro_steer_saturation`（`GameSettings` 默认值 + 夹紧范围），
+  `GameInput` 提供 `set_gyro_steer_*()` / `gyro_steer_*()` /
+  `reset_gyro_steer_params()` / `gyro_steer_full_lock_deg()`。
+- **开关拆分**：总开关之下新增 `gyro_steer_enabled`（倾斜转向）与
+  `gyro_look_enabled`（体感视角）；只想转向、不想镜头跟着晃的玩家可单独关掉。
+  「反转倾斜方向」现在只作用于转向（镜头反向转只会让人晕）。
+- **设置页**（`game/settings_popup.gd`）：四项滑杆 + 视角灵敏度 + 反转 + 校准 +
+  「恢复默认」，并加了 **实时舵量** 预览（显示当前倾角与舵量，边倾斜边调）；
+  无传感器/关掉总开关时子项置灰但值保留。校准会校验重力数据是否就绪
+  （`calibrate_gyro()` 返回 bool），拿不到时提示玩家重试。
+- **验证**：新增 `game/gyro_smoke.tscn`（映射曲线单调/死区连续性/饱和度上限/
+  反转/越界夹紧/重力轴与量纲/设置页滑杆双向同步）；`i18n_smoke`、
+  `layout_smoke`、`drive_smoke` 全过。
+
+### 涂装（`skins/`）选择
+
+- **扫描与命名**（`assets/src/car.rs`）：`CarFolder::skins()` 扫 `skins/<目录>/`，
+  目录名作 id，显示名取 `ui_skin.json` 的 `skinname`，缺失用目录名；多套同名
+  （Porsche 992 有 4 套都叫 `Porsche AG`）自动补 `· <目录名>`。预览图按
+  `preview.jpg` / `preview.jpeg` / `preview.png` / `livery.png` 顺序找。
+  `skin_dir()` 拒绝空串与路径分隔符，设置里存下来的 id 不会变成任意路径读取。
+- **贴图覆盖**（`gdext/src/kn5/cache.rs`）：新增 `Livery` 覆盖表 +
+  `acquire_with_livery()`。涂装里的同名贴图覆盖 KN5 内嵌贴图，其余保持原厂；
+  文件名/stem 双索引 + 大小写不敏感，允许 `.png` 覆盖 `.dds`；解码失败回退
+  内嵌并 warning。缓存键是 `(KN5 路径, 涂装目录)`，两台同款车不同涂装可同场，
+  切回原厂不重复解码。
+- **入口**：`AcCar.set_livery()/liveries()/livery_dir()/livery_name()`；
+  `Kn5SceneBuilder.start_with_livery()`（大厅分帧加载也能套涂装）。
+  `game/livery_picker.tscn` 列出涂装 + 预览图，大厅与展厅的「涂装」按钮打开；
+  按车目录记忆在 `settings.cfg` 的 `garage/skins`，驾驶页生成车辆、展厅、
+  GT7 HUD 车手卡片缩略图都读同一份选择。
+- **验证**：`assets` 3 项单测（扫描/重名/路径穿越）、`gdext` 2 项单测
+  （覆盖匹配/空目录）；`gdext/livery_probe.tscn` 用 Porsche 992 的
+  `ROWE 4` 与 `#80 Rexy` 各截一张图，覆盖 30/32 个贴图文件，画面明显换装；
+  `lobby_smoke`/`drive_smoke`/`i18n_smoke` 全过。
+
+### HUD 构建选项与运行期风格切换
+
+- **`scripts/hud_build.py`（新增）/ `build.py`**：新增 `--hud auto|gt7|classic|all`。
+  构建时校验素材、把结果写进 `game/hud/build_manifest.cfg`；导出期把未选中的
+  `game/hud/styles/<id>/` 临时追加到 `export_presets.cfg` 的 `exclude_filter`，
+  导出后恢复——`--hud classic` 的包里既没有 GT7 代码也没有受限素材。
+- **`game/hud/hud_registry.gd` / `hud_manager.gd`（新增，autoload `HudManager`）**：
+  风格清单（id/脚本/必需素材）与可用性判断；`[ui] hud_style` 持久化，设置 →
+  「界面」→「HUD 风格」或驾驶页 `F1`（`game_hud_next`）即时切换，只替换 HUD
+  节点、不重置比赛。
+- **`game/hud/styles/`**：GT7 全部模块移入 `styles/gt7/`；新增零素材的
+  `styles/classic/` 轻量 HUD（圈速/速度/挡位/转速条/倒计时）作为许可证干净的
+  兜底与「不带 GT7」构建的默认风格。
+- **`game/drive.gd` / `drive.tscn`**：`Gt7` 节点改为 `HudHost`，HUD 由
+  `HudManager.create_hud()` 动态创建/替换；`drive_smoke` 断言风格一致性。
+
+### GT7 HUD 移植（仪表 / 排行榜 / MFD / 小地图 / 超车弹窗）
+
+- **`game/hud/`**：把 AC 插件 GT7 HUD v1.3.1（CSP Lua）的版式与信息层级重写为
+  Godot 原生 HUD：转速条 + 速度/挡位 + 油门刹车表 + 胎温胎耗 + TCS/ABS 图标、
+  名次面板、圈速计时、排行榜、最近 10 圈、MFD 六页（TCS/ABS/FUEL/Session Best/
+  Track Map/Radar）、右上小地图、超车弹窗、发车倒计时。全部按 2160 px 参考高度
+  缩放并遵守安全区。
+- **`gdext/src/vehicle_body.rs`**：新增 `telemetry()` 字典（胎温/胎压/磨损/刹车
+  温度/燃油/涡轮/ERS/转向/断油转速）与 `set_redline_rpm`，供 HUD 读全量遥测。
+- **`gdext/src/world/mod.rs`**：`ai_line_points()` / `ai_line_length()` /
+  `track_progress()` 暴露 AI 线与投影进度；每辆车持有独立 `AiDriver`，
+  `ai_controls(index)` 不再共用一份循迹状态（多车同场不串）。
+- **`game/drive.gd` / `drive.tscn`**：生成 AI 对手（`[race] opponents`，默认 3）、
+  每物理帧喂 AI 输入、发车倒计时锁输入、菜单按钮收纳视角/重置/设置/大厅，
+  旧 Label HUD 由 `game/hud/` 取代；`drive_smoke` 改为断言 HUD 状态与倒计时。
+
+### 整圈录像改为引擎直出视频（不再逐帧截图）
+
+- **`gdext/ai_lap.gd`**：删除 GPU 回读 + JPEG 落盘 + 后台写帧线程（`AI_LAP_CAPTURE*`、
+  `_process`、`_capture_*`），整圈录制交给引擎 MovieWriter——Godot
+  `--write-movie <file>.avi` 边跑边把每个渲染帧写进**同一个 AVI**
+  （MJPEG 视频 + PCM 音轨），跑完只得到一个连续文件，不存在「逐帧截图再拼接」、
+  也不会因写盘积压丢帧。
+- **`scripts/record_ai_lap.py` / `scripts/run_ai_lap_test.py`**：改为
+  `--write-movie` 直录 + ffmpeg 转 H.264/AAC；`--every` / `--keep-frames` 换成
+  `--fps` / `--keep-avi`。MovieWriter 按**根视口**录制，脚本在录制期间临时写
+  `override.cfg`（viewport = `--resolution`、`stretch/mode=disabled`，带标记，
+  取消/被 kill 时也会还原），结束后删除。新增「圈速无效（AI 失控被 reset）即
+  中止」检查，避免成片里出现瞬移跳切。
+- **声音**：FMOD 走独立 CoreAudio 输出，不经过 Godot 混音总线，MovieWriter 录到的
+  音轨恒为静音；音轨仍由 `VETTURA_AUDIO_WAV` 写 WAV 后混流（音轨时长 ≈ 圈速，
+  atempo 只在 ±2% 内微调）。顺带修掉 `-map` 夹在 `-i` 之间导致音轨被静默丢弃的
+  参数顺序问题。
+- **WAV 时间轴对齐**（`audio/src/runtime/engine.rs`）：`WAVWRITER_NRT` 每次
+  `update()` 只写一个 DSP buffer，默认 512 帧配合 60 Hz 物理帧驱动只有 0.64 倍
+  仿真时间（混流要 atempo 拉伸 1.56 倍，听感与画面脱节）。录制模式在
+  `initialize()` 之前把 buffer 设成 `采样率/60`（48 kHz → 800 帧），每次
+  `step_audio()` 推进 1/60 s，实测 10 s 圈得到 10.12 s 音轨。
+
 ### 显示管线与魔改引擎落点
 
 - **统一显示管线**：新增 autoload `DisplayPipeline`
@@ -97,6 +386,17 @@
 
 ### 性能（既有）
 
+- **相机远平面改平台视距（视锥剔除）**：新增
+  `DisplayPipeline.view_distance_m()` / `apply_view_distance()`，桌面
+  **2500 m**、Android/iOS **1800 m**；`drive` 在 `_ready` 应用，`ai_lap`
+  探针也用同一值。M1 / 1280×720 / 纽北追逐视角实测 far 4000→2500：
+  draw call **1500 → 1040**、每帧三角形 **6.3M → 4.4M**、**48 → 58 fps**
+  （1800 m 为 950 / 4.1M / 60 fps）。2.5 km 处雾已遮住约 86% 远景。
+  碰撞体在 Jolt 的静态三角网里，视觉剔除不影响碰撞。Godot 本身已在
+  每个 `MeshInstance3D` 做视锥剔除，剔除单位是合并后的「材质 × 200 m」
+  批次；试过按三角形再切块会把纽北批次从 1481 推到 1 万+、Daytona 三角形
+  反而变多，已放弃。详见 `docs/rendering.md` §3.4。
+
 - **去掉每帧重复的 FX/UI 工作（全平台）**：天气同步 5 Hz、赛道灯光能量 4 Hz、
   刹车盘发光 20 Hz；雨系统的灯光/粒子/雾/屏幕叠层按 5~10 Hz 刷新，干燥天气
   跳过整条更新；大厅环绕缓存设置值，主页面 HUD 10 Hz 刷新；天空
@@ -112,6 +412,18 @@
 
 ### 修复
 
+- **赛道边看台/帐篷“悬空/离地有缝”**（`gdext/src/world/track_models.rs`）。
+  旧实现对赛道视觉模型整棵子树关投影（为消除起跑区路面 shadow acne），
+  路边所有结构因此失去接触阴影：纽北 24h 营地帐篷、GP 看台、房车在明亮
+  沥青/草地上看起来像浮在空中（用户实测反馈）。现在改成按材质分流：
+  贴地/涂装层（路面、路肩、标线、草地、场坪、赛道胶、天空环、湿层）与
+  小道具（底面短边 <1.5 m 且高 <1 m）保持不投射，其余结构按 KN5 的
+  `cast_shadows` 正常投影；静态网格合并仍按「材质 × 投影标志 × 200 m 块」分组，
+  不增加 draw call。判定抽成纯函数 `keeps_shadow_in()` 并加单测，覆盖
+  路面/草地图层、纽北帐篷/看台、湿层与小道具。新增赛道渲染诊断探针
+  `gdext/track_shots.tscn`（机位截图 / 射线拾取 / 悬空量化 / 材质与节点
+  隐藏 A/B / 固定机位性能），Daytona 与纽北 GP/24h 逐帧对照确认路面无
+  自遮挡条纹、营地帐篷有接触阴影。
 - **起跑点雨天/夜晚出现滞留点光源**（`game/fx/lighting_fx.gd`）：LightingFX
   旧实现把赛道记录和车辆记录合在一起搜索，F1 车上的
   `[EMISSIVE_LIGHT_...] NAME=LED` 会匹配到起点附近几十个同名/同材质网格，

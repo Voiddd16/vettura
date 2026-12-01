@@ -1,0 +1,34 @@
+[package]
+name = "vettura-ext-sim"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Vettura simulation GDExtension: AcCar, VehicleBody, WorldBody and the VetturaLogger API"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_ext_sim"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+glam = { version = "0.34", features = ["serde"] }
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+vettura-assets = { path = "../../assets" }
+vettura-audio = { path = "../../audio" }
+vettura-godot-common = { path = "../../godot/common" }
+vettura-godot-kn5 = { path = "../../godot/kn5" }
+vettura-kn5 = { path = "../../kn5" }
+vettura-physics = { path = "../../physics" }
+vettura-track = { path = "../../track" }
+vettura-world = { path = "../../world" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

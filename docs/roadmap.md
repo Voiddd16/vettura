@@ -4,7 +4,7 @@
 
 ## Phase 0：地基（当前）
 
-- [x] Rust workspace 与 crate 边界
+- [x] Rust crate 边界（无 workspace，扩展零依赖）
 - [x] 坐标系/单位约定
 - [x] KN5 v5/v6 解析：贴图、材质、节点、静态/蒙皮网格
 - [x] `data.acd` 解密
@@ -22,7 +22,7 @@
 - [x] DDS → `Image`/`ImageTexture`（含 KN5 mip 链不完整的兜底）
 - [x] 基础材质映射（diffuse/normal/specular/AO/detail/alpha）
 - [x] AC 车目录 → 主模型 `.kn5` 选择（`lods.ini` → 最大文件）
-- [x] 冒烟测试：`gdext/kn5_probe.tscn` 用真实 mod 车实例化三台车
+- [x] 冒烟测试：`probes/kn5_probe.tscn` 用真实 mod 车实例化三台车
 - [ ] `ResourceFormatLoader` 支持 `.kn5`（现状：`Kn5File` 是 Resource 类，但 `load("res://xx.kn5")` 不可用）
 - [x] 大文件加载缓存与进度反馈（0.0.1：按文件路径三级共享缓存 + `Kn5SceneBuilder` 分帧加载，见 CHANGELOG）
 

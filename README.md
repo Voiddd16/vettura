@@ -1,6 +1,6 @@
 # Vettura
 
-Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标是导入 Assetto Corsa 的车模与物理数据（KN5 / ACD），并在桌面 Forward+ / 移动端 Mobile 双渲染管线下运行。Rust 原生部分（KN5/ACD 解析、车辆物理、FMOD 声音）作为 workspace 直接放在本工程里。
+Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标是导入 Assetto Corsa 的车模与物理数据（KN5 / ACD），并在桌面 Forward+ / 移动端 Mobile 双渲染管线下运行。Rust 原生部分（KN5/ACD 解析、车辆物理、FMOD 声音）直接放在本工程里：**没有 cargo workspace**，每个 crate 是独立工程；kn5 / sim / audio / render 各出一个 `.gdextension`，扩展之间零依赖。
 
 ## 环境要求
 
@@ -16,7 +16,7 @@ Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标�
 ```
 vettura/
 ├── project.godot              # Godot 工程配置（应用名、渲染、物理、主场景）
-├── Cargo.toml                 # Rust workspace 根（就是本工程根）
+├── .cargo/config.toml         # 共享 target/ + Android 链接参数（无 workspace）
 ├── kn5/                       # vettura-kn5：KN5 网格与材质解析
 ├── acdata/                    # vettura-acdata：data.acd 解密与 INI/LUT
 ├── assets/                    # vettura-assets：AC 车目录组织（上面三者的组合）
@@ -24,10 +24,16 @@ vettura/
 ├── track/                     # vettura-track：赛道/环境纯数据（表面、橡胶、天气、AI 线、分段，无 Jolt）
 ├── world/                     # vettura-world：Jolt 多车世界、车辆适配、AI 控制、计时、遥测
 ├── audio/                     # vettura-audio：AC sfx 发现 + FMOD runtime 直达
-├── gdext/                     # vettura-godot：GDExtension 桥接层（Kn5File/AcCar/VehicleBody/WorldBody/FmodSystem）
-│   ├── vettura_native.gdextension
-│   └── baseline.tscn / fmod_probe.tscn / kn5_probe.tscn / load_probe.tscn  # Rust 验证探针
-├── tools/                     # kn5-inspect / acd-inspect 命令行工具
+├── godot/                     # Godot 胶水库（不定义任何 GodotClass）
+│   ├── common/                # 日志、res:// 路径解析
+│   └── kn5/                   # KN5 → 网格/材质/贴图缓存/分帧
+├── ext/                       # 4 个独立 GDExtension（互不依赖）
+│   ├── kn5/                   # Kn5File / Kn5SceneBuilder
+│   ├── sim/                   # AcCar / VehicleBody / WorldBody / VetturaLogger
+│   ├── audio/                 # FmodSystem
+│   └── render/                # AcVisualCompat
+├── probes/                     # 只剩 Rust/桌面验证探针（GDScript 场景）
+├── tools/                     # kn5-inspect / acd-inspect / render-inspect 命令行工具
 ├── engine/                    # 魔改引擎落点：Godot 补丁序列、显示能力契约、扩展 manifest（不是 crate）
 ├── scripts/                   # Python 标准库工程脚本：构建 / Android 导出 / FMOD 下载与打包
 ├── docs/                      # 架构、构建、Godot 集成、音频、物理文档 + plans/（方案文档）
@@ -38,7 +44,7 @@ vettura/
 ├── addons/
 │   └── godot_mcp/             # Godot MCP 编辑器插件，供 AI/CLI 操作场景与脚本
 ├── mods/                      # 游戏 mod 根目录（递归扫描自动分类，不纳入版本库）
-└── target/                    # cargo 构建产物（.gdignore，Godot 不导入）
+└── target/                    # cargo 构建产物（所有独立工程共享，.gdignore）
 ```
 
 `.godot/` 为编辑器导入缓存，`mods/` 为本地大体积资源，二者均被 `.gitignore` 排除。
@@ -47,8 +53,10 @@ AI 助手的仓库导航见根目录 [`AGENTS.md`](AGENTS.md)。
 
 ## Rust / native 部分
 
-合并前 native 是独立仓库（`github.com/Voiddd16/vettura-native`，已归档），现在就是本工程的
-workspace：每个 crate 一个顶层目录，`cargo` 命令在工程根执行。
+合并前 native 是独立仓库（`github.com/Voiddd16/vettura-native`，已归档），现在直接放在本工程里。
+**没有 workspace**：每个 crate 一个顶层目录、自带 `Cargo.toml` / `Cargo.lock`，命令用
+`cargo ... --manifest-path <crate>/Cargo.toml`（或直接用 `scripts/build.py`，它会按
+`scripts/extensions.py` 的清单逐个跑）。所有工程共享根 `target/`，避免 godot / Jolt 被重编多次。
 
 | 模块 | 状态 |
 | --- | --- |
@@ -65,15 +73,15 @@ workspace：每个 crate 一个顶层目录，`cargo` 命令在工程根执行�
 | ERS/混动、发动机热/功率保护、水膜/aquaplaning、气动侧向力/横摆稳定性、悬架非线性与运动学 | 可用 |
 | 传动/环境补全：`power.lut` 全扭矩曲线、涡轮增压滞后、`COAST_REF` 收油制动、软限速器、换挡断油、海拔功率与空气密度 | 可用 |
 | KN5 → Godot 场景（节点树 / ArrayMesh / 贴图 / 材质） | 可用 |
-| Godot 扩展类（`Kn5File` / `AcCar` / `VehicleBody` / `WorldBody` / `FmodSystem`） | 可用，见 `gdext/baseline.tscn` |
+| Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `FmodSystem` / `AcVisualCompat` / `VetturaLogger`） | 可用，见 `probes/baseline.tscn`；分属 4 个独立扩展 |
 | AC 车模声音 + FMOD runtime | 可用：读 `sfx/GUIDs.txt` → 直接调 FMOD 播放 `.bank`（`--features fmod`） |
 
 ```bash
-cargo fmt --all
-cargo check --workspace
-cargo test --workspace
-cargo build -p vettura-godot                       # 产出 target/debug/libvettura_native.dylib
-cargo build -p vettura-godot --features fmod       # 接真机 FMOD 声音
+python3 scripts/build.py check                     # cargo check + clippy（逐 crate）
+python3 scripts/build.py test                      # cargo test（逐 crate）
+python3 scripts/build.py host                      # 构建 4 个扩展（debug）
+for d in ext/kn5 ext/sim ext/audio ext/render; do cargo build --manifest-path $d/Cargo.toml; done
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真机 FMOD 声音
 ```
 
 ## 物理系统（`world/` + `physics/`）
@@ -111,21 +119,21 @@ cargo build -p vettura-godot --features fmod       # 接真机 FMOD 声音
 跑真实资产验证（Daytona 赛道 + F1 2008 车；需本地 `mods/` 资源在位）：
 
 ```bash
-cargo test -p vettura-assets --test track_module -- --ignored   # 赛道/AI/计时/发车格
-cargo test -p vettura-assets --test real_car -- --ignored       # 真实车数据映射
+cargo test --manifest-path assets/Cargo.toml --test track_module -- --ignored   # 赛道/AI/计时/发车格
+cargo test --manifest-path assets/Cargo.toml --test real_car -- --ignored       # 真实车数据映射
 ```
 
 单元侧覆盖每一条物理模型（`world/tests/world_physics.rs` 60 例 + spec/映射层
 单测），新增模型时按"可观测行为"写测试：例如侧倾中心降低 → 侧倾变小、
 anti-dive 增大 → 制动俯仰变小、脏空气 → 跟车下压力变小。
 
-`gdext/vettura_native.gdextension` 把库路径指向 `res://target/debug/libvettura_native.dylib`
+`ext/*/vettura_*.gdextension` 把库路径指向 `res://target/debug/libvettura_ext_*.dylib`
 （macOS），与工程同根，无需软链接。端到端冒烟：
 
 ```bash
-godot --headless --path . res://gdext/baseline.tscn      # 真实赛道 + 真实车 20 秒
-godot --headless --path . res://gdext/fmod_probe.tscn    # 需要 --features fmod 与本地测试车
-godot --headless --path . res://gdext/kn5_probe.tscn
+godot --headless --path . res://probes/baseline.tscn      # 真实赛道 + 真实车 20 秒
+godot --headless --path . res://probes/fmod_probe.tscn    # 需要 --features fmod 与本地测试车
+godot --headless --path . res://probes/kn5_probe.tscn
 ```
 
 细节见 [`docs/build.md`](docs/build.md)、[`docs/godot.md`](docs/godot.md)、
@@ -167,7 +175,8 @@ godot --headless --path . res://game/smoke.tscn
 - 慢速环绕镜头，可拖动旋转、滚轮缩放；
 - 「车辆库」「赛道」「车库模组」「设置」入口，选择与设置写入 `user://settings.cfg`；
 - 界面支持 **简体中文 / English**，设置 →「界面」切换，默认跟随系统；
-- 「开始驾驶」进入 `game/drive.tscn`：真实赛道 + 选中车辆、圈速 HUD、天气/FX、
+- 「开始驾驶」进入 `game/drive.tscn`：真实赛道 + 选中车辆 + AI 对手、GT7 风格 HUD
+  （构建选项 `--hud` 可选 `gt7 / classic / all`，游戏内设置或 F1 切换）、天气/FX、
   键盘/手柄/触屏/体感驾驶；
 - 「展厅预览」进入 `game/main.tscn` 只看车模。
 
@@ -190,10 +199,17 @@ godot --headless --path . res://game/smoke.tscn
 - **赛道**：`models*.ini`、`surfaces.ini`、`ai/fast_lane.ai` 或 `ui_track.json`；
 - **车库**：有 `.kn5` 但不是车/赛道的展示场景。
 
-扫描顺序是 `res://mods` → `user://mods`（自动创建、Android 可用）→ 桌面导出版
-可执行文件旁的 `mods/`。包目录（如 `某车包/assettocorsa/content/cars/xxx`）会
-继续向下递归，识别到 mod 根后停止。车模库、车库模组选择器和大厅都直接复用
-这份索引；通过「导入」加入的车也会写进 `user://mods/imported_cars/`。
+扫描顺序是「玩家自选的模组根目录」→ `res://mods` → `user://mods`（自动创建）→
+桌面导出版可执行文件旁的 `mods/`。包目录（如
+`某车包/assettocorsa/content/cars/xxx`）会继续向下递归，识别到 mod 根后停止。
+车模库、车库模组选择器和大厅都直接复用这份索引；通过「导入」加入的车写进
+`<模组根目录>/mods/imported_cars/`（没设根目录时是 `user://mods/imported_cars/`）。
+
+**Android**：`user://` 是应用私有目录，文件管理器放不进去；首次运行会要求选一个
+**空文件夹**当软件根目录——点「选择文件夹…」弹的是**系统**的文件夹选择器（SAF），
+在里面新建 `vettura` 并选中，游戏就在里面建 `mods/`（大厅「模组目录」可随时更换）。
+共享存储直读需要「所有文件访问」权限，面板上有授权入口。详见
+[`docs/build.md`](docs/build.md#android-模组目录共享存储)。
 
 `mods/` 体积可达数 GB（含多个 100 MB+ 的 `.kn5` / `.psd`），因此 **不提交到版本库**。本地按下列结构放置即可：
 

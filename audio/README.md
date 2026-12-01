@@ -27,12 +27,12 @@ FMOD 封装由 FMOD Engine 解码。老 AC bank 缺 master bus、Studio 事件�
 ## 无 SDK 也能编译
 
 没找到本地 SDK 时，build.rs 输出 `fmod_sdk_missing`：`AudioEngine` API 完整保留，
-`start()` 返回 `AudioError::NotLinked`。因此 workspace 在任何机器都能
+`start()` 返回 `AudioError::NotLinked`。因此默认构建在任何机器都能
 编译/测试/跑视觉与物理链路，接真声音才需要 feature：
 
 ```bash
 cd scripts && python3 fetch_fmod.py                    # 拉 SDK（一次性）
-cargo build -p vettura-godot --features fmod          # 真机音频
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod          # 真机音频
 ```
 
 APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打进导出目录），
@@ -42,16 +42,16 @@ APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打�
 
 - bank/FSB 的音频解码与最终混音策略（FMOD 负责）；Rust 只切出 FSB5 容器、
   按采样名挑角色并设音量/音调；
-- Godot 节点封装（`gdext/fmod_system.rs` 的 `FmodSystem`）；
+- Godot 节点封装（`probes/fmod_system.rs` 的 `FmodSystem`）；
 - 车目录结构（`assets/`）。
 
 ## 验证
 
 ```bash
-cargo test -p vettura-audio
-cargo run -q -p vettura-audio --features fmod --example fallback_probe -- \
+cargo test --manifest-path audio/Cargo.toml
+cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
   "mods/trr_porsche_992_gt3r" /tmp/fallback.wav        # 需 SDK + mods/ 真车
-godot --headless --path . res://gdext/fmod_probe.tscn   # 需 --features fmod + mods/ 真车
+godot --headless --path . res://probes/fmod_probe.tscn   # 需 --features fmod + mods/ 真车
 ```
 
 ## 相关文档

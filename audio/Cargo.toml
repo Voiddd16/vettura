@@ -1,21 +1,30 @@
 [package]
 name = "vettura-audio"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
 publish = false
 description = "Assetto Corsa car audio discovery and direct FMOD Studio runtime integration"
 build = "build.rs"
 
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
 [dependencies]
-thiserror.workspace = true
-tracing.workspace = true
+thiserror = "2"
+tracing = "0.1"
 
 # FMOD Engine 2.02.22；只有在启用 `fmod` feature 时编译并链接。
-libfmod = { workspace = true, optional = true }
+libfmod = { version = "~2.222", optional = true }
 
 [features]
 default = []
 fmod = ["dep:libfmod"]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

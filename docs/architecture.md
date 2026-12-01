@@ -4,57 +4,57 @@
 
 ## 总览
 
-Rust workspace 就在本 Godot 工程根目录，最终产物是一个 Godot 4 GDExtension
-动态库。核心数据格式和物理求解都与 Godot 解耦，CLI 工具可以直接复用。
+Rust 代码就在本 Godot 工程根目录，**没有 cargo workspace**：每个 crate 是独立
+工程（自带 `Cargo.toml` / `Cargo.lock`），共享根 `target/`。最终产物是 **4 个
+互相独立的 Godot 4 GDExtension**；核心数据格式和物理求解仍与 Godot 解耦，
+CLI 工具可以直接复用。
 
 ```
-┌────────────────────────────────────────────┐
-│                Godot 4.7                   │
-│     scene / render / input / UI            │
-└─────────────▲──────────────────────────────┘
-              │ GDExtension
-┌─────────────┴──────────────────────────────┐
-│ gdext/（cdylib，唯一认识 Godot 的 crate）    │
-│ Kn5File / AcCar / VehicleBody / WorldBody  │
-│ / FmodSystem                               │
-└──────┬──────────┬──────────────┬──────┬───┘
-       │          │              │      │
-┌──────▼─────┐ ┌──▼──────────┐ ┌─▼──────┴──────┐
-│ vettura-   │ │ vettura-    │ │ vettura-audio │
-│ assets     │ │ world       │ │ GUIDs + bank  │
-│ 车目录组织 +│ │ Jolt 世界：  │ │ 定位，FMOD    │
-│ spec 映射  │ │ 赛道/AI/表面/│ │ runtime 直连  │
-│            │ │ 天气/计时/橡胶│ └───────────────┘
-└──┬─────┬───┘ └──┬──────────┘
-   │     │        │ Jolt（oxijolt，cross-platform-deterministic）
-┌──▼──┐ ┌▼────────┴───────────────┐
-│ kn5 │ │ vettura-physics         │
-│     │ │ spec/state/controls +   │
-│     │ │ VehicleBackend trait +  │
-│     │ │ 固定步长 Simulation      │
-│     │ │ + Simple / Chrono 后端   │
-│     │ └───▲─────────────────────┘
-│     │     │ `--features chrono`（可选）
-│     │ ┌───┴─────────────────┐
-└─────┤ third_party/chrono   │
-┌──▼──┴──┐ (C++/CMake)         │
-│ acdata │                     │
-│ ACD/INI│                     │
-│ /LUT   │                     │
-└────────┘                     │
+┌──────────────────────────────────────────────────────────────┐
+│                        Godot 4.7                             │
+│           scene / render / input / UI / GDScript             │
+└──▲──────────────▲───────────────▲───────────────▲────────────┘
+   │              │               │               │  .gdextension ×4
+┌──┴──────────┐ ┌─┴────────────┐ ┌┴────────────┐ ┌┴────────────┐
+│ ext/kn5     │ │ ext/sim      │ │ ext/audio   │ │ ext/render  │
+│ Kn5File     │ │ AcCar        │ │ FmodSystem  │ │ AcVisual    │
+│ Kn5Scene-   │ │ VehicleBody  │ │             │ │ Compat      │
+│ Builder     │ │ WorldBody    │ │             │ │             │
+│             │ │ VetturaLogger│ │             │ │             │
+└──┬──────────┘ └─┬──────┬─────┘ └─┬───────────┘ └──┬──────────┘
+   │              │      │         │                │
+   │   ┌──────────┘      └────┐    │                │
+┌──▼───▼──────┐  ┌────────────▼────▼──┐  ┌──────────▼─────────┐
+│ godot/kn5   │  │ 纯 Rust 库          │  │ godot/common       │
+│ 转换/缓存    │  │ assets / world      │  │ logging / paths    │
+│（无 GodotClass）│ physics / track   │  │（无 GodotClass）    │
+│             │  │ audio / render      │  │                    │
+│             │  │ kn5 / acdata        │  │                    │
+└─────────────┘  └─────────────────────┘  └────────────────────┘
 ```
 
-`vettura-assets` 还依赖 `vettura-track`、`vettura-world`：它是主程序侧的
-**编排层**（车目录 + 赛道目录统一组装），赛道加载 `TrackModule` 住在 assets，
-把解析结果（碰撞三角网 / 表面表 / 发车格 / AI 线）组装成 `vettura-track` 的纯数据，
-再由 world 装进 Jolt。
-坐标系与单位约定（原 `vettura-core`）已并入 `vettura-physics::coords` / `units`，
-没有独立 crate 也就没有"每个 crate 都绕一圈"的重导出。
-插件之间（kn5 / acdata / audio）零内部依赖。
+### 拆分层级（硬约束）
+
+| 层 | 目录 | 允许依赖 | 关键规则 |
+| --- | --- | --- | --- |
+| 纯 Rust 库 | `kn5/` `acdata/` `physics/` `track/` `world/` `assets/` `audio/` `render/` | 彼此可 path 依赖 | **不依赖 godot-rust**，保持 headless 可测 |
+| Godot 胶水库 | `godot/common/` `godot/kn5/` | 纯库 + `godot` | **绝不定义 `GodotClass`**（会被多个扩展同时链接） |
+| 扩展 | `ext/kn5/` `ext/sim/` `ext/audio/` `ext/render/` | 纯库 + 胶水库 | **扩展之间零依赖**；类各自独占 |
+
+为什么扩展之间不能互相依赖：每个扩展 crate 都会导出 `gdext_rust_init` 并注册
+自己链接到的所有 `GodotClass`。如果 `ext/sim` 依赖 `ext/kn5`，同一个 dylib 里
+会出现两个 `gdext_rust_init`（重复定义），而且 `Kn5File` 会被注册两次。需要
+复用的 Godot 转换代码只能下沉到 `godot/` 胶水库。
+
+`vettura-assets` 依赖 `vettura-track`、`vettura-world`：它是主程序侧的**编排层**
+（车目录 + 赛道目录统一组装），赛道加载 `TrackModule` 住在 assets，把解析结果
+（碰撞三角网 / 表面表 / 发车格 / AI 线）组装成 `vettura-track` 的纯数据，再由
+world 装进 Jolt。坐标系与单位约定（原 `vettura-core`）已并入
+`vettura-physics::coords` / `units`。插件之间（kn5 / acdata / audio）零内部依赖。
 
 ## 目录与 crate 对应
 
-workspace 根就是 Godot 工程根，每个 crate 一个顶层目录：
+工程根就是 Godot 工程根，每个 crate 一个顶层目录：
 
 | 目录 | crate | 职责 |
 | --- | --- | --- |
@@ -65,14 +65,20 @@ workspace 根就是 Godot 工程根，每个 crate 一个顶层目录：
 | `track/` | `vettura-track` | 赛道/环境纯数据：表面表、橡胶进化、天气、AI 线、计时分段（无 Jolt、不解析资产） |
 | `world/` | `vettura-world` | Jolt 多车世界、车辆适配、AI 控制律、圈速计时、遥测（只吃纯数据，不解析资产） |
 | `audio/` | `vettura-audio` | `sfx/GUIDs.txt` + FMOD runtime |
-| `gdext/` | `vettura-godot` | GDExtension 桥接层与 `.gdextension` |
-| `tools/` | `kn5-inspect` / `acd-inspect` | 命令行检查工具 |
+| `render/` | `vettura-render` | AC 视觉兼容：材质配方、`ext_config`、FX 模块 |
+| `godot/common/` | `vettura-godot-common` | 日志、`res://` 路径（无类） |
+| `godot/kn5/` | `vettura-godot-kn5` | KN5 → 网格/材质/贴图缓存/分帧（无类） |
+| `ext/kn5/` | `vettura-ext-kn5` | 扩展：`Kn5File`、`Kn5SceneBuilder` |
+| `ext/sim/` | `vettura-ext-sim` | 扩展：`AcCar`、`VehicleBody`、`WorldBody`、`VetturaLogger` |
+| `ext/audio/` | `vettura-ext-audio` | 扩展：`FmodSystem` |
+| `ext/render/` | `vettura-ext-render` | 扩展：`AcVisualCompat` |
+| `tools/` | `kn5-inspect` / `acd-inspect` / `vettura-render-inspect` | 命令行检查工具（各自独立工程） |
 
 **Godot 场景分工**（约定，不要混放）：
 
 | 位置 | 角色 | 场景 |
 | --- | --- | --- |
-| `gdext/*.tscn` | Rust 扩展验证探针（headless 可跑） | `baseline`（真实赛道+车）、`kn5_probe`、`fmod_probe`、`load_probe` |
+| `probes/*.tscn` | Rust 扩展验证探针（headless 可跑，目录内已无 Rust 代码） | `baseline`（真实赛道+车）、`kn5_probe`、`fmod_probe`、`load_probe` |
 | `game/*.tscn` | 主游戏场景与回归冒烟 | `lobby`（主场景/游戏大厅）、`drive`（真实赛道自由驾驶）、`track_picker`、`main`、`garage`、`garage_mod_picker`、`settings_popup`、`smoke`、`garage_smoke`、`lobby_smoke`、`drive_smoke`、`i18n_smoke`、`layout_smoke` |
 
 `game/render/` 放所有场景共享的渲染基线（天空 shader、Forward+/Mobile 档位、
@@ -147,7 +153,7 @@ Chrono::Vehicle 的适配器，住在 `vettura-physics` 内的
 - `bridge.cpp`：`WheeledVehicle` + `FlatTerrain` + 固定步长 + 状态回填；
 - `chrono_bridge_stub.cpp`：Chrono 没就位时的替代实现，返回 `NotLinked`。
 
-之所以不再单独拆 crate：适配器本身只是一个后端实现，拆出来 workspace 多一个
+之所以不再单独拆 crate：适配器本身只是一个后端实现，拆出来多一个独立工程
 几乎为空的成员；真正重的是 Chrono C++ 源码，已统一放到仓库根的
 `third_party/chrono/`（见 [third_party/README.md](../third_party/README.md)），
 由 `build.rs` 在 feature 打开时构建。`build.rs` 找不到 Chrono 时自动退化成
@@ -199,7 +205,7 @@ stub，所以 `cargo build --features chrono` 在任意机器上都能编译。
 拆分原则：**共享状态仍在 `mod.rs`，纯函数与纯数据下沉**。`grip.rs` 的原子量
 只暴露 publish/scale 系列方法，不让其它子系统直接写位模式。
 
-**不放入**：渲染网格/材质（留在 `vettura-godot` 的 KN5 管线）、车辆动力学
+**不放入**：渲染网格/材质（留在 `godot/kn5` 的 KN5 管线）、车辆动力学
 （`vettura-physics` / Jolt vehicle constraint）。
 
 ### `vettura-audio`
@@ -222,11 +228,21 @@ stub，所以 `cargo build --features chrono` 在任意机器上都能编译。
 `start()` 返回 `NotLinked`，因此没有 FMOD SDK 的机器仍能编译、测试、运行视觉与
 物理链路；需要真机声音时才启用。
 
-### `vettura-godot`
+### 扩展（`ext/*`）
 
-Godot GDExtension：
+四个独立 cdylib，各自一个 `.gdextension`，**互不依赖**：
+
+| 扩展 | 注册的类 |
+| --- | --- |
+| `vettura-ext-kn5` | `Kn5File`、`Kn5SceneBuilder` |
+| `vettura-ext-sim` | `AcCar`、`VehicleBody`、`WorldBody`、`VetturaLogger` |
+| `vettura-ext-audio` | `FmodSystem` |
+| `vettura-ext-render` | `AcVisualCompat` |
+
+类职责：
 
 - `Kn5File`（Resource）：加载 KN5，查询统计、按需构建 `ArrayMesh` / 材质；
+- `Kn5SceneBuilder`（RefCounted）：分帧加载，`start → step(预算) → root`；
 - `AcCar`（Resource）：打开车目录，映射 `VehicleSpec`，实例化主模型，并暴露
   `soundbank_path()` / `sound_event_names()` 等音频发现结果；
 - `VehicleBody`（Node3D）：独立模式接 `Simulation`，世界模式由 `WorldBody` 驱动；
@@ -234,9 +250,15 @@ Godot GDExtension：
   赛道安装、多车调度、固定步长推进、圈速计时，以及把 `VehicleSnapshot`
   同步回场景树。这是主项目调用 Rust 侧赛车模拟的入口；
 - `FmodSystem`（Node3D）：每帧调用 FMOD `update`，并提供播放 / 参数 / 3D 听者接口；
-- `logging`：全系统日志——`InitStage::Scene` 安装 tracing subscriber，读
-  `user://log.cfg`，输出到控制台（stdout）与 `user://logs/` 滚动文件；业务 crate
-  只 `use tracing` 发事件，不依赖本模块。详见 [`docs/logging.md`](logging.md)。
+  车目录通过 `load_car_path()` 传字符串，不依赖 `AcCar` 类型；
+- `AcVisualCompat`（RefCounted）：扫描 AC mod，报告材质 / `ext_config` / FX 兼容性；
+- `VetturaLogger`（RefCounted）：GDScript 日志 API（reload / set_level / recent / dump）。
+
+**日志**：`godot/common/src/logging` 实现。`tracing` 的全局 dispatcher 是静态
+链接进每个 dylib 的，所以四个扩展各自在 `InitStage::Scene` 安装自己的
+subscriber（`user://log.cfg`、控制台、`user://logs/` 滚动文件、panic 转储），
+写同一个日志文件（O_APPEND）。`VetturaLogger` 只管 sim 扩展那份。
+详见 [`docs/logging.md`](logging.md)。
 
 **下一步**：`ResourceFormatLoader`；模型缓存与 surface 合并；AI 车 / pit lane 的
 节点封装；相机、HUD、输入映射等游戏层。

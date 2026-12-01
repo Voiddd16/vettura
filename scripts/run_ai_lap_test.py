@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""整圈 AI 测试全流程：全量重编译 → 测试 → 两段录像 → 混流 → 合并 → 报告。
+"""整圈 AI 测试全流程：全量重编译 → 测试 → 直录整段视频 → 混流 → 合并 → 报告。
 
 默认配置就是项目常用的 Daytona roadcourse / Porsche 992 GT3 R / skill 110：
 
     python3 scripts/run_ai_lap_test.py
 
 流程：
-1. （默认）`cargo clean` + `cargo build --workspace` + 带 fmod 的 GDExtension；
-2. `cargo test --workspace` 与 `cargo fmt --check`；
-3. Godot 分别以车后/驾驶位镜头跑整圈：JPEG 抓帧 + FMOD WAV 音轨（分开采集）；
-4. ffmpeg 编码视频，按音轨/视频时长用 atempo 对齐后混流；
+1. （默认）`cargo clean` + 逐个扩展 `cargo build` + 带 fmod 的 audio 扩展；
+2. 逐 crate `cargo test` 与 `cargo fmt --check`；
+3. Godot 分别以车后/驾驶位镜头跑整圈：引擎 MovieWriter（`--write-movie`）把每个
+   渲染帧直接写进同一个 AVI，同时 FMOD 写 WAV 音轨（MovieWriter 录不到 FMOD）；
+4. ffmpeg 把 AVI 转成 H.264，按音轨/视频时长用 atempo 对齐后混流成 mp4；
 5. 两段合并成一个视频；
 6. 抽帧与音量检查，写 REPORT.md。
 
@@ -21,8 +22,7 @@
     --views chase     只录车后（默认 chase,cockpit；也可重复 --view）
     --view drone      其它视角：hood/bumper/wheel/drone/tcam/orbit
     --no-audio        只录视频、不采集/混流音频
-    --parallel        两段并行跑（不推荐：抢 GPU，实时窗口容易卡顿）
-    --keep-frames     保留 JPEG 帧
+    --keep-avi        保留中间 AVI/WAV
     --out-dir PATH    指定输出目录（默认 build/ai_lap_test/<时间戳>）
 
 赛道 / 车辆 / 视角都可参数化：
@@ -47,21 +47,25 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import extensions  # noqa: E402  （扩展清单：没有 workspace，逐个 crate 跑）
+from record_ai_lap import movie_override  # noqa: E402  （同一套 override.cfg 规则）
+
 ROOT = Path(__file__).resolve().parent.parent
-SCENE = "res://gdext/ai_lap.tscn"
+SCENE = "res://probes/ai_lap.tscn"
 CAR_DEFAULT = "res://mods/trr_porsche_992_gt3r"
 TRACK_DEFAULT = "daytona_2017"
 LAYOUT_DEFAULT = "roadcourse"
 SKILL_DEFAULT = 110
 RESOLUTION_DEFAULT = "1920x1080"
-EVERY_DEFAULT = 2          # 每 2 个渲染帧抓一张 → 60fps / 2 = 30fps
-FPS_DEFAULT = 30
-CRF_DEFAULT = 24
+FPS_DEFAULT = 60
+CRF_DEFAULT = 20
 MAX_S_DEFAULT = 400.0
 
 VIEW_ORDER = {"chase": 1, "cockpit": 2, "hood": 3, "bumper": 4,
@@ -255,34 +259,41 @@ def build_all(godot_build: bool, tests: bool, clean: bool) -> dict[str, str]:
         info["clean_s"] = f"{time.time() - started:.0f}"
 
     if godot_build:
-        step("cargo build --workspace")
+        step("cargo build（4 个扩展，无 workspace）")
         started = time.time()
-        run(["cargo", "build", "--workspace"], env=env)
+        for _crate, rel, _lib in extensions.EXTENSIONS:
+            run(["cargo", "build", "--manifest-path", extensions.manifest(rel)], env=env)
         info["workspace_s"] = f"{time.time() - started:.0f}"
 
-        step("cargo build -p vettura-godot --features fmod")
+        step("cargo build ext/audio --features fmod")
         started = time.time()
-        run(["cargo", "build", "-p", "vettura-godot", "--features", "fmod"], env=env)
+        run(["cargo", "build", "--manifest-path", extensions.manifest("ext/audio"),
+             "--features", "fmod"], env=env)
         info["gdext_s"] = f"{time.time() - started:.0f}"
 
     if tests:
-        step("cargo test --workspace")
+        step("cargo test（逐个 crate）")
         started = time.time()
-        log_path = ROOT / "build" / "ai_lap_test" / "cargo_test.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        run(["cargo", "test", "--workspace"], env=env, log_path=log_path)
+        log_dir = ROOT / "build" / "ai_lap_test"
+        log_dir.mkdir(parents=True, exist_ok=True)
         passed = failed = ignored = 0
-        for line in log_path.read_text(errors="replace").splitlines():
-            m = re.match(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", line)
-            if m:
-                passed += int(m.group(1))
-                failed += int(m.group(2))
-                ignored += int(m.group(3))
+        for rel in extensions.ALL_CRATES:
+            log_path = log_dir / f"cargo_test_{rel.replace('/', '_')}.log"
+            run(["cargo", "test", "--manifest-path", extensions.manifest(rel)],
+                env=env, log_path=log_path)
+            for line in log_path.read_text(errors="replace").splitlines():
+                m = re.match(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", line)
+                if m:
+                    passed += int(m.group(1))
+                    failed += int(m.group(2))
+                    ignored += int(m.group(3))
         info["tests"] = f"{passed} passed / {failed} failed / {ignored} ignored"
         info["tests_s"] = f"{time.time() - started:.0f}"
 
-        step("cargo fmt --all -- --check")
-        run(["cargo", "fmt", "--all", "--", "--check"], env=env)
+        step("cargo fmt --check（逐个 crate）")
+        for rel in extensions.ALL_CRATES:
+            run(["cargo", "fmt", "--manifest-path", extensions.manifest(rel),
+                 "--", "--check"], env=env)
         info["fmt"] = "ok"
     return info
 
@@ -295,6 +306,12 @@ def recording_env(args: argparse.Namespace, view: str, out_dir: Path,
                   audio: bool) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
+        # 让探针把关掉 canvas_items 拉伸、按窗口 1:1 渲染，录到的才是真实分辨率。
+        "AI_LAP_WINDOW": args.resolution,
+        "AI_LAP_1TO1": "1",
+        "AI_LAP_UPSCALER": args.upscaler,
+        "AI_LAP_UPSCALER_SCALE": str(args.upscaler_scale),
+        "AI_LAP_FULLSCREEN": "1" if args.fullscreen else "0",
         "AI_LAP_TRACK": args.track,
         "AI_LAP_LAYOUT": args.layout,
         "AI_LAP_CAR": args.car,
@@ -305,10 +322,7 @@ def recording_env(args: argparse.Namespace, view: str, out_dir: Path,
         "AI_LAP_MAX_S": str(args.max_s),
         "AI_LAP_LAPS": "1",
         "AI_LAP_REQUIRE_LAP": "1",
-        "AI_LAP_CAPTURE": "1",
         "AI_LAP_CAM": "1",
-        "AI_LAP_CAPTURE_EVERY": str(args.every),
-        "AI_LAP_CAPTURE_DIR": str(out_dir / f"frames_{view}"),
     })
     # 冲突时清掉旧值，避免外层 shell 的环境变量串进来。
     for name in ("AI_LAP_WEATHER", "AI_LAP_EYE_X", "AI_LAP_EYE_Y", "AI_LAP_EYE_Z",
@@ -334,8 +348,13 @@ def recording_env(args: argparse.Namespace, view: str, out_dir: Path,
     return env
 
 
+def movie_path(out_dir: Path, view: str) -> Path:
+    """MovieWriter 直出的整段 AVI（一个视角一个文件）。"""
+    return out_dir / f"{VIEW_ORDER.get(view, 0):02d}_{view}.avi"
+
+
 def record(args: argparse.Namespace, views: list[str], out_dir: Path) -> dict[str, dict]:
-    step(f"录制 {', '.join(views)}（{args.resolution}, skill {args.skill}）")
+    step(f"录制 {', '.join(views)}（{args.resolution}, {args.fps}fps, skill {args.skill}）")
     godot = args.godot
     results: dict[str, dict] = {}
 
@@ -344,8 +363,10 @@ def record(args: argparse.Namespace, views: list[str], out_dir: Path) -> dict[st
         scenario_log = out_dir / f"{view}_run.log"
         scenario_log.parent.mkdir(parents=True, exist_ok=True)
         sink = open(scenario_log, "w", encoding="utf-8", errors="replace")
+        # --write-movie：引擎 MovieWriter 边跑边写一个连续 AVI，不做帧序列落盘。
         cmd = [godot, "--path", str(ROOT), SCENE,
-               "--fixed-fps", "60", "--resolution", args.resolution]
+               "--write-movie", str(movie_path(out_dir, view)),
+               "--fixed-fps", str(args.fps), "--resolution", args.resolution]
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env,
                                 stdout=sink, stderr=subprocess.STDOUT)
         proc._vettura_log = scenario_log  # type: ignore[attr-defined]
@@ -353,35 +374,40 @@ def record(args: argparse.Namespace, views: list[str], out_dir: Path) -> dict[st
         return proc
 
     procs: dict[str, subprocess.Popen] = {}
-    # 默认串行：两个 Godot 各自做 1080p GPU 回读，并行会互相抢 GPU，
-    # 渲染停住、实时窗口卡顿。成片不受影响（异步写帧 + 帧号连续）。
-    if args.parallel:
-        log("  [警告] 并行录制会抢 GPU，实时窗口可能卡顿")
-        for view in views:
-            procs[view] = launch(view)
-        for view in views:
-            procs[view].wait()
-    else:
-        for view in views:
-            procs[view] = launch(view)
-            procs[view].wait()
+    # 默认串行：两个 Godot 同时录 1440p 会互相抢 GPU，一边的写入节奏被拖慢。
+    # MovieWriter 自己按固定帧率写帧，不存在丢帧/时间轴错位的问题。
+    with movie_override(args.resolution):
+        if args.parallel:
+            log("  [警告] 并行录制会抢 GPU，实时窗口可能卡顿")
+            for view in views:
+                procs[view] = launch(view)
+            for view in views:
+                procs[view].wait()
+        else:
+            for view in views:
+                procs[view] = launch(view)
+                procs[view].wait()
 
     for view in views:
         proc = procs[view]
         log_path: Path = proc._vettura_log  # type: ignore[attr-defined]
         proc._vettura_sink.close()  # type: ignore[attr-defined]
         info = parse_lap(log_path)
-        frames = out_dir / f"frames_{view}"
-        info["frames"] = str(len(list(frames.glob("f*.jpg")))) if frames.is_dir() else "0"
+        avi = movie_path(out_dir, view)
+        info["avi"] = str(avi)
         info["log"] = str(log_path)
         results[view] = info
-        log(f"  {view}: {info.get('pass')} last={info.get('last')}s "
-            f"frames={info['frames']}")
+        log(f"  {view}: {info.get('pass')} last={info.get('last')}s avi={avi.name}")
         if info.get("pass") != "PASS":
             log(tail_lines(log_path, 25))
             raise SystemExit(f"{view} 录制未通过（见 {log_path}）")
-        if int(info["frames"]) < 30:
-            raise SystemExit(f"{view} 抓帧太少（{info['frames']}）")
+        # 卡死自救会把车 reset 回起跑线，圈仍能「完成」但计时被标成无效
+        # （cut / 退行）。这种成片里有瞬移跳切，不能当整圈素材。
+        if info.get("valid") == "false":
+            log(tail_lines(log_path, 25))
+            raise SystemExit(f"{view} 圈速无效（AI 失控/重置），见 {log_path}")
+        if not avi.exists() or avi.stat().st_size < 1_000_000:
+            raise SystemExit(f"{view} 没录出有效视频：{avi}")
     return results
 
 
@@ -396,38 +422,40 @@ def encode_and_mux(args: argparse.Namespace, views: list[str],
     encoded: dict[str, dict] = {}
     for view in views:
         idx = VIEW_ORDER.get(view, len(encoded) + 1)
-        frames = out_dir / f"frames_{view}"
-        video = videos / f"{idx:02d}_{view}_video.mp4"
+        avi = movie_path(out_dir, view)
+        final = videos / f"{idx:02d}_{view}.mp4"
         step(f"编码 {view}")
-        run([
-            ffmpeg, "-y", "-framerate", str(args.fps),
-            "-i", str(frames / "f%05d.jpg"),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-crf", str(args.crf), "-preset", "medium",
-            "-movflags", "+faststart", str(video),
-        ], log_path=out_dir / f"encode_{view}.log")
-
-        record = {"video": str(video), "duration": media_duration(video, ffprobe)}
+        # AVI 里有一条静音 PCM 音轨（FMOD 不经过 Godot 混音总线），这里丢弃它，
+        # 声音统一由 FMOD 写出的 WAV 提供。
+        command = [ffmpeg, "-y", "-i", str(avi)]
+        maps = ["-map", "0:v:0"]
         if args.audio:
             audio = out_dir / f"audio_{view}.wav"
             if not audio.exists():
                 raise SystemExit(f"{view} 音轨缺失：{audio}")
+            avi_s = media_duration(avi, ffprobe)
             audio_s = media_duration(audio, ffprobe)
-            tempo = audio_s / record["duration"]
-            final = videos / f"{idx:02d}_{view}.mp4"
-            step(f"混流 {view}（atempo {tempo:.4f}）")
-            run([
-                ffmpeg, "-y", "-i", str(video), "-i", str(audio),
-                "-filter:a", atempo_chain(tempo),
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-shortest", "-movflags", "+faststart", str(final),
-            ], log_path=out_dir / f"mux_{view}.log")
-            record.update(audio=str(audio), audio_duration=audio_s, atempo=tempo)
-            record["final"] = str(final)
-        else:
-            record["final"] = str(video)
+            tempo = audio_s / avi_s if avi_s > 0 else 1.0
+            # 输入先声明，`-map` 统一放到输入之后（夹在 -i 之间会被当成输入选项）。
+            command += ["-i", str(audio)]
+            maps += ["-map", "1:a:0", "-filter:a", atempo_chain(tempo)]
+            log(f"  音轨 {audio_s:.2f}s / 视频 {avi_s:.2f}s → atempo {tempo:.4f}")
+        command += maps
+        command += [
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-crf", str(args.crf), "-preset", args.preset,
+            "-c:a", "aac", "-b:a", "256k", "-shortest",
+            "-movflags", "+faststart", str(final),
+        ]
+        run(command, log_path=out_dir / f"encode_{view}.log")
+
+        record = {"video": str(final), "duration": media_duration(final, ffprobe),
+                  "final": str(final)}
+        if args.audio:
+            record.update(audio=str(out_dir / f"audio_{view}.wav"),
+                          atempo=tempo)
         encoded[view] = record
-        log(f"  {view}: {record['duration']:.1f}s -> {Path(record['final']).name}")
+        log(f"  {view}: {record['duration']:.1f}s -> {final.name}")
     return encoded
 
 
@@ -473,7 +501,7 @@ def qa(args: argparse.Namespace, views: list[str], encoded: dict[str, dict],
                     info[key] = line.split(":")[-1].strip()
         log(f"  合并版音轨：mean={info.get('mean_volume')} max={info.get('max_volume')}")
 
-    # 重复帧检测：GPU 停住时抓帧会重复读到同一张图，成片表现为连续相同帧。
+    # 重复帧检测：渲染/写入卡住时会出现连续相同帧（MovieWriter 直录一般不会）。
     targets = [(view, encoded[view]["final"]) for view in views]
     if combined and len(views) > 1:
         targets.append(("combined", combined))
@@ -518,7 +546,7 @@ def write_report(args: argparse.Namespace, views: list[str], build: dict[str, st
         f"- 赛道：`{args.track}`（{args.layout}）",
         f"- 车辆：`{args.car}`",
         f"- AI 难度：{args.skill}；外部配速倍率：{args.ai_pace}；分辨率：{args.resolution}；"
-        f"抓帧间隔：每 {args.every} 帧",
+        f"帧率：{args.fps}（MovieWriter 直录）",
         f"- 视角：{', '.join(views)}；天气：{args.weather or 'clear（默认）'}；"
         f"发车格：{args.spawn_grid}",
         "",
@@ -536,10 +564,10 @@ def write_report(args: argparse.Namespace, views: list[str], build: dict[str, st
     ]
     labels = {
         "clean_s": "cargo clean",
-        "workspace_s": "cargo build --workspace",
-        "gdext_s": "cargo build -p vettura-godot --features fmod",
-        "tests": "cargo test --workspace",
-        "fmt": "cargo fmt --check",
+        "workspace_s": "cargo build（4 个扩展）",
+        "gdext_s": "cargo build ext/audio --features fmod",
+        "tests": "cargo test（逐个 crate）",
+        "fmt": "cargo fmt --check（逐个 crate）",
     }
     if not any(key in build for key in labels):
         lines.append("- 跳过（--skip-build / --skip-tests）")
@@ -548,13 +576,13 @@ def write_report(args: argparse.Namespace, views: list[str], build: dict[str, st
             value = build[key] + ("s" if key.endswith("_s") else "")
             lines.append(f"- {label}：{value}")
     lines += ["", "## 整圈结果", "",
-              "| 视角 | 圈速 | 有效性 | 最高速 | 抓帧 | 结果 |",
-              "| --- | --- | --- | --- | --- | --- |"]
+              "| 视角 | 圈速 | 有效性 | 最高速 | 结果 |",
+              "| --- | --- | --- | --- | --- |"]
     for view in views:
         r = recordings[view]
         lines.append(
             f"| {view} | {r.get('last', '-')} s | {r.get('valid', '-')} | "
-            f"{r.get('max_speed', '-')} km/h | {r.get('frames', '-')} | {r.get('pass', '-')} |"
+            f"{r.get('max_speed', '-')} km/h | {r.get('pass', '-')} |"
         )
     lines += ["", "## 成片", "",
               "| 文件 | 时长 | 说明 |", "| --- | --- | --- |"]
@@ -594,7 +622,7 @@ def write_report(args: argparse.Namespace, views: list[str], build: dict[str, st
 # main
 # ---------------------------------------------------------------------------
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--godot", default=default_godot(), help="Godot 可执行文件")
@@ -609,9 +637,21 @@ def main() -> int:
     parser.add_argument("--spawn-grid", type=int, default=1,
                         help="发车格序号（0=起跑线，1=线后 8 m，默认 1；-1 用起跑线）")
     parser.add_argument("--resolution", default=RESOLUTION_DEFAULT)
-    parser.add_argument("--every", type=int, default=EVERY_DEFAULT)
-    parser.add_argument("--fps", type=int, default=FPS_DEFAULT)
+    parser.add_argument("--upscaler", default="native",
+                        choices=["auto", "native", "fsr1", "fsr2",
+                                 "metalfx_spatial", "metalfx_temporal"],
+                        help="上采样器（最高画质用 native + scale 1.0）")
+    parser.add_argument("--upscaler-scale", type=float, default=1.0,
+                        help="3D 渲染比例（1.0 = 原生分辨率）")
+    parser.add_argument("--fullscreen", action="store_true",
+                        help="全屏录制（会启用动态分辨率；更高画质建议窗口 1:1）")
+    parser.add_argument("--fps", type=int, default=FPS_DEFAULT,
+                        help="录制/输出帧率（MovieWriter 固定帧率，默认 60）")
     parser.add_argument("--crf", type=int, default=CRF_DEFAULT)
+    parser.add_argument("--preset", default="medium",
+                        choices=["ultrafast", "superfast", "veryfast", "faster",
+                                 "fast", "medium", "slow", "slower", "veryslow"],
+                        help="x264 编码预设（最高画质用 slow/slower）")
     parser.add_argument("--max-s", type=float, default=MAX_S_DEFAULT)
     parser.add_argument("--views", default=None,
                         help="逗号分隔：chase,cockpit（默认两段）；"
@@ -644,9 +684,16 @@ def main() -> int:
                         help="只录视频，不采集/混流音频")
     parser.add_argument("--parallel", action="store_true",
                         help="两段并行录制（不推荐：抢 GPU，实时窗口容易卡顿）")
-    parser.add_argument("--keep-frames", action="store_true", help="保留 JPEG 帧")
+    parser.add_argument("--keep-avi", action="store_true",
+                        help="保留中间 AVI（MovieWriter 直出）与 WAV")
     parser.add_argument("--no-concat", action="store_true", help="不合并两段")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    # 被 kill / 取消后台任务时也要让 movie_override 的上下文管理器恢复 override.cfg。
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    args = build_parser().parse_args()
 
     if args.view:
         views = [v.strip() for v in args.view if v.strip()]
@@ -688,9 +735,9 @@ def main() -> int:
     report = write_report(args, views, build, recordings, encoded, combined,
                           combined_duration, qa_info, out_dir)
 
-    if not args.keep_frames:
+    if not args.keep_avi:
         for view in views:
-            shutil.rmtree(out_dir / f"frames_{view}", ignore_errors=True)
+            movie_path(out_dir, view).unlink(missing_ok=True)
 
     step("完成")
     for view in views:

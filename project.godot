@@ -20,6 +20,8 @@ config/icon="res://icon.svg"
 
 MCPRuntimeProbe="*uid://bsg12huaf1u5i"
 GameSettings="*res://game/game_settings.gd"
+ModRoots="*res://game/mod_roots.gd"
+HudManager="*res://game/hud/hud_manager.gd"
 I18n="*res://game/i18n/i18n.gd"
 GameInput="*res://game/input/game_input.gd"
 ModLibrary="*res://game/mod_library.gd"
@@ -60,7 +62,7 @@ textures/default_filters/anisotropic_filtering_level=8
 
 ; 完整天空 + 环境光：不挂这条时 Godot 回落到深灰默认背景，太阳盘/天空渐变
 ; 都没有，太阳照不到的地方（看台内壁、车身底面）也会全黑。
-; 天气视觉系统（gdext/weather_visuals.gd）会在此基础上按天气改天色/雾/雨。
+; 天气视觉系统（probes/weather_visuals.gd）会在此基础上按天气改天色/雾/雨。
 environment/defaults/default_environment="res://game_environment.tres"
 
 [shader_globals]

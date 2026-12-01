@@ -1,18 +1,27 @@
 [package]
 name = "vettura-track"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-publish.workspace = true
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
 description = "Assets-free track data for Vettura: surfaces, rubber evolution, weather, AI lines and sectors"
 
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
 [dependencies]
-glam.workspace = true
-thiserror.workspace = true
-vettura-physics.workspace = true
+glam = { version = "0.34", features = ["serde"] }
+thiserror = "2"
+vettura-physics = { path = "../physics" }
 
 [[bench]]
 name = "spline"
 harness = false
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

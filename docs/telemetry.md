@@ -7,9 +7,9 @@
   约 0.5 秒内热生效；
 - **实现位置**：核心在 [`world/src/telemetry.rs`](../world/src/telemetry.rs)
   （配置解析、帧组装、socket 输出，保持 headless）；读文件与逐帧驱动在
-  `gdext/src/world/mod.rs` 的 `WorldBody`（唯一推进 `World::step` 与
+  `ext/sim/src/world/mod.rs` 的 `WorldBody`（唯一推进 `World::step` 与
   `LapTimer::update` 的地方，采样在其后）；
-- **依赖**：`serde` + `serde_json`（workspace 级依赖）。
+- **依赖**：`serde` + `serde_json`（`world` 的 Cargo.toml 里声明）。
 
 ## 快速开始
 
@@ -138,8 +138,8 @@ nc -l 9999             # TCP（protocol="tcp"）
 ## 验证
 
 ```bash
-cargo fmt --all && cargo check --workspace && cargo test --workspace
-cargo test -p vettura-world telemetry          # 配置解析 / 节流 / 帧序列化单测
+cargo fmt --all && python3 scripts/build.py check && python3 scripts/build.py test
+cargo test --manifest-path world/Cargo.toml telemetry          # 配置解析 / 节流 / 帧序列化单测
 ```
 
 真机联动（需 `mods/`，跑起来后改 `user://telemetry.cfg` 观察热更新日志）：

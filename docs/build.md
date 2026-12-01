@@ -1,13 +1,15 @@
 # 编译指南
 
 本文档列出编译本项目不同产物所需的命令。所有命令默认在工程根目录
-（`project.godot` 所在目录，也就是 Rust workspace 根）下执行。
+（`project.godot` 所在目录）下执行。**没有 cargo workspace**：每个 crate 是
+独立工程，命令统一用 `cargo ... --manifest-path <crate>/Cargo.toml`；所有工程
+共享根 `target/`（见 `.cargo/config.toml`）。
 
 ## 1. 环境准备
 
 | 依赖 | 要求 | 检查命令 |
 | --- | --- | --- |
-| Rust | stable，且 ≥ 1.94（workspace `rust-version`） | `rustc --version` |
+| Rust | stable，且 ≥ 1.94（各 crate 的 `rust-version`） | `rustc --version` |
 | Cargo | 随 Rust 安装 | `cargo --version` |
 | rustfmt / clippy | 由 `rust-toolchain.toml` 声明 | `cargo fmt --version` / `cargo clippy --version` |
 | Xcode Command Line Tools（macOS） | 编译 dylib 与链接需要 | `xcode-select -p` |
@@ -30,118 +32,115 @@ rustup update stable
 
 | 想得到什么 | 命令 | 产物位置 |
 | --- | --- | --- |
-| 日常检查（不编译 Godot 扩展） | `cargo check --workspace --exclude vettura-godot` | 无 |
-| 默认成员调试构建 | `cargo build` | `target/debug/` |
-| 默认成员发布构建 | `cargo build --release` | `target/release/` |
-| 单个库 crate | `cargo build -p vettura-kn5` | `target/debug/libvettura_kn5.rlib` |
-| Godot 扩展（调试） | `cargo build -p vettura-godot` | `target/debug/libvettura_native.dylib` |
-| Godot 扩展（发布） | `cargo build -p vettura-godot --release` | `target/release/libvettura_native.dylib` |
-| 整个 workspace（含 Godot 扩展） | `cargo build --workspace` | `target/debug/` |
-| KN5 检查工具 | `cargo build --release -p kn5-inspect` | `target/release/kn5-inspect` |
-| ACD 检查工具 | `cargo build --release -p acd-inspect` | `target/release/acd-inspect` |
+| 日常检查（check + clippy，逐 crate） | `python3 scripts/build.py check` | 无 |
+| 单元测试（逐 crate） | `python3 scripts/build.py test` | 无 |
+| 单个库 crate | `cargo build --manifest-path kn5/Cargo.toml` | `target/debug/libvettura_kn5.rlib` |
+| 4 个扩展（调试） | `python3 scripts/build.py host` | `target/debug/libvettura_ext_*.dylib` |
+| 4 个扩展（发布） | `python3 scripts/build.py -p macos+arm64 --release` | `target/release/libvettura_ext_*.dylib` |
+| 单个扩展 | `cargo build --manifest-path ext/kn5/Cargo.toml` | `target/debug/libvettura_ext_kn5.dylib` |
+| KN5 检查工具 | `cargo build --release --manifest-path tools/kn5-inspect/Cargo.toml` | `target/release/kn5-inspect` |
+| ACD 检查工具 | `cargo build --release --manifest-path tools/acd-inspect/Cargo.toml` | `target/release/acd-inspect` |
 
-> **关键区别**：`Cargo.toml` 的 `default-members` 刻意排除了
-> `vettura-godot`。因此 `cargo build` **不会**编译 Godot 扩展；
-> 需要扩展时必须显式 `cargo build -p vettura-godot`，或使用
-> `cargo build --workspace`。
+> **关键区别**：没有 workspace，`cargo build` 必须在某个 crate 目录里（或带
+> `--manifest-path`）。扩展清单见 `scripts/extensions.py`；`scripts/build.py`
+> 会按清单逐个编译并收集产物。
 
 ## 3. 纯 Rust 部分
 
 ### 3.1 检查与编译
 
 ```bash
-# 只做类型检查，速度最快，不产生最终二进制
-cargo check --workspace --exclude vettura-godot
+# 逐 crate 做 check + clippy（等价于旧的 workspace 三连）
+python3 scripts/build.py check
 
-# 调试构建所有默认成员（core / kn5 / acdata / assets / physics / tools）
-cargo build
-
-# 发布构建所有默认成员
-cargo build --release
+# 只改了一个 crate 时，直接对它跑
+cargo check --manifest-path kn5/Cargo.toml
+cargo build --manifest-path assets/Cargo.toml
 ```
 
-默认成员包括：
-
-```
-vettura-kn5
-vettura-acdata
-vettura-assets
-vettura-physics
-kn5-inspect
-acd-inspect
-```
+纯库 crate（`kn5` / `acdata` / `physics` / `track` / `world` / `assets` / `audio` /
+`render`）与胶水库（`godot/common` / `godot/kn5`）默认只产出 `rlib`。
 
 ### 3.2 只编译某一个 crate
 
 ```bash
-cargo build -p vettura-kn5
-cargo build -p vettura-acdata
-cargo build -p vettura-assets
-cargo build -p vettura-physics
+cargo build --manifest-path kn5/Cargo.toml
+cargo build --manifest-path acdata/Cargo.toml
+cargo build --manifest-path assets/Cargo.toml
+cargo build --manifest-path physics/Cargo.toml
 # Chrono 后端（需要 CMake / C++ 工具链，见第 8 节）
-cargo build -p vettura-physics --features chrono
+cargo build --manifest-path physics/Cargo.toml --features chrono
 ```
-
-库 crate 默认只产出 `rlib`。如果只想确认它能通过编译，用 `cargo check -p <crate>` 更快。
 
 ### 3.3 清理
 
 ```bash
-# 清理整个 workspace 的构建缓存
+# 所有工程共享根 target/：清全部
 cargo clean
 
-# 只清理某个 crate 的产物
-cargo clean -p vettura-godot
+# 只清某个 crate 的产物
+cargo clean --manifest-path ext/sim/Cargo.toml
 ```
 
 ## 4. Godot GDExtension
 
+4 个扩展各自一个 cdylib 与一个 `.gdextension`，**互不依赖**：
+`ext/kn5`（Kn5File / Kn5SceneBuilder）、`ext/sim`（AcCar / VehicleBody /
+WorldBody / VetturaLogger）、`ext/audio`（FmodSystem）、`ext/render`
+（AcVisualCompat）。
+
 ### 4.1 调试版（开发默认）
 
 ```bash
-cargo build -p vettura-godot
+python3 scripts/build.py host
 ```
 
 产物（macOS）：
 
 ```
-target/debug/libvettura_native.dylib
+target/debug/libvettura_ext_kn5.dylib
+target/debug/libvettura_ext_sim.dylib
+target/debug/libvettura_ext_audio.dylib
+target/debug/libvettura_ext_render.dylib
 ```
 
-`gdext/vettura_native.gdextension` 已把 `macos.debug` 指向该路径：
+`ext/*/vettura_*.gdextension` 已把 `macos.debug` 指向这些路径，例如：
 
 ```ini
-macos.debug = "res://target/debug/libvettura_native.dylib"
+macos = "res://target/debug/libvettura_ext_kn5.dylib"
 ```
 
-workspace 就在工程里，`res://target/...` 直接可解析，不需要软链接；`target/`
-里放了 `.gdignore`，Godot 会跳过整个构建目录。
+`res://target/...` 直接可解析，不需要软链接；`target/` 里放了 `.gdignore`，
+Godot 会跳过整个构建目录。
 
 ### 4.2 发布版
 
 ```bash
-cargo build -p vettura-godot --release
+python3 scripts/build.py -p macos+arm64 --release
 ```
 
 产物：
 
 ```
-target/release/libvettura_native.dylib
+target/release/libvettura_ext_kn5.dylib
+target/release/libvettura_ext_sim.dylib
+target/release/libvettura_ext_audio.dylib
+target/release/libvettura_ext_render.dylib
 ```
 
 `.gdextension` 中已有对应的 `macos.release` 配置：
 
 ```ini
-macos.release = "res://target/release/libvettura_native.dylib"
+macos.release = "res://target/release/libvettura_ext_kn5.dylib"
 ```
 
 ### 4.3 其他平台产物名
 
 | 平台 | 产物 |
 | --- | --- |
-| macOS | `libvettura_native.dylib` |
-| Linux | `libvettura_native.so` |
-| Windows | `vettura_native.dll` |
+| macOS | `libvettura_ext_*.dylib` |
+| Linux | `libvettura_ext_*.so` |
+| Windows | `vettura_ext_*.dll` |
 
 `.gdextension` 已包含三个平台的 debug/release 路径。跨平台编译时还需要
 `rustup target add <target>` 以及对应的链接器（例如 Windows GNU 需要 MinGW）。
@@ -155,7 +154,7 @@ godot --headless --path . --editor --quit
 
 如果扩展加载失败，优先检查：
 
-1. `target/debug/libvettura_native.dylib` 是否真的存在；
+1. `target/debug/libvettura_ext_*.dylib` 是否真的存在；
 2. `.gdextension` 中的路径是否与 `target` 目录一致；
 3. `godot` crate 的 feature 是否为 `api-4-7`（在根 `Cargo.toml` 中）；
 4. Godot 版本是否为 4.7。
@@ -170,8 +169,8 @@ godot --headless --path . --editor --quit
 原生 + Intel 兼容），GDExtension 仍是本机架构。导出前先编 release 扩展：
 
 ```bash
-cargo build -p vettura-godot --release            # 无音频
-cargo build -p vettura-godot --release --features fmod   # 接真 FMOD
+cargo build --manifest-path ext/sim/Cargo.toml --release            # 无音频
+cargo build --manifest-path ext/sim/Cargo.toml --release --features fmod   # 接真 FMOD
 ```
 
 导出（`addons/*` 被 exclude，导出期间需临时摘掉 `MCPRuntimeProbe` autoload，
@@ -210,15 +209,15 @@ codesign --force --sign - build/macos/Vettura.app
 
 ```bash
 # 直接运行（调试版）
-cargo run -p kn5-inspect -- <path/to/car.kn5> \
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- <path/to/car.kn5> \
   --textures --materials --nodes --depth 2
 
 # 导出内嵌 DDS 贴图
-cargo run -p kn5-inspect -- <path/to/car.kn5> \
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- <path/to/car.kn5> \
   --extract-textures ./out-textures
 
 # 编译发布版二进制
-cargo build --release -p kn5-inspect
+cargo build --release --manifest-path tools/kn5-inspect/Cargo.toml
 ./target/release/kn5-inspect <path/to/car.kn5>
 ```
 
@@ -236,19 +235,19 @@ cargo build --release -p kn5-inspect
 
 ```bash
 # 列出 data.acd 内所有文件（key 从父目录名推导）
-cargo run -p acd-inspect -- <path/to/data.acd>
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- <path/to/data.acd>
 
 # 打印其中一个文件
-cargo run -p acd-inspect -- <path/to/data.acd> --print car.ini
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- <path/to/data.acd> --print car.ini
 
 # 全部解包到目录
-cargo run -p acd-inspect -- <path/to/data.acd> --extract ./data-unpacked
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- <path/to/data.acd> --extract ./data-unpacked
 
 # 手动指定 key
-cargo run -p acd-inspect -- <path/to/data.acd> --key <folder-name>
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- <path/to/data.acd> --key <folder-name>
 
 # 编译发布版二进制
-cargo build --release -p acd-inspect
+cargo build --release --manifest-path tools/acd-inspect/Cargo.toml
 ./target/release/acd-inspect <path/to/data.acd>
 ```
 
@@ -264,15 +263,16 @@ cargo build --release -p acd-inspect
 ## 6. 测试、格式与静态检查
 
 ```bash
-# 代码格式检查 / 自动格式化
-cargo fmt --all -- --check
-cargo fmt --all
+# 代码格式检查 / 自动格式化（逐 crate）
+for d in kn5 acdata physics track world assets audio render godot/common godot/kn5 ext/kn5 ext/sim ext/audio ext/render; do
+  cargo fmt --manifest-path "$d/Cargo.toml" -- --check
+done
 
-# Clippy（排除 Godot 扩展，保持 headless 快速）
-cargo clippy --workspace --exclude vettura-godot --all-targets -- -D warnings
+# check + clippy（逐 crate，警告视为错误）
+python3 scripts/build.py check
 
-# 单元测试 + 集成测试 + 文档测试
-cargo test --workspace --exclude vettura-godot
+# 单元测试 + 集成测试 + 文档测试（逐 crate）
+python3 scripts/build.py test
 ```
 
 `vettura-assets` 包含集成测试 `assets/tests/car_folder.rs`，
@@ -282,7 +282,7 @@ cargo test --workspace --exclude vettura-godot
 
 ```bash
 VETTURA_KN5_SAMPLE="/path/to/car.kn5" \
-  cargo test -p vettura-kn5
+  cargo test --manifest-path kn5/Cargo.toml
 ```
 
 ### 性能测试（bench）
@@ -292,10 +292,10 @@ VETTURA_KN5_SAMPLE="/path/to/car.kn5" \
 
 ```bash
 # 使用内置合成模型（128 网格 × 1024 顶点，32 张贴图）
-cargo bench -p vettura-kn5
+cargo bench --manifest-path kn5/Cargo.toml
 
 # 测试真实 KN5 文件（也可用 VETTURA_KN5_SAMPLE 指定）
-cargo bench -p vettura-kn5 -- "/path/to/car.kn5"
+cargo bench --manifest-path kn5/Cargo.toml -- "/path/to/car.kn5"
 ```
 
 可用环境变量调整规模：
@@ -323,15 +323,15 @@ cargo bench -p vettura-kn5 -- "/path/to/car.kn5"
 
 ```bash
 # 物理步进吞吐（默认合成平地；可用真实赛道/真车）
-cargo bench -p vettura-world --bench step
+cargo bench --manifest-path world/Cargo.toml --bench step
 VETTURA_TRACK_ROOT=mods/daytona_2017 \
   VETTURA_CAR_ROOT="mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_forceindia" \
-  VETTURA_CARS=4 cargo bench -p vettura-world --bench step
+  VETTURA_CARS=4 cargo bench --manifest-path world/Cargo.toml --bench step
 
 # AI 线最近点投影：全量扫描 vs 上一帧索引提示窗口
-cargo bench -p vettura-track --bench spline
+cargo bench --manifest-path track/Cargo.toml --bench spline
 VETTURA_AI_LINE="$PWD/mods/fn_nurburgring/nordschleife/ai/fast_lane.ai" \
-  cargo bench -p vettura-track --bench spline
+  cargo bench --manifest-path track/Cargo.toml --bench spline
 ```
 
 `step` 的环境变量：`VETTURA_STEP_DT`（默认 1/600）、`VETTURA_STEP_ITERS`
@@ -346,11 +346,11 @@ VETTURA_AI_LINE="$PWD/mods/fn_nurburgring/nordschleife/ai/fast_lane.ai" \
 ## 7. 文档
 
 ```bash
-# 生成 Rust API 文档（不编译 Godot 扩展）
-cargo doc --workspace --exclude vettura-godot --no-deps
+# 生成某个 crate 的 Rust API 文档
+cargo doc --manifest-path kn5/Cargo.toml --no-deps
 
 # 生成后打开
-cargo doc --workspace --exclude vettura-godot --no-deps --open
+cargo doc --manifest-path kn5/Cargo.toml --no-deps --open
 ```
 
 ## 8. Chrono::Vehicle（`vettura-physics` 的 `chrono` feature）
@@ -365,8 +365,8 @@ Chrono 适配器**不再是独立 crate**，而是 `physics/src/backends/chrono/
 因此命令始终可跑：
 
 ```bash
-cargo build -p vettura-physics --features chrono
-cargo test -p vettura-physics --features chrono
+cargo build --manifest-path physics/Cargo.toml --features chrono
+cargo test --manifest-path physics/Cargo.toml --features chrono
 ```
 
 Chrono 源码就位（`third_party/chrono/CMakeLists.txt` 存在，或 `CHRONO_ROOT` 指向
@@ -418,9 +418,9 @@ Chrono 侧 CMake 实际选项（`build.rs` 写死）：
 
    ```bash
    # 编译器 A：拿到哈希
-   cargo test -p vettura-physics --features chrono golden_replay -- --nocapture
+   cargo test --manifest-path physics/Cargo.toml --features chrono golden_replay -- --nocapture
    # 编译器 B：比对（不一致会打印 vettura_chrono_build_id()）
-   VETTURA_GOLDEN_HASH=<hash> cargo test -p vettura-physics --features chrono golden_replay
+   VETTURA_GOLDEN_HASH=<hash> cargo test --manifest-path physics/Cargo.toml --features chrono golden_replay
    ```
 
    哈希依赖 Chrono 版本与机器 ISA，所以不写死在仓库里；它验证的是
@@ -477,40 +477,93 @@ FMOD 默认**不链接**；要真正播放 AC 车模声浪时，先用主工程 
 ```bash
 cd scripts
 python3 fetch_fmod.py                 # 下载 FMOD Engine 2.02.22 并解压/编译插件
+python3 fetch_fmod.py --android       # Android 包（按 ABI 收集，用 NDK 编插件）
 
 cd ..
-cargo build -p vettura-godot --features fmod
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod
 ```
 
 `build.rs` 会定位 `.cache/fmod/runtime/<os>` 或 `FMOD_SDK_PATH`；找不到就以 stub
 编译。启用后 Godot 侧出现 `FmodSystem`；不启用时 `start()` 返回 `false`，
 `last_error()` 会说明原因。版本 / 兼容规则 / 限制见 [audio.md](audio.md)。
 
+Android 不能只跑一次 `cargo build`——运行期库必须躺进 APK 的 `lib/<abi>/`：
+
+```bash
+python3 scripts/build.py android --fmod   # 两个 ABI 的 .so（cargo + NDK）
+python3 scripts/build.py apk --fmod       # 导出 APK，再注入 libfmod*.so 并重签
+```
+
+### Android 模组目录（共享存储）
+
+`mods/` 不进 APK（几 GB，且 `.gdignore`），真机上由玩家自己放进共享存储。
+Android 11+ 分区存储下应用无法直读 `/storage/emulated/0`，而本项目又必须用
+**真实路径**（Rust 的 `std::fs` 读 KN5/ACD/INI，喂 `content://` 直接失败），
+所以 `export_presets.cfg` 声明了「所有文件访问」：
+
+```ini
+permissions/custom_permissions=PackedStringArray("android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE")
+```
+
+首次运行进入大厅会自动弹出「模组目录」选择器（`game/mod_root_picker.tscn`）：
+
+1. 点「去授权」跳到系统的「所有文件访问」开关（部分机型落到应用详情页，
+   手动进「权限」打开即可），授权后返回游戏会自动复查；
+2. 点「选择文件夹…」——这会调 `DisplayServer.file_dialog_show(OPEN_DIR)`，
+   Android 上就是 SAF 的「选择文件夹」界面（不是游戏内自绘的列表）；
+3. 在「内部存储」里新建一个**空文件夹**（例如 `vettura`）并选中它，游戏会在
+   这个文件夹里创建 `mods/`；
+4. 把车包/赛道拷进 `mods/`，回大厅「重新扫描」。路径存在
+   `user://settings.cfg` 的 `[mods] root`。
+
+SAF 返回的是 `content://com.android.externalstorage.documents/tree/primary%3Avettura`
+这种 URI，`ModRoots.resolve_selected_path()` 会把它映射成真实路径：
+
+| URI 里的 document id | 映射结果 |
+| --- | --- |
+| `primary:vettura` | `<Environment.getExternalStorageDirectory()>/vettura`（通常 `/storage/emulated/0/vettura`） |
+| `1A2B-3C4D:cars/gt3` | `/storage/1A2B-3C4D/cars/gt3`（SD 卡卷标） |
+| `downloads:foo`（「下载」provider） | `<内部存储>/Download/foo` |
+| `home:foo`（「文档」根） | `<内部存储>/Documents/foo` |
+| 其它第三方 provider（网盘等） | 映射失败 → 状态里显示系统返回的原值，提示重选「内部存储」/「下载」 |
+
+验证导出包确实带上了权限（`aapt2` 来自 build-tools）：
+
+```bash
+AAPT=$(ls ~/Library/Android/sdk/build-tools/*/aapt2 | tail -1)
+$AAPT dump permissions build/android/Vettura.apk
+# 期望看到 MANAGE_EXTERNAL_STORAGE / READ_ / WRITE_EXTERNAL_STORAGE
+```
+
+注意：`.cache` 里的 Android `.so` 如果链接了 FMOD，导出必须带 `--fmod`，
+否则 `scripts/android.py` 会直接报错（`libfmod.so` 依赖缺失）。
+
 ### 日常开发（最快反馈）
 
 ```bash
 cargo fmt --all
-cargo check --workspace --exclude vettura-godot
-cargo test --workspace --exclude vettura-godot
+python3 scripts/build.py check
+python3 scripts/build.py test
 ```
 
 ### 改完 Rust 核心，准备进 Godot 验证
 
 ```bash
-cargo build -p vettura-godot
+python3 scripts/build.py host
 godot --headless --path .. --editor --quit
 ```
 
 ### 出发布版扩展
 
 ```bash
-cargo build -p vettura-godot --release
+cargo build --manifest-path ext/sim/Cargo.toml --release
 ```
 
 ### 只导出 AC 资源做离线分析
 
 ```bash
-cargo build --release -p kn5-inspect -p acd-inspect
+cargo build --release --manifest-path tools/kn5-inspect/Cargo.toml
+cargo build --release --manifest-path tools/acd-inspect/Cargo.toml
 ./target/release/kn5-inspect <car.kn5> --textures --materials --nodes
 ./target/release/acd-inspect <data.acd> --extract ./data-unpacked
 ```
@@ -518,14 +571,13 @@ cargo build --release -p kn5-inspect -p acd-inspect
 ### 完整验证（CI 风格）
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --exclude vettura-godot --all-targets -- -D warnings
-cargo test --workspace --exclude vettura-godot
-cargo build -p vettura-godot
+python3 scripts/build.py check      # check + clippy，逐 crate
+python3 scripts/build.py test       # test，逐 crate
+python3 scripts/build.py host       # 构建 4 个扩展
 # 可选：FMOD 真机声音联调
 cd scripts && python3 fetch_fmod.py
-cd .. && cargo build -p vettura-godot --features fmod
-godot --headless --path . res://gdext/fmod_probe.tscn
+cd .. && cargo build --manifest-path ext/audio/Cargo.toml --features fmod
+godot --headless --path . res://probes/fmod_probe.tscn
 ```
 
 ### 发行打包
@@ -533,23 +585,40 @@ godot --headless --path . res://gdext/fmod_probe.tscn
 导出包要自带 FMOD runtime（只动态链接，SDK 不入库）：
 
 ```bash
-cargo build -p vettura-godot --features fmod --release
+cargo build --manifest-path ext/audio/Cargo.toml --release --features fmod
 godot --headless --path . --export-release "macOS" ../dist
 cd scripts
 python3 pack_fmod.py --platform macos --dest ../dist/Vettura.app   # .app 自动落到 Contents/MacOS
 ```
 
-`vettura_native.gdextension` 已区分 debug / release 条目：编辑器用 `target/debug`，
+Android 的发行物是一个 APK，`pack_fmod.py` 会改包并重签，所以顺序是
+「先导出、再注入」：
+
+```bash
+python3 scripts/build.py android --fmod
+python3 scripts/build.py apk --fmod
+# 或分开跑：
+# godot --headless --path . --editor --export-debug Android build/android/Vettura.apk
+# python3 scripts/pack_fmod.py --platform android --dest build/android/Vettura.apk
+```
+
+`ext/*/vettura_*.gdextension` 已区分 debug / release 条目：编辑器用 `target/debug`，
 导出包用 `target/release`。细节与平台差异见 [audio.md](audio.md) 的「打包 / 发行」。
 
 ## 10. 常见问题
 
 | 现象 | 原因与处理 |
 | --- | --- |
-| `cargo build` 后 `target/debug` 里没有 dylib | 正常，默认成员不含 `vettura-godot`；执行 `cargo build -p vettura-godot` |
+| `cargo build` 后 `target/debug` 里没有 dylib | 正常：没有 workspace，`cargo build` 只编当前 crate；构建扩展用 `python3 scripts/build.py host` |
 | Godot 报找不到 GDExtension | 检查 dylib 是否存在、`.gdextension` 路径、Godot 是否为 4.7 |
 | 链接错误或 `cc` 找不到 | macOS 安装 Xcode CLT：`xcode-select --install` |
 | `rust-version` 不满足 | 升级 Rust：`rustup update stable` |
 | 调试构建太慢 / 运行卡顿 | 根 `Cargo.toml` 已设 `opt-level = 1`（依赖为 3），不要改成 0 |
-| 修改了 `CARGO_TARGET_DIR` 后扩展失效 | `.gdextension` 使用固定 `target/` 路径，需同步修改（或改 `gdext/vettura_native.gdextension`）|
-| 测试试图编译 Godot 扩展 | 使用 `--exclude vettura-godot` |
+| 修改了 `CARGO_TARGET_DIR` 后扩展失效 | `.gdextension` 使用固定 `target/` 路径，需同步修改（或改 `probes/ext/*/vettura_*.gdextension`）|
+| 测试试图编译 Godot 扩展 | 用 `python3 scripts/build.py test`（逐 crate，不含扩展的 cdylib 链接） |
+| Android 上点「选择文件夹…」没反应 | 先「去授权」打开「所有文件访问」；未授权时这个按钮是禁用的（面板会说明） |
+| Android 上选完文件夹提示「没法对应到真实文件夹」 | 选到了网盘 / 第三方文件管理器的目录；改选「内部存储」或「下载」里的文件夹 |
+| Android 上选完文件夹提示「文件夹不存在」 | 状态区会显示「解析为：…」；若路径看起来不对，把这两行发我加映射 |
+| 选完目录但根目录里没有 `mods/` | 先看面板「自检」行：`可写：否` → 去授权；`mods/：缺失` + `可写：是` → 报 `ERR_MODS_DIR`，换内部存储根下的 `vettura` 再试 |
+| 面板一直显示授权卡片但系统里已经开了 | 那是写入探测没过；点「仍然选择」照常选目录，失败时自检行会写明卡在哪 |
+| Android 上选文件夹后仍然没有车 | 文件夹必须**空**（游戏要建 `mods/`）；建议用 `/storage/emulated/0/vettura`，别直接选 `Download` |

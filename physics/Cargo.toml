@@ -1,24 +1,33 @@
 [package]
 name = "vettura-physics"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-publish.workspace = true
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
 description = "Backend-neutral vehicle dynamics interface, with an optional Chrono::Vehicle backend"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
 
 [features]
 default = []
 # 启用 Chrono::Vehicle 后端：`vettura_physics::backends::chrono`。
-# 默认关闭，保证 workspace 默认是纯 Rust 快速构建。Chrono 没就位时
+# 默认关闭，保证默认是纯 Rust 快速构建。Chrono 没就位时
 # build.rs 会链 `cpp/chrono_bridge_stub.cpp`（返回 NotLinked），真正链接 Chrono
 # 需要把源码放进 `third_party/chrono`（或用 `CHRONO_ROOT` 指向已安装位置），
 # 详见 docs/build.md §8。
 chrono = []
 
 [dependencies]
-glam.workspace = true
-serde.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

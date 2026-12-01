@@ -1,125 +1,709 @@
 #!/usr/bin/env python3
-"""一键编译：宿主 GDExtension 库 / Android .so / 导出 APK。
+"""一键编译：按「平台 + 架构」组合编译 GDExtension 库，并可顺手导出游戏包。
 
-Android 编译与导出的细节（NDK 定位、ABI 环境变量、编辑器模板安装）都复用
-`scripts/android.py`，本脚本只负责把"日常要编什么"包装成一条命令：
+三种用法都能得到同一份执行计划：
 
-    python3 scripts/build.py                  # host debug 库（编辑器/无头跑工程用）
-    python3 scripts/build.py host --release   # host release 库（macOS 导出包用）
-    python3 scripts/build.py android          # arm64-v8a + x86_64 的 .so
-    python3 scripts/build.py apk              # 导出 build/android/Vettura.apk
-    python3 scripts/build.py all --check      # check + clippy 过了再全链编译
-    python3 scripts/build.py check            # 只跑 cargo check + clippy
-    python3 scripts/build.py test             # cargo test --workspace
+```bash
+python3 scripts/build.py                       # 交互 TUI（TTY 下默认）
+python3 scripts/build.py --platform macos --arch arm64 --release --export
+python3 scripts/build.py --platform macos+arm64,windows+x86_64 --yes
+python3 scripts/build.py host                  # 老用法照旧
+python3 scripts/build.py --list                # 看矩阵和能力（哪些能编、哪些能导出）
+```
 
-说明：
-- `host` 直接驱动 cargo，产物落在 `target/debug|release/`，
-  正好是 `gdext/vettura_native.gdextension` 里各平台条目指向的位置；
-- `android` / `apk` 是 `scripts/android.py lib|export` 的转发；
-- `all` = host + android + apk；FMOD 默认不参与（发行前可选跑
-  `scripts/pack_fmod.py`，见 docs/audio.md）。
+## 平台 + 架构矩阵
+
+| 平台 | 架构 | Rust target | 库产物 | 导出预设 |
+| --- | --- | --- | --- | --- |
+| macOS | arm64 / x86_64 | aarch64 / x86_64-apple-darwin | `libvettura_ext_*.dylib`（4 个） | macOS（universal） |
+| Windows | x86_64 | x86_64-pc-windows-msvc | `vettura_ext_*.dll`（4 个） | 暂无（只能编库） |
+| Linux | x86_64 | x86_64-unknown-linux-gnu | `libvettura_ext_*.so`（4 个） | Linux/X11 |
+| Android | arm64 / x86_64 / armv7 | aarch64 / x86_64 / armv7-linux-androideabi | `libvettura_ext_*.so`（4 个） | Android |
+
+扩展清单见 `scripts/extensions.py`：kn5 / sim / audio / render，每个是独立 cargo
+工程与独立 `.gdextension`，扩展之间没有依赖。
+
+几个和矩阵有关的硬事实（脚本会在预检里直接拦住，而不是让 cargo 报一堆错）：
+- **Windows / Linux 目标需要对应主机**：GDExtension 要链接平台系统库，macOS 上
+  交叉编 Windows 需要 MSVC 工具链或 cargo-xwin，本脚本不替你装；
+- **Android armv7 编不过**：`oxijolt-sys` 只支持 64 位（`android.py` 的 `ABIS`
+  里就把它排除了，这里保留矩阵项只是为了报错清楚）；
+- **macOS 同时选 arm64 + x86_64 会自动 `lipo` 成 universal**，正好对上
+  `export_presets.cfg` 里 macOS 的 `binary_format/architecture="universal"`。
+
+## 动作
+
+- **编译库**（默认）：桌面走 cargo（跨架构时先 `rustup target add`，产物落在
+  `target/<triple>/<profile>/`），Android 转发 `scripts/android.py lib --abi <abi>`；
+- **导出包**：Android 走 `android.py export`（导出后会注入 FMOD 运行期库），
+  桌面走 `godot --export-<profile> "<preset>" "<export_path>"`（路径取自
+  `export_presets.cfg`，不重复写死）；
+- **静态检查 / 单元测试**：`cargo check + clippy` / `cargo test`，与平台无关，只跑一次。
+
+## 选项
+
+- `--release`：编 release profile（导出包必须）；
+- `--fmod`：Android 编译期开 `fmod` feature 并在导出后注入运行期 `.so`；
+  桌面只在原生目标上链接 FMOD；
+- `--hud auto|gt7|classic|all`：本次构建包含的 HUD 风格，写入
+  `game/hud/build_manifest.cfg`，导出时未选中的风格目录会被临时排除；
+- `--dry-run`：只打印计划，方便确认参数（CI 里也能用）。
+
+TUI 的按键是方向键 + 空格 + 回车，`q`/`Esc` 取消；没有 `termios`（Windows）或
+非 TTY 时会自动降级成「输序号」的问答（`scripts/tui.py`）。
 """
 
 from __future__ import annotations
 
 import argparse
 import platform
+import re
+import shutil
+import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import android as android_script  # noqa: E402
+import extensions  # noqa: E402
+import hud_build  # noqa: E402
+import tui  # noqa: E402
 
 ROOT = android_script.ROOT
-CRATE = "vettura-godot"
+PROFILE_BY_RELEASE = {True: "release", False: "debug"}
 
-HOST_PLUGIN_BY_SYSTEM = {
-    "Darwin": "libvettura_native.dylib",
-    "Linux": "libvettura_native.so",
-    "Windows": "vettura_native.dll",
+PLATFORM_TITLES = {
+    "macos": "macOS",
+    "windows": "Windows",
+    "linux": "Linux",
+    "android": "Android",
 }
 
 
-def check() -> None:
-    """快速把关：类型检查 + lint。失败即止，不浪费时间往下编。"""
-    with android_script.Step("cargo check --workspace"):
-        android_script.run(["cargo", "check", "--workspace"])
-    with android_script.Step("cargo clippy（警告视为错误）"):
-        android_script.run([
-            "cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings",
-        ])
+# ---------------------------------------------------------------- 平台 × 架构
 
 
-def test() -> None:
-    with android_script.Step("cargo test --workspace"):
-        android_script.run(["cargo", "test", "--workspace"])
+@dataclass(frozen=True)
+class Variant:
+    """一个「平台 + 架构」组合，以及它在 cargo / Godot 两边的落点。"""
+
+    platform: str
+    arch: str
+    triple: str
+    preset: str = ""
+    abi: str = ""
+    note: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.platform}+{self.arch}"
+
+    @property
+    def title(self) -> str:
+        return f"{PLATFORM_TITLES[self.platform]} · {self.arch}"
 
 
-def step_host(release: bool) -> None:
-    profile = "release" if release else "debug"
-    args = ["build", "-p", CRATE] + (["--release"] if release else [])
-    with android_script.Step(f"编译宿主库（{profile}）"):
-        android_script.run(["cargo", *args])
-        name = HOST_PLUGIN_BY_SYSTEM[platform.system()]
-        artifact = ROOT / "target" / profile / name
-        if not artifact.exists():
-            raise RuntimeError(f"编译产物缺失：{artifact}")
-        print(f"  产物：{artifact}（{artifact.stat().st_size / 1e6:.1f} MB）")
+VARIANTS: list[Variant] = [
+    Variant("macos", "arm64", "aarch64-apple-darwin", "macOS"),
+    Variant("macos", "x86_64", "x86_64-apple-darwin", "macOS"),
+    Variant("windows", "x86_64", "x86_64-pc-windows-msvc", "",
+            note="需要 Windows 主机"),
+    Variant("linux", "x86_64", "x86_64-unknown-linux-gnu",
+            "Linux/X11", note="需要 Linux 主机"),
+    Variant("android", "arm64", "aarch64-linux-android",
+            "Android", abi="arm64-v8a"),
+    Variant("android", "x86_64", "x86_64-linux-android",
+            "Android", abi="x86_64"),
+    Variant("android", "armv7", "armv7-linux-androideabi",
+            "Android", abi="armeabi-v7a", note="oxijolt 只支持 64 位"),
+]
+
+PLATFORM_ALIASES = {
+    "macos": "macos", "mac": "macos", "osx": "macos", "darwin": "macos",
+    "windows": "windows", "win": "windows", "win64": "windows", "win32": "windows",
+    "linux": "linux",
+    "android": "android",
+}
+
+ARCH_ALIASES = {
+    "arm64": "arm64", "aarch64": "arm64", "armv8": "arm64", "armv8a": "arm64",
+    "arm64-v8a": "arm64", "arm64v8a": "arm64",
+    "x86_64": "x86_64", "x64": "x86_64", "x86": "x86_64", "amd64": "x86_64",
+    "armv7": "armv7", "arm32": "armv7", "armeabi-v7a": "armv7",
+}
 
 
-def step_android(args: argparse.Namespace) -> None:
-    android_script.step_lib(args)
+def host_platform() -> str:
+    return {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(
+        platform.system(), platform.system().lower())
 
 
-def step_apk(args: argparse.Namespace) -> None:
-    android_script.step_export(args)
+def host_arch() -> str:
+    machine = platform.machine().lower()
+    return "arm64" if machine in ("arm64", "aarch64") else "x86_64"
 
 
-def android_namespace(args: argparse.Namespace) -> argparse.Namespace:
-    """给 android.py 的步骤构造它认识的参数（godot/cache/force 由它读取）。"""
+def macos_cpp_probe(variant: Variant) -> str:
+    """macOS 交叉编译前探一下 C++ 标准库头：Jolt 是 C++ 源码，缺头会炸在 cmake 里。
+
+    典型症状是 CommandLineTools 只装了宿主架构那套头文件，
+    `--target=x86_64-apple-macosx` 直接报 `'new' file not found`。
+    这类环境问题在这里说清楚，比让玩家读 30 行 cmake 日志好。
+    """
+    if variant.platform != "macos" or is_native(variant):
+        return ""
+    try:
+        sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True,
+                             text=True, check=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+    if not sdk:
+        return ""
+    arch = "arm64" if variant.arch == "arm64" else "x86_64"
+    try:
+        probe = subprocess.run(
+            ["clang++", "--target", f"{arch}-apple-macosx", "-isysroot", sdk,
+             "-x", "c++", "-fsyntax-only", "-"],
+            input="#include <new>\n", text=True, capture_output=True, timeout=30)
+    except Exception:
+        return ""
+    if probe.returncode == 0:
+        return ""
+    return (f"本机 C++ 工具链缺 {arch} 的 libc++ 头（Jolt 要从源码编），"
+            f"装完整 Xcode 或只出 arm64")
+
+
+def is_native(variant: Variant) -> bool:
+    return variant.platform == host_platform() and variant.arch == host_arch()
+
+
+# ---------------------------------------------------------------- 参数 → 计划
+
+
+@dataclass
+class Plan:
+    variants: list[Variant] = field(default_factory=list)
+    build_lib: bool = True
+    export: bool = False
+    check: bool = False
+    test: bool = False
+    release: bool = False
+    fmod: bool = False
+    hud: str = "auto"
+    jobs: int = 0
+    godot: Path = field(default_factory=lambda: android_script.default_godot())
+    dry_run: bool = False
+    strict: bool = False
+
+    @property
+    def profile(self) -> str:
+        return PROFILE_BY_RELEASE[self.release]
+
+
+def parse_platforms(raw: list[str] | None, arches: list[str] | None) -> list[Variant]:
+    """把 `--platform macos+arm64,windows+x86` + `--arch` 解析成矩阵子集。"""
+    wanted_arches = [ARCH_ALIASES[a.lower()] if a.lower() in ARCH_ALIASES else a.lower()
+                     for a in (arches or [])]
+    unknown_arch = [a for a in wanted_arches
+                    if a not in {v.arch for v in VARIANTS}]
+    if unknown_arch:
+        raise SystemExit(f"未知架构：{', '.join(unknown_arch)}"
+                         f"（可选：{', '.join(sorted({v.arch for v in VARIANTS}))}）")
+
+    picks: list[Variant] = []
+    tokens: list[str] = []
+    for item in raw or []:
+        tokens.extend(piece for piece in item.replace(" ", "").split(",") if piece)
+    if not tokens:
+        return picks
+
+    for token in tokens:
+        if token.lower() in ("all", "*"):
+            picks.extend(VARIANTS)
+            continue
+        name, _, arch = token.partition("+")
+        key = PLATFORM_ALIASES.get(name.lower())
+        if key is None:
+            raise SystemExit(f"未知平台：{name}"
+                             f"（可选：{', '.join(PLATFORM_TITLES)}）")
+        if arch:
+            normalized = ARCH_ALIASES.get(arch.lower(), arch.lower())
+            match = [v for v in VARIANTS if v.platform == key and v.arch == normalized]
+            if not match:
+                raise SystemExit(f"{PLATFORM_TITLES[key]} 没有架构 {arch}"
+                                 f"（可选：{', '.join(v.arch for v in VARIANTS if v.platform == key)}）")
+            picks.extend(match)
+        else:
+            picks.extend(v for v in VARIANTS if v.platform == key)
+
+    if wanted_arches:
+        picks = [v for v in picks if v.arch in wanted_arches]
+    # 去重并保持矩阵顺序，输出稳定、好读。
+    seen: set[str] = set()
+    ordered: list[Variant] = []
+    for variant in VARIANTS:
+        if variant in picks and variant.key not in seen:
+            seen.add(variant.key)
+            ordered.append(variant)
+    return ordered
+
+
+def legacy_plan(action: str, args: argparse.Namespace) -> Plan:
+    """老的 `host|android|apk|all|check|test` 映射到同一份 Plan。"""
+    host = [v for v in VARIANTS if is_native(v)][:1]
+    android_all = [v for v in VARIANTS if v.platform == "android" and v.arch != "armv7"]
+    plan = Plan(release=args.release, fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+                godot=Path(args.godot).expanduser(), dry_run=args.dry_run,
+                strict=args.strict)
+    if action == "host":
+        plan.variants = host
+    elif action == "android":
+        plan.variants = android_all
+    elif action == "apk":
+        plan.variants = android_all
+        plan.build_lib = False
+        plan.export = True
+    elif action == "all":
+        plan.variants = host + android_all
+        plan.export = True
+    elif action == "check":
+        plan.build_lib = False
+        plan.check = True
+    elif action == "test":
+        plan.build_lib = False
+        plan.test = True
+    return plan
+
+
+# ---------------------------------------------------------------- 环境预检
+
+
+def installed_targets() -> set[str]:
+    """`rustup target list --installed`；拿不到就返回空集（预检降级）。"""
+    try:
+        result = subprocess.run(
+            ["rustup", "target", "list", "--installed"],
+            capture_output=True, text=True, check=True,
+            timeout=10,  # rustup 装工具链时会持锁，别让 --list/--dry-run 卡住
+        )
+    except Exception:  # rustup 不在 / 老版本不支持 / 正被别的进程占用
+        return set()
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def check_variant(variant: Variant) -> str:
+    """返回空字符串 = 可以编；否则返回拦下来的原因（预检，别让 cargo 报天书）。
+
+    跨架构缺 target 不算阻塞：`build_variant()` 会自己 `rustup target add`。
+    """
+    if variant.note.startswith("oxijolt"):
+        return variant.note
+    if variant.platform in ("windows", "linux") and variant.platform != host_platform():
+        return f"需要 {PLATFORM_TITLES[variant.platform]} 主机（交叉工具链本脚本不代装）"
+    if variant.platform == "android":
+        if android_script.ndk_dir(android_script.android_sdk()) is None:
+            return "缺少 NDK，先运行：python3 scripts/android.py sdk --ndk"
+        return ""
+    return macos_cpp_probe(variant)
+
+
+# ---------------------------------------------------------------- 执行
+
+
+def preset_paths() -> dict[str, str]:
+    """从 `export_presets.cfg` 读 `preset 名 → export_path`，避免路径写两份。"""
+    config = ROOT / "export_presets.cfg"
+    if not config.exists():
+        return {}
+    text = config.read_text(encoding="utf-8")
+    paths: dict[str, str] = {}
+    for block in re.split(r"(?m)^\[preset\.\d+\]\s*$", text)[1:]:
+        name = re.search(r'(?m)^name="([^"]+)"', block)
+        path = re.search(r'(?m)^export_path="([^"]*)"', block)
+        if name and path:
+            paths[name.group(1)] = path.group(1)
+    return paths
+
+
+def android_namespace(plan: Plan, abis: list[str]) -> argparse.Namespace:
     return argparse.Namespace(
-        godot=args.godot,
+        godot=plan.godot,
         cache=str(ROOT / ".cache" / "godot"),
         force=False,
         ndk=False,
+        fmod=plan.fmod,
+        abis=abis,
     )
 
 
-def main() -> None:
+def build_variant(variant: Variant, plan: Plan) -> dict[str, Path]:
+    """编译一个组合的全部扩展，返回 `库名 → 产物路径`。"""
+    if variant.platform == "android":
+        ns = android_namespace(plan, [variant.abi])
+        android_script.step_lib(ns)
+        out: dict[str, Path] = {}
+        for _, _, lib in extensions.EXTENSIONS:
+            artifact = ROOT / "target" / "android" / variant.abi / f"lib{lib}.so"
+            if not artifact.exists():
+                raise SystemExit(f"编译产物缺失：{artifact}")
+            out[lib] = artifact
+        return out
+
+    profile = plan.profile
+    native = is_native(variant)
+    if not native:
+        with android_script.Step(f"安装 Rust 目标 {variant.triple}"):
+            android_script.run(["rustup", "target", "add", variant.triple])
+
+    # 没有 workspace：逐个扩展用自己的 Cargo.toml 编；依赖由 cargo 自动带。
+    for crate, rel, _lib in extensions.EXTENSIONS:
+        command = ["cargo", "build", "--manifest-path", extensions.manifest(rel)]
+        if plan.release:
+            command.append("--release")
+        if plan.jobs:
+            command += ["-j", str(plan.jobs)]
+        if not native:
+            command += ["--target", variant.triple]
+        # FMOD 只链进 audio 扩展，其它扩展不该被它拖下水。
+        if plan.fmod and native and crate == "vettura-ext-audio":
+            command += ["--features", "fmod"]
+        with android_script.Step(f"编译 {crate} · {variant.title}（{profile}）"):
+            android_script.run(command)
+
+    base = ROOT / "target" if native else ROOT / "target" / variant.triple
+    artifacts: dict[str, Path] = {}
+    for _, _, lib in extensions.EXTENSIONS:
+        artifact = base / profile / extensions.lib_filename(lib, variant.platform)
+        if not artifact.exists():
+            raise SystemExit(f"编译产物缺失：{artifact}")
+        print(f"  产物：{artifact}（{artifact.stat().st_size / 1e6:.1f} MB）")
+        artifacts[lib] = artifact
+    return artifacts
+
+
+def finalize_macos(plan: Plan, artifacts: dict[str, list[Path]]) -> None:
+    """收尾 macOS 的库目录：多架构 → universal；单架构 → 放到预设认的位置。
+
+    每个 `.gdextension` 只认 `target/<profile>/libvettura_ext_*.dylib`，
+    而跨架构产物在 `target/<triple>/<profile>/`，所以这里必须逐库收一次，
+    否则导出会拿到上一轮的旧库。
+    """
+    if platform.system() != "Darwin" or not artifacts:
+        return
+    for lib, paths in artifacts.items():
+        filename = extensions.lib_filename(lib, "macos")
+        output = ROOT / "target" / plan.profile / filename
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if len(paths) == 1:
+            single = paths[0]
+            if single.resolve() == output.resolve():
+                continue
+            shutil.copy2(single, output)
+            print(f"  已拷到 {output}（单架构包只能跑同架构机器）")
+            continue
+        command = ["lipo", "-create", *[str(path) for path in paths], "-output", str(output)]
+        with android_script.Step(f"合并 macOS universal 库 {filename}（lipo）"):
+            android_script.run(command)
+        print(f"  universal：{output}（{output.stat().st_size / 1e6:.1f} MB）")
+
+
+def export_variant(variant: Variant, plan: Plan) -> None:
+    if not variant.preset:
+        raise SystemExit(f"{variant.title} 还没有导出预设，只能编译库"
+                         f"（export_presets.cfg 里只有：{', '.join(preset_paths())}）")
+    templates = android_script.templates_dir(plan.godot)
+    if not templates.exists():
+        raise SystemExit(f"缺少导出模板：{templates}\n"
+                         f"先跑：python3 scripts/android.py templates")
+    target = preset_paths().get(variant.preset, "")
+    if not target:
+        raise SystemExit(f"预设「{variant.preset}」没有 export_path")
+    mode = "release" if plan.release else "debug"
+    with android_script.Step(f"导出 {variant.preset}（{mode}）"):
+        android_script.run([
+            str(plan.godot), "--headless", "--path", str(ROOT),
+            f"--export-{mode}", variant.preset, str(ROOT / target),
+        ])
+        print(f"  产物：{ROOT / target}")
+
+
+def describe(plan: Plan) -> list[str]:
+    lines: list[str] = []
+    if plan.variants:
+        lines.append("平台 + 架构：" + "、".join(v.key for v in plan.variants))
+    actions: list[str] = []
+    if plan.build_lib:
+        actions.append(f"编译库（{plan.profile}）")
+    if plan.export:
+        actions.append("导出包")
+    if plan.check:
+        actions.append("静态检查")
+    if plan.test:
+        actions.append("单元测试")
+    lines.append("动作：" + ("、".join(actions) if actions else "无"))
+    lines.append("选项：" + " · ".join(filter(None, [
+        "FMOD" if plan.fmod else "",
+        f"HUD={plan.hud}",
+        f"jobs={plan.jobs}" if plan.jobs else "",
+    ])) or "无")
+    return lines
+
+
+def execute(plan: Plan) -> int:
+    if not plan.variants and not (plan.check or plan.test):
+        print("没有选中任何目标。用 --list 看矩阵，或直接跑 TUI。", file=sys.stderr)
+        return 2
+
+    blocked = [(variant, reason) for variant in plan.variants
+               if (reason := check_variant(variant))]
+    usable = [variant for variant in plan.variants
+              if variant not in [item[0] for item in blocked]]
+    for variant, reason in blocked:
+        print(f"!! 跳过 {variant.title}：{reason}", file=sys.stderr)
+    if blocked and (plan.strict or not usable):
+        if not usable and not plan.strict:
+            print("!! 选中的目标在当前主机上都不可用（--list 可以看完整矩阵）",
+                  file=sys.stderr)
+        return 2
+    if blocked:
+        print(f"   本次只编可用的 {len(usable)} 个目标（--strict 可让跳过直接报错）")
+        plan.variants = usable
+    if plan.export:
+        missing = [v.title for v in plan.variants if not v.preset]
+        if missing:
+            print(f"!! 这些目标没有导出预设，去掉 --export 或换目标：{', '.join(missing)}",
+                  file=sys.stderr)
+            return 2
+
+    for line in describe(plan):
+        print(f"[plan] {line}")
+    if plan.dry_run:
+        return 0
+
+    if plan.check:
+        check()
+    if plan.test:
+        test()
+    if not (plan.build_lib or plan.export):
+        return 0
+
+    hud_build.prepare(plan.hud)
+    macos_artifacts: dict[str, list[Path]] = {}
+    for variant in plan.variants:
+        if plan.build_lib:
+            built = build_variant(variant, plan)
+            if variant.platform == "macos":
+                for lib, artifact in built.items():
+                    macos_artifacts.setdefault(lib, []).append(artifact)
+    if plan.build_lib:
+        finalize_macos(plan, macos_artifacts)
+
+    if plan.export:
+        # Android 只导一次，但要把**所有**选中的 ABI 一起交给导出/注入：
+        # FMOD 运行期库是按 ABI 注入的，漏一个那个 ABI 在真机上 dlopen 就会失败。
+        android_abis = [variant.abi for variant in plan.variants
+                        if variant.platform == "android"]
+        if android_abis:
+            android_script.step_export(android_namespace(plan, android_abis))
+        # 桌面同一个预设只导一次（macOS 的 universal 包不该按架构各导一遍）。
+        done: set[str] = set()
+        for variant in plan.variants:
+            if variant.platform == "android" or variant.preset in done:
+                continue
+            done.add(variant.preset)
+            export_variant(variant, plan)
+    return 0
+
+
+# ---------------------------------------------------------------- 检查 / 测试
+
+
+def _each_crate(args: list[str], label: str) -> None:
+    """没有 workspace：逐个 crate 用 manifest-path 跑。
+
+    `--manifest-path` 必须放在 `--` 之前（clippy 的 `-D warnings` 在 `--` 之后）。
+    """
+    subcommand, *rest = args
+    for rel in extensions.ALL_CRATES:
+        with android_script.Step(f"{label} · {rel}"):
+            android_script.run([
+                "cargo", subcommand,
+                "--manifest-path", extensions.manifest(rel),
+                *rest,
+            ])
+
+
+def check() -> None:
+    _each_crate(["check"], "cargo check")
+    _each_crate(["clippy", "--all-targets", "--", "-D", "warnings"], "cargo clippy")
+
+
+def test() -> None:
+    _each_crate(["test"], "cargo test")
+
+
+# ---------------------------------------------------------------- TUI
+
+
+def _variant_label(variant: Variant) -> str:
+    reason = check_variant(variant)
+    if reason:
+        return (f"{_pad(variant.title, 18)}\x1b[31m✗ {reason}\x1b[0m")
+    tags = ["原生" if is_native(variant) else "交叉"]
+    tags.append(f"可导出 {variant.preset}" if variant.preset else "仅编库")
+    return f"{_pad(variant.title, 18)}\x1b[2m{' · '.join(tags)}\x1b[0m"
+
+
+def run_tui(plan: Plan) -> Plan | None:
+    """四页问答：目标 → 动作 → 选项 → 确认。取消返回 None。"""
+    labels = [_variant_label(variant) for variant in VARIANTS]
+    # 默认勾上：原生目标 + Android arm64（最常见的两条链），且跳过不可用的。
+    defaults = [index for index, variant in enumerate(VARIANTS)
+                if not check_variant(variant)
+                and (is_native(variant) or variant.key == "android+arm64")]
+    picked = tui.multi_select("选择平台 + 架构", labels, preselected=defaults)
+    if picked is None:
+        return None
+    plan.variants = [VARIANTS[index] for index in picked]
+
+    actions = ["编译库", "导出包", "静态检查（cargo check + clippy）", "单元测试（cargo test）"]
+    action_picks = tui.multi_select("选择动作", actions, preselected=[0])
+    if action_picks is None:
+        return None
+    plan.build_lib = 0 in action_picks
+    plan.export = 1 in action_picks
+    plan.check = 2 in action_picks
+    plan.test = 3 in action_picks
+
+    if plan.build_lib or plan.export:
+        options = [
+            "release profile（导出包必须；debug 只够编辑器/冒烟用）",
+            "接 FMOD（Android：编译开 feature 并注入 APK；桌面：原生目标才链接）",
+        ]
+        # 选项页允许空选：不选 release、不接 FMOD 也是合法构建（debug 库）。
+        option_picks = tui.multi_select("构建选项", options,
+                                        preselected=[0] if plan.export else [],
+                                        allow_empty=True)
+        if option_picks is None:
+            return None
+        plan.release = 0 in option_picks
+        plan.fmod = 1 in option_picks
+
+    if plan.export and not plan.release:
+        print("\x1b[33m提示：debug 导出用的是 debug 模板，正式发版请选 release。\x1b[0m")
+
+    if not tui.confirm("准备执行", describe(plan)):
+        print("已取消。")
+        return None
+    return plan
+
+
+# ---------------------------------------------------------------- 入口
+
+
+def _pad(text: str, width: int) -> str:
+    """按终端显示宽度补空格：CJK / 全角字符占两列，`str.ljust` 会对不齐。"""
+    import unicodedata
+
+    shown = sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+    return text + " " * max(0, width - shown)
+
+
+def print_matrix() -> None:
+    targets = installed_targets()
+    host = f"{PLATFORM_TITLES.get(host_platform(), host_platform())} · {host_arch()}"
+    print(f"宿主：{host}    已装 Rust 目标：{len(targets)} 个")
+    print(f"\n{_pad('平台 · 架构', 20)}{_pad('Rust target', 30)}{_pad('导出预设', 14)}状态")
+    print("-" * 96)
+    for variant in VARIANTS:
+        reason = check_variant(variant)
+        state = f"\x1b[31m不可用：{reason}\x1b[0m" if reason else (
+            "\x1b[32m可编译\x1b[0m" + ("（原生）" if is_native(variant) else "（交叉）"))
+        print(f"{_pad(variant.title, 20)}{_pad(variant.triple, 30)}"
+              f"{_pad(variant.preset or '—', 14)}{state}")
+    print("\n别名：mac/osx/darwin、win、x64/x86/amd64、armv8a/arm64-v8a、armv7/arm32")
+    print("组合写法：--platform macos+arm64,windows+x86_64 或 --platform all")
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", nargs="?", default="host",
+    parser.add_argument("action", nargs="?",
                         choices=["host", "android", "apk", "all", "check", "test"],
-                        help="要执行的动作（默认 host）")
-    parser.add_argument("--release", action="store_true",
-                        help="host/all 的宿主库用 release profile（导出包需要）")
-    parser.add_argument("--check", action="store_true",
-                        help="正式编译前先跑 check")
+                        help="老用法：固定动作（不给 action 时进 TUI / 按 --platform 执行）")
+    parser.add_argument("--platform", "-p", action="append", metavar="平台[+架构]",
+                        help="平台或平台+架构，可逗号分隔、可重复：macos+arm64,android+arm64")
+    parser.add_argument("--arch", "-a", action="append", metavar="架构",
+                        help="只在这些架构里挑：arm64,x86_64（配合 --platform 用）")
+    parser.add_argument("--release", action="store_true", help="编译 release profile")
+    parser.add_argument("--export", action="store_true", help="编译后导出游戏包")
+    parser.add_argument("--check", action="store_true", help="先跑 cargo check + clippy")
+    parser.add_argument("--test", action="store_true", help="逐个 crate 跑 cargo test")
+    parser.add_argument("--fmod", action="store_true", help="接 FMOD（Android 一并注入 APK）")
+    parser.add_argument("--hud", default="auto", choices=["auto", "gt7", "classic", "all"],
+                        help="本次构建包含的 HUD 风格（默认 auto）")
+    parser.add_argument("--jobs", "-j", type=int, default=0, help="cargo -j N")
     parser.add_argument("--godot", default=str(android_script.default_godot()),
-                        help="Godot 可执行文件（apk/all 用）")
+                        help="Godot 可执行文件（导出用）")
+    parser.add_argument("--yes", "-y", action="store_true", help="不询问，直接按参数执行")
+    parser.add_argument("--dry-run", action="store_true", help="只打印计划，不真的编")
+    parser.add_argument("--strict", action="store_true",
+                        help="有目标不可用就直接失败（默认是跳过并继续编其它）")
+    parser.add_argument("--list", action="store_true", help="列出平台×架构矩阵与可用性")
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
 
-    if args.action == "check":
-        check()
-        return
-    if args.action == "test":
-        test()
+    if args.list:
+        print_matrix()
         return
 
-    if args.check:
-        check()
+    if args.action:
+        plan = legacy_plan(args.action, args)
+        plan.check = plan.check or args.check
+        plan.test = plan.test or args.test
+        raise SystemExit(execute(plan))
 
-    ns = android_namespace(args)
-    if args.action == "host":
-        step_host(args.release)
-    elif args.action == "android":
-        step_android(ns)
-    elif args.action == "apk":
-        step_apk(ns)
-    else:  # all
-        step_host(args.release)
-        step_android(ns)
-        step_apk(ns)
+    plan = Plan(release=args.release, fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+                godot=Path(args.godot).expanduser(), check=args.check,
+                test=args.test, dry_run=args.dry_run)
+
+    if args.arch and not args.platform:
+        raise SystemExit("--arch 需要配合 --platform 用，例如 --platform macos --arch arm64")
+
+    if args.platform:
+        plan.variants = parse_platforms(args.platform, args.arch)
+        plan.export = args.export
+        if not plan.variants:
+            raise SystemExit("平台/架构过滤后没有可编目标，用 --list 看矩阵")
+        raise SystemExit(execute(plan))
+
+    if args.export or args.check or args.test:
+        # 只给了动作没给平台：默认当前宿主 + Android arm64（最常见的两条链）。
+        plan.variants = [v for v in VARIANTS if is_native(v) or v.key == "android+arm64"]
+        plan.export = args.export
+        raise SystemExit(execute(plan))
+
+    if not tui.interactive():
+        if args.yes:
+            # 非交互 + -y 但没给平台：按最常见的两条链执行（原生 + Android arm64）。
+            plan.variants = [v for v in VARIANTS
+                             if is_native(v) or v.key == "android+arm64"]
+            raise SystemExit(execute(plan))
+        parser.print_help()
+        print("\n非交互环境：请用 --platform/--arch 指定目标，例如\n"
+              "  python3 scripts/build.py --platform macos+arm64 --release --export --yes\n"
+              "  或先看矩阵：python3 scripts/build.py --list")
+        return
+
+    tui_plan = run_tui(plan)
+    if tui_plan is None:
+        raise SystemExit(1)
+    raise SystemExit(execute(tui_plan))
 
 
 if __name__ == "__main__":

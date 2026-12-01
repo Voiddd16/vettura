@@ -29,14 +29,14 @@ Assetto Corsa **视觉兼容层**（纯 Rust，不依赖 Godot）。
 
 ```bash
 # 单元测试（不需要 mods/）
-cargo test -p vettura-render
+cargo test --manifest-path render/Cargo.toml
 
 # 扫描真实 mod
-cargo run -p vettura-render-inspect -- "mods/F1 2008 by Cimmerian_Iter"
-cargo run -p vettura-render-inspect -- "mods/trr_porsche_992_gt3r" --json
+cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/F1 2008 by Cimmerian_Iter"
+cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/trr_porsche_992_gt3r" --json
 
 # 只解析少量 KN5（大包更快）
-cargo run -p vettura-render-inspect -- "mods/fn_nurburgring" --max-kn5 2
+cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/fn_nurburgring" --max-kn5 2
 ```
 
 报告包含：
@@ -70,7 +70,7 @@ roughness = 0.4
 
 - `match` 内字段是 AND，同一字段的多个值是 OR；
 - 没有命中的材质落到 `vettura.core.fallback`，只报告，不阻断加载；
-- 修改后跑 `cargo test -p vettura-render` 和 `render-inspect`。
+- 修改后跑 `cargo test --manifest-path render/Cargo.toml` 和 `render-inspect`。
 
 ## 添加 FX 模块
 
@@ -83,7 +83,7 @@ roughness = 0.4
 
 ## 边界
 
-- 不依赖 `godot`；Godot 适配在 `gdext/src/visual_compat.rs`；
+- 不依赖 `godot`；Godot 适配在 `probes/src/visual_compat.rs`；
 - 不做 `.fx` 解析/执行、不做任意 Lua、不做运行时 shader 注入；
 - 不复制 CSP / AC / 模组资产；只读取用户本地文件；
 - 大文件扫描是诊断工具，不在每帧运行。

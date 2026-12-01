@@ -28,7 +28,7 @@ track.add_to_world(&mut world)?;                                // 解析结果�
 
 ## 边界（不放入）
 
-- 渲染（Godot 资源构造在 `gdext/`）；
+- 渲染（Godot 资源构造在 `probes/`）；
 - KN5 内部解析（`kn5/`）、INI/ACD 底层解析（`acdata/`）；
 - 世界模拟本身（`world/`）：本 crate 只负责把赛道目录**组装**成纯数据交给
   `vettura_world::World`，不实现碰撞/表面/AI/计时语义；
@@ -37,9 +37,9 @@ track.add_to_world(&mut world)?;                                // 解析结果�
 ## 验证
 
 ```bash
-cargo test -p vettura-assets                                    # 合成样本
-cargo test -p vettura-assets --test real_car -- --ignored       # 真车映射（需 mods/ 在位）
-cargo test -p vettura-assets --test track_module -- --ignored   # 真赛道（需 mods/daytona_2017）
+cargo test --manifest-path assets/Cargo.toml                                    # 合成样本
+cargo test --manifest-path assets/Cargo.toml --test real_car -- --ignored       # 真车映射（需 mods/ 在位）
+cargo test --manifest-path assets/Cargo.toml --test track_module -- --ignored   # 真赛道（需 mods/daytona_2017）
 ```
 
 ## 相关文档

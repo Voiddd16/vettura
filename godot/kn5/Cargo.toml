@@ -1,0 +1,26 @@
+[package]
+name = "vettura-godot-kn5"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "KN5 -> Godot conversion glue (meshes, materials, textures, caches); defines no Godot classes"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_godot_kn5"
+
+[dependencies]
+glam = { version = "0.34", features = ["serde"] }
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+vettura-kn5 = { path = "../../kn5" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

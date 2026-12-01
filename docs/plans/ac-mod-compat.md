@@ -49,8 +49,8 @@
 
 ## 验收
 
-- `cargo fmt --all && cargo check --workspace && cargo test --workspace`
-- `cargo run -p vettura-render-inspect -- "mods/F1 2008 by Cimmerian_Iter"`
+- `cargo fmt --all && python3 scripts/build.py check && python3 scripts/build.py test`
+- `cargo run --manifest-path tools/render-inspect/Cargo.toml -- "mods/F1 2008 by Cimmerian_Iter"`
 - 现有画面零回归；
 - 未知 shader/section 有报告；
 - 移动端预算不退化。

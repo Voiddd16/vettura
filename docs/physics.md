@@ -529,7 +529,7 @@ Chrono 是 CMake/C++ 项目，源码放在仓库根的 `third_party/chrono/`（t
 - 仓库默认不带 Chrono 源码（`.gitignore` 忽略 `third_party/*`），
   新克隆后需要按 `third_party/README.md` 拉一次，或用 `CHRONO_ROOT` 指向已有源码树；
 - 找不到 Chrono 时链 `cpp/chrono_bridge_stub.cpp`（返回 `NotLinked`），
-  workspace 始终能编译；真正的物理只在 `cargo build -p vettura-physics
+  默认构建始终能编译；真正的物理只在 `cargo build --manifest-path physics/Cargo.toml
   --features chrono` 且 Chrono 就位时生效。
 
 ### FFI：C ABI，不是 cxx

@@ -6,10 +6,10 @@
 ## 用法
 
 ```bash
-cargo run -p kn5-inspect -- car.kn5 --nodes --materials --textures
-cargo run -p kn5-inspect -- car.kn5 --depth 5              # 节点树更深
-cargo run -p kn5-inspect -- car.kn5 --extract-dds /tmp/dds # 导出内嵌贴图
-cargo run -p kn5-inspect -- --synth                        # 生成合成车模（无需真车资产）
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- car.kn5 --nodes --materials --textures
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- car.kn5 --depth 5              # 节点树更深
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- car.kn5 --extract-dds /tmp/dds # 导出内嵌贴图
+cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- --synth                        # 生成合成车模（无需真车资产）
 ```
 
 | 参数 | 作用 |

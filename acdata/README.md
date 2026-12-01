@@ -31,8 +31,8 @@ let lut = vettura_acdata::Lut::parse(text);     // 精细控制用 parse_with_re
 ## 验证
 
 ```bash
-cargo test -p vettura-acdata
-cargo run -p acd-inspect -- mods/<车目录>/data.acd --extract /tmp/out   # 解包排查
+cargo test --manifest-path acdata/Cargo.toml
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- mods/<车目录>/data.acd --extract /tmp/out   # 解包排查
 ```
 
 ## 相关文档

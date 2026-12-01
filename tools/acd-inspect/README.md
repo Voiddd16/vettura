@@ -6,10 +6,10 @@
 ## 用法
 
 ```bash
-cargo run -p acd-inspect -- "mods/<车目录>/assettocorsa/content/cars/<车>/data.acd"
-cargo run -p acd-inspect -- data.acd --extract /tmp/acd_out     # 解包全部文件
-cargo run -p acd-inspect -- data.acd --print car.ini            # 单文件打到 stdout
-cargo run -p acd-inspect -- data.acd --key <key> --quiet        # 手动指定 key
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- "mods/<车目录>/assettocorsa/content/cars/<车>/data.acd"
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- data.acd --extract /tmp/acd_out     # 解包全部文件
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- data.acd --print car.ini            # 单文件打到 stdout
+cargo run --manifest-path tools/acd-inspect/Cargo.toml -- data.acd --key <key> --quiet        # 手动指定 key
 ```
 
 | 参数 | 作用 |

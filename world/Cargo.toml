@@ -1,21 +1,24 @@
 [package]
 name = "vettura-world"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-authors.workspace = true
-publish.workspace = true
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
 description = "Jolt-based world physics for Vettura: surfaces, weather, car-car and car-track interaction"
 
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
 [dependencies]
-glam.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
-vettura-physics.workspace = true
-vettura-track.workspace = true
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+vettura-physics = { path = "../physics" }
+vettura-track = { path = "../track" }
 
 # Jolt 5.6 through the safe `oxijolt` wrapper. The prebuilt archive is used on
 # supported hosts; `cross-platform-deterministic` turns on Jolt's deterministic
@@ -29,4 +32,10 @@ harness = false
 
 [dev-dependencies]
 # 复现真实车辆物理问题时直接读 mods/ 下的 AC 车目录。
-vettura-assets.workspace = true
+vettura-assets = { path = "../assets" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
