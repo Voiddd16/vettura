@@ -33,88 +33,111 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="Columns" type="HBoxContainer" parent="Margin"]
-anchors_preset = 15
-theme_override_constants/separation = 20
+[node name="Layout" type="VBoxContainer" parent="Margin"]
+theme_override_constants/separation = 14
 
-[node name="Left" type="VBoxContainer" parent="Margin/Columns"]
-custom_minimum_size = Vector2(420, 0)
+[node name="Columns" type="HBoxContainer" parent="Margin/Layout"]
+size_flags_vertical = 3
+theme_override_constants/separation = 18
+
+[node name="Left" type="VBoxContainer" parent="Margin/Layout/Columns"]
+custom_minimum_size = Vector2(320, 0)
 theme_override_constants/separation = 10
 
-[node name="Title" type="Label" parent="Margin/Columns/Left"]
+[node name="Title" type="Label" parent="Margin/Layout/Columns/Left"]
 theme_override_font_sizes/font_size = 28
 text = "车模库"
 
-[node name="Tools" type="HBoxContainer" parent="Margin/Columns/Left"]
+[node name="Tools" type="HBoxContainer" parent="Margin/Layout/Columns/Left"]
 theme_override_constants/separation = 8
 
-[node name="ImportButton" type="Button" parent="Margin/Columns/Left/Tools"]
+[node name="ImportButton" type="Button" parent="Margin/Layout/Columns/Left/Tools"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(96, 0)
 theme_override_font_sizes/font_size = 18
 text = "导入"
 
-[node name="SearchBox" type="LineEdit" parent="Margin/Columns/Left/Tools"]
+[node name="SearchBox" type="LineEdit" parent="Margin/Layout/Columns/Left/Tools"]
 unique_name_in_owner = true
 size_flags_horizontal = 3
 placeholder_text = "搜索车模名称…"
 
-[node name="CarList" type="ItemList" parent="Margin/Columns/Left"]
+[node name="CarList" type="ItemList" parent="Margin/Layout/Columns/Left"]
 unique_name_in_owner = true
 size_flags_vertical = 3
-theme_override_font_sizes/font_size = 20
+theme_override_font_sizes/font_size = 19
 
-[node name="Right" type="VBoxContainer" parent="Margin/Columns"]
+[node name="Info" type="VBoxContainer" parent="Margin/Layout/Columns"]
+unique_name_in_owner = true
 size_flags_horizontal = 3
-theme_override_constants/separation = 12
+size_flags_stretch_ratio = 1.2
+theme_override_constants/separation = 8
 
-[node name="InfoLabel" type="Label" parent="Margin/Columns/Right"]
+[node name="InfoLabel" type="Label" parent="Margin/Layout/Columns/Info"]
 unique_name_in_owner = true
 size_flags_vertical = 3
-theme_override_font_sizes/font_size = 20
+theme_override_font_sizes/font_size = 18
 autowrap_mode = 3
 text = "选择一台车模"
 
-[node name="Buttons" type="HFlowContainer" parent="Margin/Columns/Right"]
+[node name="Livery" type="VBoxContainer" parent="Margin/Layout/Columns"]
+custom_minimum_size = Vector2(280, 0)
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 1.0
+theme_override_constants/separation = 8
+
+[node name="LiveryHeader" type="Label" parent="Margin/Layout/Columns/Livery"]
+unique_name_in_owner = true
+theme_override_font_sizes/font_size = 20
+text = "涂装"
+
+[node name="LiveryList" type="ItemList" parent="Margin/Layout/Columns/Livery"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+theme_override_font_sizes/font_size = 18
+
+[node name="LiveryPreview" type="TextureRect" parent="Margin/Layout/Columns/Livery"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 96)
+layout_mode = 2
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Buttons" type="HFlowContainer" parent="Margin/Layout"]
+alignment = 2
 theme_override_constants/h_separation = 8
 theme_override_constants/v_separation = 8
 
-[node name="LoadButton" type="Button" parent="Margin/Columns/Right/Buttons"]
+[node name="LoadButton" type="Button" parent="Margin/Layout/Buttons"]
 unique_name_in_owner = true
 disabled = true
-size_flags_vertical = 0
-custom_minimum_size = Vector2(120, 40)
+custom_minimum_size = Vector2(120, 44)
 theme_override_font_sizes/font_size = 18
 text = "载入预览"
 
-[node name="RenameButton" type="Button" parent="Margin/Columns/Right/Buttons"]
+[node name="RenameButton" type="Button" parent="Margin/Layout/Buttons"]
 unique_name_in_owner = true
 disabled = true
-size_flags_vertical = 0
-custom_minimum_size = Vector2(96, 40)
+custom_minimum_size = Vector2(96, 44)
 theme_override_font_sizes/font_size = 18
 text = "重命名"
 
-[node name="DeleteButton" type="Button" parent="Margin/Columns/Right/Buttons"]
+[node name="DeleteButton" type="Button" parent="Margin/Layout/Buttons"]
 unique_name_in_owner = true
 disabled = true
-size_flags_vertical = 0
-custom_minimum_size = Vector2(96, 40)
+custom_minimum_size = Vector2(96, 44)
 theme_override_font_sizes/font_size = 18
 text = "删除"
 
-[node name="OpenButton" type="Button" parent="Margin/Columns/Right/Buttons"]
+[node name="OpenButton" type="Button" parent="Margin/Layout/Buttons"]
 unique_name_in_owner = true
 disabled = true
-size_flags_vertical = 0
-custom_minimum_size = Vector2(96, 40)
+custom_minimum_size = Vector2(108, 44)
 theme_override_font_sizes/font_size = 18
 text = "打开目录"
 
-[node name="CloseButton" type="Button" parent="Margin/Columns/Right/Buttons"]
+[node name="CloseButton" type="Button" parent="Margin/Layout/Buttons"]
 unique_name_in_owner = true
-disabled = true
-size_flags_vertical = 0
-custom_minimum_size = Vector2(96, 40)
+custom_minimum_size = Vector2(96, 44)
 theme_override_font_sizes/font_size = 18
 text = "返回"

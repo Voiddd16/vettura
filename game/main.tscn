@@ -81,6 +81,10 @@ text = "车辆：加载中…"
 theme_override_font_sizes/font_size = 22
 text = "导入车模（目录 / zip）"
 
+[node name="LiveryButton" type="Button" parent="HUD/Panel/Columns/Column"]
+theme_override_font_sizes/font_size = 22
+text = "涂装"
+
 [node name="SettingsButton" type="Button" parent="HUD/Panel/Columns/Column"]
 theme_override_font_sizes/font_size = 22
 text = "设置（Esc）"
@@ -105,6 +109,8 @@ text = "视角：车后"
 [connection signal="pressed" from="HUD/Panel/Columns/ModeButton" to="." method="_on_camera_button_pressed"]
 
 [connection signal="pressed" from="HUD/Panel/Columns/Column/ImportButton" to="." method="_on_import_button_pressed"]
+
+[connection signal="pressed" from="HUD/Panel/Columns/Column/LiveryButton" to="." method="_on_livery_button_pressed"]
 
 [connection signal="pressed" from="HUD/Panel/Columns/Column/FullscreenButton" to="." method="_on_fullscreen_button_pressed"]
 

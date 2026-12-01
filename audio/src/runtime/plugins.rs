@@ -16,19 +16,45 @@ use crate::error::Result;
 /// `.cache/fmod/runtime/<os>/`，`scripts/pack_fmod.py` 再拷进发行目录。
 /// 找不到插件时不报错：老 bank 需要它，普通 bank 不需要。
 pub(super) fn load_bank_plugins(studio: &Studio) -> Result<Vec<u32>> {
-    let dirs = plugin_dirs();
-    if dirs.is_empty() {
+    let candidates = plugin_candidates();
+    if candidates.is_empty() {
         return Ok(vec![]);
     }
     let core = studio.get_core_system().map_err(fmod_error)?;
     let mut handles = vec![];
     let mut loaded: Vec<String> = vec![];
 
-    for dir in dirs {
+    for (stem, path) in candidates {
+        if loaded.contains(&stem) {
+            continue; // 前面的来源已经加载过同名插件
+        }
+        match core.load_plugin(&path, None) {
+            Ok(handle) => {
+                loaded.push(stem);
+                handles.push(handle);
+            }
+            Err(_) => {
+                // 某些环境可能已注册同名插件；这里不阻断 bank 加载。
+            }
+        }
+    }
+
+    Ok(handles)
+}
+
+/// 待尝试的插件：`(去重用的名字, 传给 FMOD 的路径或库名)`。
+///
+/// Android 上 `current_exe()` 是 `app_process64`、工作目录是 `/`，按目录扫不到
+/// 任何东西；插件跟 libfmod 一起打进 APK 的 `lib/<abi>/`，bionic 的默认搜索路径
+/// （nativeLibraryDir）认裸库名，所以这里直接传 `libfmod_distance_filter.so` 让
+/// FMOD 去 `dlopen`。
+fn plugin_candidates() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = vec![];
+    for dir in plugin_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut candidates: Vec<std::path::PathBuf> = entries
+        let mut candidates: Vec<PathBuf> = entries
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| {
@@ -43,28 +69,20 @@ pub(super) fn load_bank_plugins(studio: &Studio) -> Result<Vec<u32>> {
             })
             .collect();
         candidates.sort();
-
         for plugin in candidates {
             let Some(stem) = plugin.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if loaded.iter().any(|name| name == stem) {
-                continue; // 前面的目录已经加载过同名插件
-            }
-            let path = plugin.to_string_lossy().to_string();
-            match core.load_plugin(&path, None) {
-                Ok(handle) => {
-                    loaded.push(stem.to_owned());
-                    handles.push(handle);
-                }
-                Err(_) => {
-                    // 某些环境可能已注册同名插件；这里不阻断 bank 加载。
-                }
-            }
+            found.push((stem.to_owned(), plugin.to_string_lossy().to_string()));
         }
     }
 
-    Ok(handles)
+    #[cfg(target_os = "android")]
+    for name in ["libfmod_distance_filter.so", "fmod_distance_filter"] {
+        found.push((name.to_owned(), name.to_owned()));
+    }
+
+    found
 }
 
 /// 插件搜索顺序：发行包优先，开发缓存兜底。

@@ -33,10 +33,22 @@ func _ready() -> void:
 		_fail("WorldBody 没有加载赛道")
 	if drive._car == null:
 		_fail("没有生成车辆")
-	if drive._speed_label.text.is_empty() or drive._rpm_label.text.is_empty():
-		_fail("HUD 没有刷新")
+	if drive._hud == null:
+		_fail("HUD 没有创建")
+	elif String(drive._hud.get_meta("hud_style", "")) != HudManager.current_id():
+		_fail("HUD 风格与 HudManager 不一致")
+	elif HudManager.available_ids().is_empty():
+		_fail("没有可用 HUD 风格")
 	if drive._camera_button.text.find("视角") == -1:
 		_fail("相机按钮文本异常：%s" % drive._camera_button.text)
+
+	print("[drive-smoke] HUD=%s 可用=%s" % [HudManager.current_id(), HudManager.available_ids()])
+
+	# 发车倒计时会锁住输入，等它结束再测油门。
+	var waited := Time.get_ticks_msec()
+	while drive._hud != null and drive._hud.countdown_active() \
+			and Time.get_ticks_msec() - waited < 8000:
+		await get_tree().process_frame
 
 	# 真的给 1.5 秒油门，确认 WorldBody → VehicleBody 物理链路在驾驶页里是通的。
 	if drive._car != null:

@@ -472,6 +472,25 @@ impl FmodEngine {
         }
 
         // Godot、Vettura 物理帧都是右手系；FMOD 也支持右手 3D。
+        //
+        // WAVWRITER_NRT 每次 `update()` 只写出一个 DSP buffer；默认 512 帧配合
+        // 60 Hz 物理帧驱动，音频只推进 512×60/48000 ≈ 0.64 倍仿真时间，混流时
+        // 得 atempo 拉伸 1.56 倍（听感与画面脱节）。把 buffer 设成恰好一个
+        // 物理帧（采样率/60）后，每次 `step_audio()` 推进 1/60 s，音轨与仿真
+        // 时间天然对齐，atempo ≈ 1.0。`SetDSPBufferSize` 必须在 init 之前调用，
+        // 所以采样率取 init 前的 `get_software_format()`（拿不到就按 48 kHz）。
+        // 仅 WAV 录制模式生效，正常播放路径不动。
+        if wav_ptr.is_some() {
+            let core = studio.get_core_system().map_err(fmod_error)?;
+            let rate = core
+                .get_software_format()
+                .map(|(rate, _, _)| rate)
+                .unwrap_or(48_000);
+            let per_frame = u32::try_from(rate.max(1)).unwrap_or(48_000) / 60;
+            if let Err(err) = core.set_dsp_buffer_size(per_frame, 2) {
+                eprintln!("[vettura-audio] WAV 录制改用每物理帧一个 DSP buffer 失败: {err:?}");
+            }
+        }
         studio
             .initialize(
                 max_channels,

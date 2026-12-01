@@ -1,8 +1,8 @@
 extends Node3D
-## 单人自由驾驶页：加载大厅选中的赛道 + 车辆，WorldBody/Jolt 负责物理。
+## 单人比赛页：加载大厅选中的赛道 + 车辆，生成 AI 对手，WorldBody/Jolt 负责物理。
 ##
 ## 与 `main.tscn` 的区别：这里不再浮空演示，而是真的把车放到 AC 赛道上，
-## 车后/驾驶位/前机盖三种视角、键盘/手柄/触屏/体感输入、圈速 HUD、暂停设置、
+## 车后/驾驶位/前机盖三种视角、键盘/手柄/触屏/体感输入、GT7 HUD、暂停设置、
 ## 天气/FX 全部接上。赛道/车辆由 `GameSettings["race"]` 与 `ModLibrary` 决定。
 
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
@@ -12,7 +12,6 @@ const CAMERA_CHASE := 0
 const CAMERA_COCKPIT := 1
 const CAMERA_HOOD := 2
 
-const HUD_INTERVAL_S := 0.1
 const LOOK_YAW_LIMIT := 1.15
 const LOOK_PITCH_LIMIT := 0.55
 const SETTINGS_LAYER := 3
@@ -20,25 +19,23 @@ const SETTINGS_LAYER := 3
 const ENGINE_EXT := "engine_ext"
 const ENGINE_INT := "engine_int"
 
+## 玩家发车位（0 = 杆位），AI 占其余格位，保证排行榜两头都有人。
+const PLAYER_GRID_SLOT := 4
+const MAX_OPPONENTS := 5
+
 const SafeArea := preload("res://game/safe_area.gd")
 
 @onready var _camera: Camera3D = $Camera3D
-@onready var _margin: MarginContainer = $HUD/Root/Margin
 @onready var _touch_layer: CanvasLayer = $TouchLayer
 @onready var _touch_root: Control = %TouchRoot
 @onready var _brake_button: Button = %BrakeButton
 @onready var _throttle_button: Button = %ThrottleButton
 
-@onready var _car_label: Label = %CarLabel
-@onready var _track_label: Label = %TrackLabel
-@onready var _lap_label: Label = %LapLabel
-@onready var _sector_label: Label = %SectorLabel
-@onready var _speed_label: Label = %SpeedLabel
-@onready var _gear_label: Label = %GearLabel
-@onready var _rpm_bar: ProgressBar = %RpmBar
-@onready var _rpm_label: Label = %RpmLabel
-@onready var _assist_label: Label = %AssistLabel
-@onready var _hint_label: Label = %HintLabel
+@onready var _safe: MarginContainer = %Safe
+@onready var _hud_host: Control = %HudHost
+@onready var _hint_label: Label = %Hint
+@onready var _menu_button: Button = %MenuButton
+@onready var _actions: HBoxContainer = %Actions
 @onready var _camera_button: Button = %CameraButton
 @onready var _reset_button: Button = %ResetButton
 @onready var _settings_button: Button = %SettingsButton
@@ -51,9 +48,14 @@ const SafeArea := preload("res://game/safe_area.gd")
 
 var _world: WorldBody
 var _car: VehicleBody
+var _opponents: Array[VehicleBody] = []
+## 当前 HUD 实例（由 `HudManager` 按风格创建，可在运行期替换）。
+var _hud: Control
+var _cars_meta: Array = []
 var _car_name := ""
 var _track_name := ""
 var _track_layout := ""
+var _track_path := ""
 
 var _throttle := 0.0
 var _brake := 0.0
@@ -67,7 +69,6 @@ var _look_offset := Vector2.ZERO
 var _camera_mode := CAMERA_CHASE
 var _camera_snap := true
 
-var _hud_timer := 0.0
 var _settings_layer: CanvasLayer
 var _touch_slider: HSlider
 var _started := false
@@ -78,6 +79,8 @@ var _engine_event := ""
 
 
 func _ready() -> void:
+	# 远平面 = 引擎的“距离 + 视锥”剔除边界；碰撞在 Jolt，不受影响。
+	DisplayPipeline.apply_view_distance(_camera)
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_apply_safe_area)
 	GameInput.push_nav_handler(_handle_nav)
@@ -89,23 +92,23 @@ func _ready() -> void:
 	_reset_button.pressed.connect(_on_reset_pressed)
 	_settings_button.pressed.connect(_on_settings_pressed)
 	_lobby_button.pressed.connect(_return_to_lobby)
+	_menu_button.pressed.connect(func() -> void: _actions.visible = not _actions.visible)
 	_loading_back_button.pressed.connect(_return_to_lobby)
 	_brake_button.button_down.connect(func() -> void: _touch_brake = 1.0)
 	_brake_button.button_up.connect(func() -> void: _touch_brake = 0.0)
 	_throttle_button.button_down.connect(func() -> void: _touch_throttle = 1.0)
 	_throttle_button.button_up.connect(func() -> void: _touch_throttle = 0.0)
 	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
-			_brake_button, _throttle_button]:
+			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
 	_touch_layer.visible = GameInput.is_touch_device()
 	_build_touch_steering()
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
 			CAMERA_CHASE, CAMERA_HOOD)
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
-	_rpm_bar.max_value = 9000.0
 	_apply_shadows()
 	_update_hint()
-	_update_assist_label()
+	_auto_hide_hint()
 	_show_loading(I18n.t("正在准备赛道…"), 0.0)
 	await _start_session()
 
@@ -117,7 +120,7 @@ func _exit_tree() -> void:
 
 
 func _apply_safe_area() -> void:
-	SafeArea.apply(_margin)
+	SafeArea.apply(_safe)
 
 
 # ---------------------------------------------------------------- 会话加载
@@ -130,8 +133,9 @@ func _start_session() -> void:
 
 	var track := _preferred_track()
 	if String(track.get("path", "")).is_empty():
-		_show_error(I18n.t("没有可用赛道。请把赛道放进 mods/ 或 user://mods/。"))
+		_show_error(I18n.t("没有可用赛道。请把赛道放进模组目录里的 mods/。"))
 		return
+	_track_path = String(track.get("path", ""))
 	var car_path := _preferred_car()
 	if car_path.is_empty() or not DirAccess.dir_exists_absolute(car_path):
 		_show_error(I18n.t("没有可用车辆。请先在大厅车辆库选择一辆车。"))
@@ -142,22 +146,22 @@ func _start_session() -> void:
 	_world = WorldBody.new()
 	_world.name = "WorldBody"
 	add_child(_world)
-	if not _world.load_track(String(track.get("path", "")), String(track.get("layout", ""))):
-		_show_error(I18n.t("赛道加载失败：%s", [track.get("path", "")]))
+	if not _world.load_track(_track_path, String(track.get("layout", ""))):
+		_show_error(I18n.t("赛道加载失败：%s", [_track_path]))
 		return
 	_track_name = String(track.get("name", ""))
 	_track_layout = String(track.get("layout", ""))
-	_track_label.text = I18n.t("赛道：%s%s", [_track_name,
-			"" if _track_layout.is_empty() else " · " + _track_layout])
-	_set_progress(0.55)
+	_set_progress(0.45)
 
-	_show_loading(I18n.t("生成车辆…"), 0.65)
+	_show_loading(I18n.t("生成车辆…"), 0.55)
 	await get_tree().process_frame
 	var ac := AcCar.new()
 	if not ac.open(car_path):
 		_show_error(I18n.t("车辆数据打不开：%s", [car_path]))
 		return
-	var car := _world.spawn_vehicle_on_grid(ac, 1)
+	# 大厅/展厅里选的涂装（按车目录记忆）；没有记录就是原厂外观。
+	ac.set_livery(GameSettings.skin_for_car(car_path))
+	var car := _world.spawn_vehicle_on_grid(ac, PLAYER_GRID_SLOT)
 	if car == null:
 		car = _world.spawn_vehicle(ac)
 	if car == null:
@@ -167,8 +171,49 @@ func _start_session() -> void:
 	_car_name = ac.display_name()
 	if _car_name.is_empty():
 		_car_name = car_path.get_file()
-	_car_label.text = _car_name
 	_world.warm_up_vehicle(0)
+	_set_progress(0.62)
+
+	var metas: Array = [{
+		"node": _car,
+		"name": _car_name,
+		"brand": _car_brand(car_path),
+		"model": _car_model(car_path, _car_name),
+		"car_path": car_path,
+		"is_player": true,
+	}]
+
+	var opponent_count := clampi(int(GameSettings.get_value("race", "opponents", 3)),
+			0, MAX_OPPONENTS)
+	if opponent_count > 0 and ClassDB.class_exists("AcCar"):
+		var pool := _opponent_cars(car_path, opponent_count)
+		var slot := 0
+		for i in opponent_count:
+			var ai_path: String = pool[i]
+			var ai_car := AcCar.new()
+			if not ai_car.open(ai_path):
+				continue
+			var grid := slot if slot < PLAYER_GRID_SLOT else slot + 1
+			var body := _world.spawn_vehicle_on_grid(ai_car, grid)
+			if body == null:
+				body = _world.spawn_vehicle(ai_car)
+			if body == null:
+				continue
+			_opponents.append(body)
+			_world.warm_up_vehicle(i + 1)
+			var ai_name := ai_car.display_name()
+			metas.append({
+				"node": body,
+				"name": ai_name,
+				"brand": _car_brand(ai_path),
+				"model": _car_model(ai_path, ai_name),
+				"car_path": ai_path,
+				"is_player": false,
+			})
+			slot += 1
+			_set_progress(0.62 + 0.07 * float(i + 1))
+			await get_tree().process_frame
+
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
 			CAMERA_CHASE, CAMERA_HOOD)
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
@@ -177,10 +222,80 @@ func _start_session() -> void:
 	_started = true
 	_set_progress(1.0)
 	_loading.visible = false
-	_update_hud()
+	_cars_meta = metas
+	_spawn_hud(true)
 	_update_hint()
-	print("[drive] ready car=%s track=%s layout=%s vehicles=%d"
-			% [_car_name, _track_name, _track_layout, _world.vehicle_count()])
+	print("[drive] ready car=%s track=%s layout=%s vehicles=%d opponents=%d"
+			% [_car_name, _track_name, _track_layout, _world.vehicle_count(), _opponents.size()])
+
+
+## 创建/替换 HUD。`restart_countdown = false` 用于切换风格：不重置比赛节奏。
+func _spawn_hud(restart_countdown: bool) -> void:
+	if _hud != null and is_instance_valid(_hud):
+		_hud.queue_free()
+	_hud = HudManager.create_hud()
+	if _hud == null:
+		push_error("[drive] 没有可用的 HUD 风格")
+		return
+	_hud_host.add_child(_hud)
+	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if _world != null and not _cars_meta.is_empty():
+		_hud.setup(_world, _cars_meta)
+	if restart_countdown:
+		_hud.start_countdown(3.0)
+	print("[drive] HUD style=%s" % HudManager.current_id())
+
+
+func _hud_blocked() -> bool:
+	if _settings_layer != null:
+		return true
+	return _hud != null and _hud.countdown_active()
+
+
+func _opponent_cars(player_path: String, count: int) -> Array[String]:
+	var result: Array[String] = []
+	var cars := ModLibrary.cars()
+	for entry in cars:
+		if result.size() >= count:
+			break
+		var path := String(entry.path)
+		if path == player_path:
+			continue
+		result.append(path)
+	while result.size() < count:
+		result.append(player_path)
+	return result
+
+
+func _car_json(car_path: String) -> Dictionary:
+	var path := car_path.path_join("ui").path_join("ui_car.json")
+	if not FileAccess.file_exists(path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return parsed if parsed is Dictionary else {}
+
+
+func _car_brand(car_path: String) -> String:
+	var data := _car_json(car_path)
+	var brand := String(data.get("brand", "")).strip_edges()
+	if brand.is_empty():
+		brand = String(data.get("manufacturer", "")).strip_edges()
+	return brand
+
+
+func _car_model(car_path: String, display_name: String) -> String:
+	var data := _car_json(car_path)
+	var brand := _car_brand(car_path)
+	var model := String(data.get("name", "")).strip_edges()
+	if model.is_empty():
+		model = display_name
+	# 去掉重复的品牌前缀（"Ferrari 488" → "488"）。
+	if not brand.is_empty() and model.to_lower().begins_with(brand.to_lower()):
+		model = model.substr(brand.length()).strip_edges()
+	var year := int(data.get("year", 0))
+	if year > 1900 and not model.contains(str(year)):
+		model = "%s '%02d" % [model, year % 100]
+	return model
 
 
 func _preferred_car() -> String:
@@ -247,20 +362,26 @@ func _show_error(message: String) -> void:
 func _process(delta: float) -> void:
 	if not _started or _car == null:
 		return
-	_update_input(delta)
 	_update_audio()
 	_update_camera(delta)
-	_hud_timer -= delta
-	if _hud_timer <= 0.0:
-		_hud_timer = HUD_INTERVAL_S
-		_update_hud()
+	if _hud != null:
+		_hud.set_drive_input(_throttle, _brake, _steer)
+
+
+func _physics_process(delta: float) -> void:
+	if not _started or _car == null:
+		return
+	_update_input(delta)
+	_update_opponents()
 
 
 func _update_input(delta: float) -> void:
-	_throttle = maxf(Input.get_action_strength("game_throttle"), _touch_throttle)
-	_brake = maxf(Input.get_action_strength("game_brake"), _touch_brake)
-	var steer := Input.get_axis("game_steer_left", "game_steer_right")
-	steer += _touch_steer + GameInput.tilt
+	var blocked: bool = _hud_blocked()
+	_throttle = 0.0 if blocked else maxf(Input.get_action_strength("game_throttle"), _touch_throttle)
+	_brake = 0.0 if blocked else maxf(Input.get_action_strength("game_brake"), _touch_brake)
+	var steer := 0.0 if blocked else Input.get_axis("game_steer_left", "game_steer_right")
+	if not blocked:
+		steer += _touch_steer + GameInput.tilt
 	_steer_target = clampf(steer, -1.0, 1.0)
 	_steer = lerpf(_steer, _steer_target, 1.0 - exp(-10.0 * delta))
 
@@ -278,6 +399,23 @@ func _update_input(delta: float) -> void:
 	var abs_on := bool(GameSettings.get_value("race", "abs", true))
 	var tc_on := bool(GameSettings.get_value("race", "tc", true))
 	_car.set_controls(_throttle, _brake, _steer, false, false, abs_on, tc_on)
+
+
+func _update_opponents() -> void:
+	var blocked: bool = _hud_blocked()
+	var abs_on := bool(GameSettings.get_value("race", "abs", true))
+	var tc_on := bool(GameSettings.get_value("race", "tc", true))
+	for i in _opponents.size():
+		var body: VehicleBody = _opponents[i]
+		if body == null or not is_instance_valid(body):
+			continue
+		if blocked:
+			body.set_controls(0.0, 0.0, 0.0, false, false, abs_on, tc_on)
+			continue
+		var input: PackedFloat32Array = _world.ai_controls(i + 1)
+		if input.size() < 3:
+			continue
+		body.set_controls(input[0], input[1], input[2], false, false, abs_on, tc_on)
 
 
 ## 引擎声是可选的：没编 `--features fmod`、车模没有 bank 时只警告，驾驶照常。
@@ -386,51 +524,22 @@ func _update_camera(delta: float) -> void:
 	_camera.fov = fov
 
 
-func _update_hud() -> void:
-	if _world == null or _car == null:
-		return
-	var speed := _car.speed_kmh()
-	var gear := _car.gear()
-	_speed_label.text = "%d" % int(roundf(speed))
-	_gear_label.text = "R" if gear < 0 else ("N" if gear == 0 else str(gear))
-	var rpm := _car.engine_rpm()
-	_rpm_bar.value = clampf(rpm, 0.0, _rpm_bar.max_value)
-	_rpm_label.text = "%d rpm" % int(roundf(rpm))
-	_lap_label.text = I18n.t("第 %d 圈 · 本圈 %s", [
-			int(_world.laps()) + 1, _format_time(_world.lap_time_s())])
-	var sector := ""
-	if _world.sector_count() > 0:
-		sector = I18n.t("分段 %d/%d    ", [int(_world.current_sector()) + 1,
-				int(_world.sector_count())])
-	_sector_label.text = I18n.t("%s上一圈 %s    最佳 %s", [
-			sector, _format_time(_world.last_lap_s()), _format_time(_world.best_lap_s())])
-	_update_assist_label()
-
-
-func _format_time(seconds: float) -> String:
-	if seconds <= 0.0 or not is_finite(seconds):
-		return "--:--.---"
-	var minutes := int(seconds / 60.0)
-	var rest := seconds - minutes * 60.0
-	return "%02d:%06.3f" % [minutes, rest]
-
-
-func _update_assist_label() -> void:
-	var aids: Array[String] = []
-	aids.append("ABS" if bool(GameSettings.get_value("race", "abs", true))
-			else I18n.t("无 ABS"))
-	aids.append("TC" if bool(GameSettings.get_value("race", "tc", true))
-			else I18n.t("无 TC"))
-	aids.append(I18n.t("自动挡"))
-	_assist_label.text = " · ".join(PackedStringArray(aids))
+func _auto_hide_hint() -> void:
+	await get_tree().create_timer(14.0, true).timeout
+	if _hint_label != null:
+		_hint_label.visible = false
 
 
 func _update_hint() -> void:
 	if _hint_label == null:
 		return
-	_hint_label.text = GameInput.hint_text()
+	var text := GameInput.hint_text()
 	if GameInput.is_touch_device() and GameSettings.get_value("input", "touch_steering", true):
-		_hint_label.text += "\n" + I18n.t("底部滑杆转向；车身倾斜也可转向。")
+		text += "\n" + I18n.t("底部滑杆转向")
+	if GameInput.gyro_steering_active():
+		text += "\n" + I18n.t("倾斜设备转向（灵敏度/死区/上限/速度在 设置 → 输入 里调）")
+	text += "\n" + I18n.t("MFD：← → 翻页，↑ ↓ 调整（或点击箭头）")
+	_hint_label.text = text
 
 
 # ---------------------------------------------------------------- 输入 / 相机
@@ -444,6 +553,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("game_reset_car"):
 		_on_reset_pressed()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("game_hud_next"):
+		HudManager.cycle()
 		get_viewport().set_input_as_handled()
 		return
 	var motion := event as InputEventMouseMotion
@@ -469,6 +582,9 @@ func _on_reset_pressed() -> void:
 	if _world == null or _car == null:
 		return
 	_world.reset_vehicle(_car)
+	for body in _opponents:
+		if body != null and is_instance_valid(body):
+			_world.reset_vehicle(body)
 	_throttle = 0.0
 	_brake = 0.0
 	_steer = 0.0
@@ -478,6 +594,8 @@ func _on_reset_pressed() -> void:
 	_touch_steer = 0.0
 	_look_offset = Vector2.ZERO
 	_camera_snap = true
+	if _hud != null:
+		_hud.start_countdown(3.0)
 	GameInput.vibrate(0.18, 0.3, 0.5)
 
 
@@ -527,7 +645,6 @@ func _close_settings() -> void:
 	_touch_layer.visible = GameInput.is_touch_device() and _started
 	_camera_snap = true
 	_update_hint()
-	_update_hud()
 
 
 func _return_to_lobby() -> void:
@@ -541,13 +658,14 @@ func _return_to_lobby() -> void:
 func _on_setting_changed(section: String, key: String, _value: Variant) -> void:
 	if section == "video" and key == "shadows":
 		_apply_shadows()
-	elif section == "race" and (key == "abs" or key == "tc"):
-		_update_assist_label()
 	elif section == "race" and key == "camera":
 		_camera_mode = clampi(int(_value), CAMERA_CHASE, CAMERA_HOOD)
 		_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 		_camera_snap = true
 		_switch_engine_for_camera()
+	elif section == "ui" and key == "hud_style":
+		if _started:
+			_spawn_hud(false)
 	elif section == "input" and key == "touch_steering":
 		_build_touch_steering()
 		_update_hint()
@@ -571,7 +689,6 @@ func _on_gyro_changed(_available: bool, _enabled: bool) -> void:
 func _on_language_changed(_locale: String) -> void:
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_update_hint()
-	_update_hud()
 	_build_touch_steering()
 
 

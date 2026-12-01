@@ -132,11 +132,97 @@ pub struct CarFolder {
     data: CarData,
 }
 
+/// 一个 AC 涂装：`skins/<目录名>/` 里放 `ui_skin.json`、预览图，以及要覆盖
+/// 车模内嵌贴图的同名 `.dds`。
+///
+/// 贴图覆盖由 `vettura-godot` 的 `kn5::cache::Livery` 在读 KN5 贴图时按文件名
+/// 命中；这里只负责把 `skins/` 扫成可选的列表（名字 + 预览图）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skin {
+    /// 目录名。AC 自己也是用目录名标识涂装，所以直接当持久化 id。
+    pub id: String,
+    /// `ui_skin.json` 的 `skinname`，缺失/为空时回退目录名。
+    pub name: String,
+    /// 选择界面的预览图（`preview.jpg` / `preview.png` / `livery.png`）。
+    pub preview: Option<PathBuf>,
+}
+
+impl Skin {
+    /// 只用来在日志里指代涂装；真正的目录要用 [`CarFolder::skin_dir`]。
+    pub fn label(&self) -> String {
+        format!("{} ({})", self.name, self.id)
+    }
+}
+
 impl CarFolder {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_owned();
         let data = CarData::load(&root)?;
         Ok(Self { root, data })
+    }
+
+    /// 扫描 `skins/` 下的涂装，按显示名排序；隐藏目录（`.` 开头）跳过。
+    ///
+    /// 没有 `skins/` 目录时返回空列表（很多车模只带一个原厂外观，这是常态）。
+    /// 目录里没有 `ui_skin.json` 的也保留——AC 允许涂装只有贴图，用目录名当名字。
+    pub fn skins(&self) -> Vec<Skin> {
+        let dir = self.root.join("skins");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut skins: Vec<Skin> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let id = entry.file_name().to_string_lossy().to_string();
+                if id.starts_with('.') {
+                    return None;
+                }
+                let skin_dir = entry.path();
+                Some(Skin {
+                    name: skin_name(&skin_dir, &id),
+                    preview: skin_preview(&skin_dir),
+                    id,
+                })
+            })
+            .collect();
+        skins.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        // 很多 mod 的 `ui_skin.json` 里 `skinname` 全是车队/品牌名（Porsche 992
+        // 那台 18 套涂装有 4 套都叫 "Porsche AG"）。重名时补上目录名，选择界面
+        // 才分得清是哪一套。
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for skin in &skins {
+            *counts.entry(skin.name.to_lowercase()).or_insert(0) += 1;
+        }
+        for skin in &mut skins {
+            if counts
+                .get(&skin.name.to_lowercase())
+                .is_some_and(|count| *count > 1)
+            {
+                skin.name = format!("{} · {}", skin.name, skin.id);
+            }
+        }
+        skins
+    }
+
+    /// 按 id 解析涂装目录；不接受空串、路径分隔符或 `..`（id 来自设置文件，
+    /// 不能变成任意路径读取）。
+    pub fn skin_dir(&self, id: &str) -> Option<PathBuf> {
+        let id = id.trim();
+        if id.is_empty() || id == "." || id == ".." {
+            return None;
+        }
+        if id.contains('/') || id.contains('\\') || id.contains('\0') {
+            return None;
+        }
+        let dir = self.root.join("skins").join(id);
+        dir.is_dir().then_some(dir)
     }
 
     pub fn root(&self) -> &Path {
@@ -205,5 +291,146 @@ impl CarFolder {
     /// fall back to `VehicleSpec::default()` and are logged at debug level.
     pub fn vehicle_spec(&self) -> Result<vettura_physics::VehicleSpec> {
         physics_mapping::spec_from_car(&self.root, &self.data)
+    }
+}
+
+/// 涂装显示名：`ui_skin.json` 的 `skinname`，缺失/为空时用目录名。
+fn skin_name(dir: &Path, id: &str) -> String {
+    let Ok(bytes) = std::fs::read(dir.join("ui_skin.json")) else {
+        return id.to_owned();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    json_string_field(&text, "skinname")
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// 涂装预览图：CM/AC 习惯用 `preview.jpg`，部分 mod 只给 `livery.png`。
+fn skin_preview(dir: &Path) -> Option<PathBuf> {
+    ["preview.jpg", "preview.jpeg", "preview.png", "livery.png"]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+/// 从 JSON 文本里取一个字符串字段。
+///
+/// 只为 `ui_skin.json` 服务：不引入 serde，处理 `\"` / `\\` / `\/` 三种转义即可
+/// （`skinname` 里出现 `\uXXXX` 的极少，原样保留也比解析失败强）。
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let pattern = format!("\"{key}\"");
+    let start = text.find(&pattern)? + pattern.len();
+    let rest = &text[start..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    let mut chars = rest.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => return None,
+            },
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 唯一的临时目录（测试并行也不撞名）。
+    fn temp_car(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vettura-skins-{}-{}-{tag}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/car.ini"), "[BASIC]\nTOTALMASS=1200\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn scans_skins_with_names_and_previews() {
+        let root = temp_car("scan");
+        std::fs::create_dir_all(root.join("skins/Zeta Team")).unwrap();
+        std::fs::write(
+            root.join("skins/Zeta Team/ui_skin.json"),
+            "{\n  \"skinname\": \"Zeta Team\",\n  \"number\": \"9\"\n}",
+        )
+        .unwrap();
+        std::fs::write(root.join("skins/Zeta Team/preview.jpg"), b"jpg").unwrap();
+        std::fs::create_dir_all(root.join("skins/alpha")).unwrap();
+        // 与 Zeta Team 同名的第二套涂装：显示名要补目录名区分。
+        std::fs::create_dir_all(root.join("skins/Zeta Team 2")).unwrap();
+        std::fs::write(
+            root.join("skins/Zeta Team 2/ui_skin.json"),
+            "{\"skinname\": \"Zeta Team\"}",
+        )
+        .unwrap();
+        std::fs::write(root.join("skins/alpha/livery.png"), b"png").unwrap();
+        // 隐藏目录不算涂装。
+        std::fs::create_dir_all(root.join("skins/.git")).unwrap();
+
+        let car = CarFolder::open(&root).unwrap();
+        let skins = car.skins();
+        assert_eq!(skins.len(), 3, "{skins:?}");
+        // 按显示名排序：alpha 没有 ui_skin.json，用目录名。
+        assert_eq!(skins[0].id, "alpha");
+        assert_eq!(skins[0].name, "alpha");
+        assert_eq!(
+            skins[0].preview.as_deref(),
+            Some(root.join("skins/alpha/livery.png").as_path())
+        );
+        // 同名的两套补上目录名。
+        assert_eq!(skins[1].id, "Zeta Team");
+        assert_eq!(skins[1].name, "Zeta Team · Zeta Team");
+        assert_eq!(
+            skins[1].preview.as_deref(),
+            Some(root.join("skins/Zeta Team/preview.jpg").as_path())
+        );
+        assert_eq!(skins[2].id, "Zeta Team 2");
+        assert_eq!(skins[2].name, "Zeta Team · Zeta Team 2");
+
+        assert_eq!(
+            car.skin_dir("Zeta Team"),
+            Some(root.join("skins/Zeta Team"))
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn skin_dir_rejects_path_traversal() {
+        let root = temp_car("traversal");
+        std::fs::create_dir_all(root.join("skins/ok")).unwrap();
+        let car = CarFolder::open(&root).unwrap();
+        assert!(car.skin_dir("ok").is_some());
+        for bad in ["", "..", ".", "../data", "a/b", "a\\b", "missing"] {
+            assert!(car.skin_dir(bad).is_none(), "{bad}");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn json_field_tolerates_bom_and_escapes() {
+        assert_eq!(
+            json_string_field("\u{feff}{\"skinname\":\"A \\\"B\\\"\"}", "skinname").as_deref(),
+            Some("A \"B\"")
+        );
+        assert_eq!(json_string_field("{\"number\":\"3\"}", "skinname"), None);
     }
 }

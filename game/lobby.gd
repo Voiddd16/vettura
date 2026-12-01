@@ -43,6 +43,7 @@ const SPAWN_MARKERS := [
 @onready var _track_button: Button = %TrackButton
 @onready var _car_button: Button = %CarButton
 @onready var _garage_button: Button = %GarageButton
+@onready var _mods_button: Button = %ModsButton
 @onready var _showroom_button: Button = %ShowroomButton
 @onready var _settings_button: Button = %SettingsButton
 @onready var _fullscreen_button: Button = %FullscreenButton
@@ -61,6 +62,14 @@ var _track_path := ""
 var _track_layout := ""
 var _track_name := ""
 
+## 当前涂装：id 是 `skins/<目录名>`，空字符串 = 原厂外观；名字只用于信息面板。
+var _livery_id := ""
+## 车辆库里改过当前车的涂装：面板关掉后要重建一次预览。
+var _livery_dirty := false
+var _livery_name := ""
+## 当前车模可用的涂装（`AcCar.liveries()` 的结果，换车时重扫）。
+var _liveries: Array = []
+
 var _focus := Vector3(0.0, 0.5, 0.0)
 var _orbit_angle := 0.0
 var _orbit_radius := 7.0
@@ -74,6 +83,10 @@ var _orbit_radius_target := 7.0
 var _load_token := 0
 var _overlay_layer: CanvasLayer
 var _quit_dialog: ConfirmationDialog
+## 正在（重新）加载车库：`_reload_scene()` 用它防重入。
+var _booting := false
+## 首次运行的模组目录提示只弹一次，玩家手动关掉后不再打扰。
+var _root_prompted := false
 
 
 func _ready() -> void:
@@ -83,12 +96,16 @@ func _ready() -> void:
 	_track_button.pressed.connect(_on_track_pressed)
 	_car_button.pressed.connect(_on_car_pressed)
 	_garage_button.pressed.connect(_on_garage_pressed)
+	_mods_button.pressed.connect(_on_mods_pressed)
 	_showroom_button.pressed.connect(_on_showroom_pressed)
 	_settings_button.pressed.connect(_on_settings_pressed)
 	_fullscreen_button.pressed.connect(_on_fullscreen_pressed)
 	_quit_button.pressed.connect(_on_quit_pressed)
 	GameSettings.changed.connect(_on_setting_changed)
 	I18n.language_changed.connect(_on_language_changed)
+	# 模组根目录一变就自己刷新，不依赖「模组目录」面板发信号：Android 上从系统
+	# 选择器回来时 activity 可能已被重建，面板那时候未必还活着。
+	ModRoots.root_changed.connect(_on_mod_root_changed)
 	GameInput.push_nav_handler(_handle_nav)
 	GameInput.device_changed.connect(_on_device_changed)
 	_orbit_speed = float(GameSettings.get_value("garage", "orbit_speed", 0.18))
@@ -99,7 +116,8 @@ func _ready() -> void:
 	_build_quit_dialog()
 	_ensure_track_selection()
 	_update_info(I18n.t("正在准备车库…"))
-	await _boot()
+	await _reload_scene()
+	_maybe_prompt_mod_root()
 
 
 func _exit_tree() -> void:
@@ -135,6 +153,29 @@ func _request_quit() -> void:
 		_build_quit_dialog()
 	_quit_dialog.popup_centered()
 	_quit_dialog.get_ok_button().grab_focus()
+
+
+## 换模组根目录后需要重来一遍加载；用标志位挡住重复进入，避免两套模型叠在一起。
+func _reload_scene() -> void:
+	if _booting:
+		return
+	_booting = true
+	await _boot()
+	_booting = false
+
+
+## Android 首次运行（还没设模组根目录）时直接把玩家带到目录选择器：
+## 共享存储里的车模/赛道不选目录就一个都看不到。
+func _maybe_prompt_mod_root() -> void:
+	if not ModRoots.needs_setup() or _root_prompted:
+		return
+	var counts := ModLibrary.counts()
+	if int(counts.get("car", 0)) + int(counts.get("track", 0)) \
+			+ int(counts.get("garage", 0)) > 0:
+		return
+	_root_prompted = true
+	_update_info(I18n.t("还没有选择模组目录：点「模组目录」，在弹出的系统选择器里新建一个空文件夹（例如 /storage/emulated/0/vettura）并选中它，游戏会在里面创建 mods/。"))
+	_on_mods_pressed()
 
 
 func _boot() -> void:
@@ -322,8 +363,23 @@ func _load_car(path: String) -> bool:
 		_update_info(I18n.t("车模缺少主 KN5，请重新选择车辆。"))
 		return false
 
+	# 涂装：按车目录记忆；记着的涂装被删掉时回退原厂并清掉记录。
+	_liveries = car.liveries()
+	var wanted := GameSettings.skin_for_car(path)
+	_livery_id = ""
+	_livery_name = ""
+	for skin: Dictionary in _liveries:
+		if String(skin.get("id", "")) == wanted:
+			_livery_id = wanted
+			_livery_name = String(skin.get("name", ""))
+			break
+	if _livery_id.is_empty() and not wanted.is_empty():
+		push_warning("[lobby] 涂装不存在，回退原厂外观：%s / %s" % [path, wanted])
+		GameSettings.set_skin_for_car(path, "")
+		GameSettings.save()
+
 	var builder := Kn5SceneBuilder.new()
-	if not builder.start(model_path):
+	if not builder.start_with_livery(model_path, car.livery_dir(_livery_id)):
 		_loading_label.text = I18n.t("车模 KN5 打不开：%s", [model_path])
 		_update_info(I18n.t("车模 KN5 打不开，请重新选择车辆。"))
 		return false
@@ -344,7 +400,8 @@ func _load_car(path: String) -> bool:
 		_car_name = path.get_file()
 	_update_focus()
 	_update_info()
-	print("[lobby] car loaded: %s from %s" % [_car_name, path])
+	print("[lobby] car loaded: %s from %s livery=%s" % [_car_name, path,
+			_livery_id if not _livery_id.is_empty() else "(stock)"])
 	return true
 
 
@@ -571,9 +628,11 @@ func _update_info(message: String = "") -> void:
 			track_text += " · " + ModLibrary.layout_label(_track_layout)
 	var lines := PackedStringArray([
 			I18n.t("车辆：%s", [_car_name]),
+			I18n.t("涂装：%s", [_livery_label()]),
 			I18n.t("赛道：%s", [track_text]),
 			I18n.t("车库：%s", [_garage_name if not _garage_name.is_empty()
 					else I18n.t("未加载")]),
+			I18n.t("模组目录：%s", [ModRoots.root_label()]),
 			I18n.t("模组：%d 辆车 · %d 条赛道 · %d 个展示车库",
 					[int(counts.get("car", 0)), int(counts.get("track", 0)),
 					int(counts.get("garage", 0))]),
@@ -585,6 +644,14 @@ func _update_info(message: String = "") -> void:
 	_subtitle.text = I18n.t("GARAGE  /  游戏大厅")
 
 
+## 信息面板里的涂装文本：原厂外观 / 涂装显示名。
+func _livery_label() -> String:
+	if _livery_id.is_empty():
+		return I18n.t("原厂外观")
+	return _livery_name if not _livery_name.is_empty() else _livery_id
+
+
+## 涂装按钮：这辆车没有额外涂装时禁用（点开只有“原厂外观”没有意义）。
 func _apply_shadows() -> void:
 	var enabled := bool(GameSettings.get_value("video", "shadows", true))
 	_sun.shadow_enabled = enabled
@@ -620,6 +687,28 @@ func _on_drive_pressed() -> void:
 	get_tree().change_scene_to_file("res://game/drive.tscn")
 
 
+## 「模组目录」：选择/更换模组根目录（Android 上就是共享存储里的那个文件夹）。
+func _on_mods_pressed() -> void:
+	var scene: PackedScene = load("res://game/mod_root_picker.tscn")
+	if scene == null:
+		return
+	var panel := scene.instantiate() as Control
+	panel.closed.connect(_close_overlay)
+	_open_overlay(panel, SETTINGS_LAYER)
+
+
+## 模组根目录变了（选中 / 清除）：重建索引并刷新大厅自己的赛道、车辆与信息面板。
+## 之前一个模组都没有时重跑一次加载，让玩家选完目录就能看到车。
+func _on_mod_root_changed(path: String) -> void:
+	ModLibrary.rescan()
+	_ensure_track_selection()
+	_refresh_drive_button()
+	_update_info("" if path.is_empty() \
+			else I18n.t("模组根目录已设为：%s", [path]))
+	if _car_node == null or _garage_node == null:
+		await _reload_scene()
+
+
 func _on_showroom_pressed() -> void:
 	get_tree().change_scene_to_file("res://game/main.tscn")
 
@@ -649,8 +738,30 @@ func _on_car_pressed() -> void:
 	var garage_scene: PackedScene = load("res://game/garage.tscn")
 	var panel := garage_scene.instantiate() as Control
 	panel.car_selected.connect(_on_car_selected)
-	panel.closed.connect(_close_overlay)
+	# 涂装就在车辆库里选：改的是当前车就记一下，面板关掉后再重建预览。
+	panel.livery_changed.connect(_on_car_livery_changed)
+	panel.closed.connect(_on_garage_panel_closed)
+	_livery_dirty = false
 	_open_overlay(panel, GARAGE_LAYER)
+
+
+## 车辆库里改了涂装（已经写进 GameSettings）。只有当前车的改动需要重载预览。
+func _on_car_livery_changed(car_path: String, _skin_id: String) -> void:
+	_livery_dirty = car_path == _preferred_car()
+
+
+## 车辆库关掉了：涂装改过就重建一次预览，让玩家立刻看到效果。
+func _on_garage_panel_closed() -> void:
+	_close_overlay()
+	if not _livery_dirty:
+		return
+	_livery_dirty = false
+	var car_path := _preferred_car()
+	if car_path.is_empty() or not DirAccess.dir_exists_absolute(car_path):
+		return
+	# `_load_car()` 会打开加载遮罩，成功后必须收掉，否则大厅一直停在「正在加载车辆…」。
+	if await _load_car(car_path):
+		_finish_loading()
 
 
 func _on_garage_pressed() -> void:

@@ -99,7 +99,7 @@ theme_override_font_sizes/font_size = 20
 layout_mode = 2
 theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
 theme_override_font_sizes/font_size = 15
-text = "递归扫描 mods/ 与 user://mods/，自动识别赛道和车库 mod。"
+text = "递归扫描模组目录里的 mods/，自动识别赛道和车库 mod。"
 autowrap_mode = 3
 
 [node name="Right" type="VBoxContainer" parent="Margin/Body/Columns"]

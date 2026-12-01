@@ -36,7 +36,7 @@ fx.attach(world, [car], camera)
 | `brake_disc_fx.gd` | 刹车盘温度 → emission | `BRAKE_DISC*` + `brake_temperature_c()` |
 | `tyres_fx.gd` | `TYRES_FX_CUSTOMTEXTURE_*` → 轮胎贴图（含 zip） | tyre records |
 | `extra_fx.gd` | Bloom/tonemap/adjustment，高画质 SSAO/SSIL | `EXTRA_FX*` |
-| `weather_fx.gd` | 复用 `gdext/weather_visuals.gd` | `WorldBody` 天气 |
+| `weather_fx.gd` | 复用 `probes/weather_visuals.gd` | `WorldBody` 天气 |
 
 ## 质量与开关
 
@@ -61,16 +61,16 @@ fx.attach(world, [car], camera)
 
 ```bash
 # 桌面上看雨/草/水花（会写 fx_probe.png）
-/Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+/Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 
 # 换赛道/车
 FX_TRACK=res://mods/fn_nurburgring FX_LAYOUT=auto \
-  /Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+  /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 ```
 
 ```bash
 FX_TRACK=res://mods/fn_nurburgring FX_LAYOUT=auto FX_QUALITY=high \
-  /Applications/Godot.app/Contents/MacOS/Godot --path . res://gdext/fx_probe.tscn
+  /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/fx_probe.tscn
 ```
 
 headless 也能跑通脚本与数据链路，但没有像素输出。

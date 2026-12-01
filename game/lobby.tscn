@@ -218,6 +218,13 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 20
 text = "车库模组"
 
+[node name="ModsButton" type="Button" parent="UI/Root/Margin/Layout/InfoPanel/InfoMargin/InfoBox/Buttons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 54)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "模组目录"
+
 [node name="ShowroomButton" type="Button" parent="UI/Root/Margin/Layout/InfoPanel/InfoMargin/InfoBox/Buttons"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(140, 54)

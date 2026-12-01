@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturamodrootssmoke"]
+
+[ext_resource type="Script" path="res://game/mod_roots_smoke.gd" id="1_mods_root_smoke"]
+
+[node name="ModRootsSmoke" type="Node"]
+script = ExtResource("1_mods_root_smoke")

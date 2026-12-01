@@ -44,6 +44,7 @@ const SafeArea := preload("res://game/safe_area.gd")
 @onready var _tc_check: CheckBox = %TcCheck
 @onready var _camera_option: OptionButton = %CameraOption
 @onready var _language_option: OptionButton = %LanguageOption
+@onready var _hud_option: OptionButton = %HudOption
 @onready var _tabs: TabContainer = $Margin/Center/Panel/PanelMargin/Body/Tabs
 @onready var _input_box: VBoxContainer = %InputBox
 @onready var _reset_button: Button = %ResetButton
@@ -61,9 +62,18 @@ var _rebind_status: Label
 var _device_status: Label
 var _gyro_check: CheckBox
 var _gyro_hint: Label
+var _gyro_steer_check: CheckBox
+var _gyro_look_check: CheckBox
+var _gyro_sensitivity_hint_label: Label
+## 倾斜转向滑杆行（key → {slider, label}），恢复默认后统一同步显示。
+var _gyro_rows: Dictionary = {}
+var _gyro_preview: HSlider
+var _gyro_preview_label: Label
 
 
 func _ready() -> void:
+	# 驾驶页打开设置会暂停整棵树；弹窗自己必须继续跑，否则陀螺仪实时预览不动。
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
@@ -84,6 +94,7 @@ func _ready() -> void:
 	_tc_check.toggled.connect(_on_tc_toggled)
 	_camera_option.item_selected.connect(_on_camera_selected)
 	_language_option.item_selected.connect(_on_language_selected)
+	_hud_option.item_selected.connect(_on_hud_selected)
 	_reset_button.pressed.connect(_on_reset_pressed)
 	_apply_button.pressed.connect(_close)
 	_close_button.pressed.connect(_close)
@@ -191,6 +202,7 @@ func _load_values() -> void:
 	_tc_check.button_pressed = bool(GameSettings.get_value("race", "tc", true))
 	_fill_camera_option()
 	_fill_language_option()
+	_fill_hud_option()
 	_syncing = false
 	_refresh_labels()
 
@@ -218,6 +230,29 @@ func _fill_language_option() -> void:
 	_language_option.select(selected)
 
 
+func _fill_hud_option() -> void:
+	_hud_option.clear()
+	var styles: Array = HudManager.styles()
+	if styles.size() <= 1:
+		_hud_option.add_item(I18n.t("自动（跟随构建）"))
+		_hud_option.set_item_metadata(0, "")
+		_hud_option.select(0)
+		_hud_option.disabled = true
+		return
+	_hud_option.add_item(I18n.t("自动（跟随构建）"))
+	_hud_option.set_item_metadata(0, "")
+	var current := String(GameSettings.get_value("ui", "hud_style", ""))
+	var selected := 0
+	for index in styles.size():
+		var style: Dictionary = styles[index]
+		var id := String(style.get("id", ""))
+		_hud_option.add_item(String(style.get("name", id)))
+		_hud_option.set_item_metadata(index + 1, id)
+		if id == current:
+			selected = index + 1
+	_hud_option.select(selected)
+
+
 func _apply_tab_titles() -> void:
 	if _tabs == null:
 		return
@@ -231,6 +266,7 @@ func _on_language_changed(_locale: String) -> void:
 	_apply_tab_titles()
 	_fill_language_option()
 	_fill_camera_option()
+	_fill_hud_option()
 	_fill_display_options()
 	_syncing = false
 	_refresh_labels()
@@ -494,6 +530,17 @@ func _on_language_selected(index: int) -> void:
 	I18n.set_language(String(_language_option.get_item_metadata(index)))
 
 
+func _on_hud_selected(index: int) -> void:
+	if _syncing:
+		return
+	var id := String(_hud_option.get_item_metadata(index))
+	if id.is_empty():
+		GameSettings.set_value("ui", "hud_style", "")
+		GameSettings.save()
+		return
+	HudManager.set_style(id)
+
+
 func _on_reset_pressed() -> void:
 	GameSettings.restore_defaults()
 	GameInput.reset_all_bindings()
@@ -515,6 +562,10 @@ func _build_input_tab() -> void:
 	for child in _input_box.get_children():
 		child.free()
 	_rebind_buttons.clear()
+	_gyro_rows.clear()
+	_gyro_preview = null
+	_gyro_preview_label = null
+	_gyro_sensitivity_hint_label = null
 	_game_input_section()
 	_gyro_section()
 	_bindings_section()
@@ -556,45 +607,199 @@ func _gyro_section() -> void:
 	_gyro_hint = _text_label(_gyro_hint_text(), 16, Color(0.62, 0.70, 0.82))
 	_input_box.add_child(_gyro_hint)
 
-	var sensitivity_row := HBoxContainer.new()
-	sensitivity_row.add_theme_constant_override("separation", 12)
-	var label := _text_label("灵敏度", 18, Color(0.85, 0.90, 0.98))
-	label.custom_minimum_size = Vector2(100, 0)
-	sensitivity_row.add_child(label)
-	var slider := HSlider.new()
-	slider.min_value = 20.0
-	slider.max_value = 300.0
-	slider.step = 5.0
-	slider.value = GameInput.gyro_sensitivity() * 100.0
-	slider.custom_minimum_size = Vector2(0, 32)
-	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var value_label := _text_label("%d%%" % int(slider.value), 18, Color(0.85, 0.90, 0.98))
-	value_label.custom_minimum_size = Vector2(64, 0)
-	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	slider.value_changed.connect(func(value: float) -> void:
-		GameInput.set_gyro_sensitivity(value / 100.0)
-		value_label.text = "%d%%" % int(value))
-	sensitivity_row.add_child(slider)
-	sensitivity_row.add_child(value_label)
-	_input_box.add_child(sensitivity_row)
+	# 总开关之下的两项分开：只想转向、不想镜头跟着晃的玩家可以关掉体感视角。
+	_gyro_steer_check = CheckBox.new()
+	_gyro_steer_check.text = "倾斜转向（重力感应）"
+	_gyro_steer_check.button_pressed = GameInput.gyro_steer_enabled
+	_gyro_steer_check.add_theme_font_size_override("font_size", 18)
+	_gyro_steer_check.toggled.connect(func(enabled: bool) -> void:
+		GameInput.set_gyro_steer_enabled(enabled)
+		_set_gyro_controls_enabled())
+	_input_box.add_child(_gyro_steer_check)
+
+	_gyro_look_check = CheckBox.new()
+	_gyro_look_check.text = "体感视角（转头看侧后方）"
+	_gyro_look_check.button_pressed = GameInput.gyro_look_enabled
+	_gyro_look_check.add_theme_font_size_override("font_size", 18)
+	_gyro_look_check.toggled.connect(func(enabled: bool) -> void:
+		GameInput.set_gyro_look_enabled(enabled))
+	_input_box.add_child(_gyro_look_check)
+
+	# 四项手感参数：响应速度 / 灵敏度 / 死区 / 饱和度；关掉总开关时置灰，
+	# 但值仍然保存，换一台带传感器的手机或接上体感手柄就照旧生效。
+	_gyro_row("gyro_steer_speed", "响应速度", _gyro_speed_hint(),
+			30.0, 300.0, 5.0, GameInput.gyro_steer_speed() * 100.0,
+			func(value: float) -> void: GameInput.set_gyro_steer_speed(value / 100.0))
+	_gyro_sensitivity_hint_label = _gyro_row("gyro_steer_sensitivity", "倾斜灵敏度",
+			_gyro_sensitivity_hint(), 20.0, 300.0, 5.0,
+			GameInput.gyro_steer_sensitivity() * 100.0,
+			func(value: float) -> void:
+				GameInput.set_gyro_steer_sensitivity(value / 100.0)
+				_refresh_gyro_sensitivity_hint())
+	_gyro_row("gyro_steer_deadzone", "死区", _gyro_deadzone_hint(),
+			0.0, 40.0, 1.0, GameInput.gyro_steer_deadzone() * 100.0,
+			func(value: float) -> void: GameInput.set_gyro_steer_deadzone(value / 100.0))
+	_gyro_row("gyro_steer_saturation", "上限", _gyro_saturation_hint(),
+			30.0, 100.0, 5.0, GameInput.gyro_steer_saturation() * 100.0,
+			func(value: float) -> void: GameInput.set_gyro_steer_saturation(value / 100.0))
+	_gyro_row("gyro_sensitivity", "视角灵敏度", "体感转头看侧后方（自由视角）的快慢。",
+			20.0, 300.0, 5.0, GameInput.gyro_sensitivity() * 100.0,
+			func(value: float) -> void: GameInput.set_gyro_sensitivity(value / 100.0))
 
 	var invert := CheckBox.new()
-	invert.text = "反转倾斜方向"
+	invert.text = "反转倾斜转向"
 	invert.button_pressed = GameInput.gyro_inverted()
 	invert.add_theme_font_size_override("font_size", 19)
 	invert.toggled.connect(func(enabled: bool) -> void:
 		GameInput.set_gyro_invert(enabled))
 	_input_box.add_child(invert)
 
+	# 实时输出：一边倾斜手机一边看指针，比“试开一圈再回来改”快得多。
+	_input_box.add_child(_text_label("实时舵量", 18, Color(0.85, 0.90, 0.98)))
+	_gyro_preview = HSlider.new()
+	_gyro_preview.min_value = -1.0
+	_gyro_preview.max_value = 1.0
+	_gyro_preview.step = 0.01
+	_gyro_preview.value = 0.0
+	_gyro_preview.editable = false
+	_gyro_preview.focus_mode = Control.FOCUS_NONE
+	_gyro_preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gyro_preview.custom_minimum_size = Vector2(0, 32)
+	_input_box.add_child(_gyro_preview)
+	_gyro_preview_label = _text_label(_gyro_preview_text(), 16, Color(0.72, 0.80, 0.92))
+	_input_box.add_child(_gyro_preview_label)
+
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 10)
 	var calibrate := Button.new()
 	calibrate.text = "校准陀螺仪（自然握持后点一下）"
 	calibrate.custom_minimum_size = Vector2(0, 40)
+	calibrate.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	calibrate.add_theme_font_size_override("font_size", 18)
 	calibrate.disabled = not GameInput.gyro_available
 	calibrate.pressed.connect(func() -> void:
-		GameInput.calibrate_gyro()
-		_rebind_status.text = I18n.t("陀螺仪已校准：当前姿态作为中位。"))
-	_input_box.add_child(calibrate)
+		if GameInput.calibrate_gyro():
+			_rebind_status.text = I18n.t("陀螺仪已校准：当前姿态作为中位。")
+		else:
+			_rebind_status.text = I18n.t("暂时读不到重力数据，请保持握持再点一次。"))
+	buttons.add_child(calibrate)
+
+	var reset_params := Button.new()
+	reset_params.text = "恢复默认"
+	reset_params.custom_minimum_size = Vector2(0, 40)
+	reset_params.add_theme_font_size_override("font_size", 18)
+	reset_params.pressed.connect(func() -> void:
+		GameInput.reset_gyro_steer_params()
+		_sync_gyro_rows()
+		_rebind_status.text = I18n.t("倾斜转向参数已恢复默认。"))
+	buttons.add_child(reset_params)
+	_input_box.add_child(buttons)
+	_set_gyro_controls_enabled()
+
+
+## 一行“标题 + 滑杆 + 百分比”；值标签与滑杆记进 `_gyro_rows`，恢复默认后统一同步。
+## 返回提示文案的 Label，便于随参数实时改写（如“倾斜 30° 打满舵”）。
+func _gyro_row(key: String, title: String, hint: String, min_value: float, max_value: float,
+		step: float, value: float, on_changed: Callable) -> Label:
+	_input_box.add_child(_text_label(title, 18, Color(0.85, 0.90, 0.98)))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var slider := HSlider.new()
+	slider.min_value = min_value
+	slider.max_value = max_value
+	slider.step = step
+	slider.value = clampf(value, min_value, max_value)
+	slider.custom_minimum_size = Vector2(0, 32)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var value_label := _text_label("%d%%" % int(slider.value), 18, Color(0.85, 0.90, 0.98))
+	value_label.custom_minimum_size = Vector2(72, 0)
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	slider.value_changed.connect(func(changed: float) -> void:
+		value_label.text = "%d%%" % int(changed)
+		on_changed.call(changed))
+	row.add_child(slider)
+	row.add_child(value_label)
+	_input_box.add_child(row)
+	var hint_label := _text_label(hint, 15, Color(0.60, 0.68, 0.80))
+	_input_box.add_child(hint_label)
+	_gyro_rows[key] = {"slider": slider, "label": value_label}
+	return hint_label
+
+
+func _sync_gyro_rows() -> void:
+	var values := {
+		"gyro_steer_speed": GameInput.gyro_steer_speed() * 100.0,
+		"gyro_steer_sensitivity": GameInput.gyro_steer_sensitivity() * 100.0,
+		"gyro_steer_deadzone": GameInput.gyro_steer_deadzone() * 100.0,
+		"gyro_steer_saturation": GameInput.gyro_steer_saturation() * 100.0,
+		"gyro_sensitivity": GameInput.gyro_sensitivity() * 100.0,
+	}
+	for key: String in _gyro_rows:
+		var row: Dictionary = _gyro_rows[key]
+		var slider: HSlider = row["slider"]
+		if not is_instance_valid(slider):
+			continue
+		var value := float(values.get(key, slider.value))
+		slider.set_value_no_signal(value)
+		(row["label"] as Label).text = "%d%%" % int(value)
+	if _gyro_hint != null and is_instance_valid(_gyro_hint):
+		_gyro_hint.text = _gyro_hint_text()
+	_refresh_gyro_sensitivity_hint()
+
+
+func _refresh_gyro_sensitivity_hint() -> void:
+	if _gyro_sensitivity_hint_label != null and is_instance_valid(_gyro_sensitivity_hint_label):
+		_gyro_sensitivity_hint_label.text = _gyro_sensitivity_hint()
+
+
+## 总开关关掉、或设备没有传感器时，子开关与滑杆都置灰（数值仍可见）。
+func _set_gyro_controls_enabled() -> void:
+	var master: bool = GameInput.gyro_available and GameInput.gyro_enabled
+	if _gyro_steer_check != null and is_instance_valid(_gyro_steer_check):
+		_gyro_steer_check.disabled = not master
+	if _gyro_look_check != null and is_instance_valid(_gyro_look_check):
+		_gyro_look_check.disabled = not master
+	# 手感参数属于转向，转向关掉就不必再调；视角灵敏度跟随体感视角开关。
+	var steer_on: bool = master and GameInput.gyro_steer_enabled
+	var look_on: bool = master and GameInput.gyro_look_enabled
+	for key: String in _gyro_rows:
+		var row: Dictionary = _gyro_rows[key]
+		var slider: HSlider = row["slider"]
+		if not is_instance_valid(slider):
+			continue
+		slider.editable = look_on if key == "gyro_sensitivity" else steer_on
+
+
+func _gyro_preview_text() -> String:
+	return I18n.t("倾角 %d° · 舵量 %d%%", [
+			int(round(GameInput.tilt_angle_deg)), int(round(GameInput.tilt * 100.0))])
+
+
+func _process(_delta: float) -> void:
+	if _gyro_preview == null or not is_instance_valid(_gyro_preview):
+		return
+	_gyro_preview.set_value_no_signal(clampf(GameInput.tilt, -1.0, 1.0))
+	if _gyro_preview_label != null and is_instance_valid(_gyro_preview_label):
+		_gyro_preview_label.text = _gyro_preview_text()
+
+
+func _gyro_speed_hint() -> String:
+	# 译者/文案注意：默认字体在 macOS 上缺「稳」「饱」的字形（会显示成方框），
+	# 界面文案里避开这两个字；参数名因此用「上限」而不是「饱和度」。
+	return "舵量跟进的快慢：越大越跟手，越小越柔和。"
+
+
+func _gyro_sensitivity_hint() -> String:
+	return I18n.t("倾斜 %d° 打满舵（默认 30°）：数值越大越灵敏。",
+			[int(round(GameInput.gyro_steer_full_lock_deg()))])
+
+
+func _gyro_deadzone_hint() -> String:
+	return "中位附近的无效区，防止手抖误转向；按满舵行程的比例计算。"
+
+
+func _gyro_saturation_hint() -> String:
+	return "倾斜到底时最多打出多少舵：调低后打不满舵，转向更柔和。"
 
 
 func _bindings_section() -> void:
@@ -679,13 +884,14 @@ func _on_gyro_toggled(enabled: bool) -> void:
 	GameInput.set_gyro_enabled(enabled)
 	if _gyro_hint != null:
 		_gyro_hint.text = _gyro_hint_text()
+	_set_gyro_controls_enabled()
 
 
 func _gyro_hint_text() -> String:
 	if not GameInput.gyro_available:
 		return "当前设备没有可用的陀螺仪/体感传感器；桌面默认无。接入手柄的体感传感器会自动识别。"
 	if GameInput.gyro_enabled:
-		return "已启用。倾斜设备转向；体感视角在驾驶页生效。设备方向不顺手时可点下方校准。"
+		return "已启用：横屏握持时左右倾斜设备即可转向，手感在下方四项里调；转头看侧后方由「视角灵敏度」控制。调好后点校准把它设为中位。"
 	return "传感器可用，但当前关闭。"
 
 
@@ -696,6 +902,7 @@ func _on_device_changed(_device: String) -> void:
 		_gyro_check.disabled = not GameInput.gyro_available
 	if _gyro_hint != null and is_instance_valid(_gyro_hint):
 		_gyro_hint.text = _gyro_hint_text()
+	_set_gyro_controls_enabled()
 
 
 func _on_external_setting_changed(section: String, key: String, value: Variant) -> void:

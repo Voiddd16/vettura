@@ -173,10 +173,22 @@ fn has_runtime_lib(dir: &Path) -> bool {
         .any(|name| dir.join(name).exists())
 }
 
+/// Rust target arch → Android ABI 目录名（SDK 里是 `lib/<abi>/`，不是 `lib/aarch64/`）。
+fn android_abi(arch: &str) -> &'static str {
+    match arch {
+        "aarch64" => "arm64-v8a",
+        "arm" => "armeabi-v7a",
+        "x86_64" => "x86_64",
+        "x86" => "x86",
+        _ => "arm64-v8a",
+    }
+}
+
 /// 只找运行期动态库目录（`scripts/fetch_fmod.py` 的 `.cache/fmod/runtime/<os>`）。
 ///
 /// 合并后 workspace 根就是 Godot 工程根，`.cache/fmod` 是祖先目录，直接从
-/// `CARGO_MANIFEST_DIR` 向上找即可。
+/// `CARGO_MANIFEST_DIR` 向上找即可。Android 的运行时库按 ABI 分目录
+/// （`runtime/android/<abi>/`），因为同名 `.so` 不能平铺。
 fn locate_runtime() -> Option<PathBuf> {
     let host = target_os();
     let mut roots = vec![];
@@ -189,10 +201,35 @@ fn locate_runtime() -> Option<PathBuf> {
         roots.push(ancestor.join(".cache").join("fmod").join("runtime"));
     }
 
+    if host == "android" {
+        let abi = android_abi(&target_arch());
+        return roots
+            .into_iter()
+            .map(|root| root.join("android").join(abi))
+            .find(|dir| has_runtime_lib(dir));
+    }
+
     roots
         .into_iter()
         .find(|root| has_runtime_lib(&root.join(&host)))
         .map(|root| root.join(host))
+}
+
+/// 动态库文件（`.so` / `.dylib` / `.dll` / `.lib`）。
+///
+/// 不能用"名字以 fmod 开头"判断：Android SDK 的 `api/core/lib/` 里还有一个
+/// `fmod.jar`，会把只有 jar 的目录误当成库目录，链接时找不到 `.so`。
+fn is_library_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !path.is_file() {
+        return false;
+    }
+    let name = name.to_ascii_lowercase();
+    [".so", ".dylib", ".dll", ".lib", ".a"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
 }
 
 fn has_lib_files(dir: &Path) -> bool {
@@ -201,7 +238,7 @@ fn has_lib_files(dir: &Path) -> bool {
     };
     entries.flatten().any(|entry| {
         let path = entry.path();
-        if !path.is_file() {
+        if !is_library_file(&path) {
             return false;
         }
         let name = path
@@ -295,6 +332,8 @@ fn main() {
             _ => "x64",
         }
         .to_owned()
+    } else if os == "android" {
+        android_abi(&target_arch()).to_owned()
     } else {
         target_arch()
     };
@@ -349,6 +388,21 @@ fn main() {
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
             }
             println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+        }
+        "android" => {
+            // Android 没有 rpath：`.so` 由 bionic 从 APK 的 `lib/<abi>/` 直接加载，
+            // 名字就是 `libfmod.so`，只要它跟 libvettura_native.so 一起打进了 APK。
+            let core = if debug_build { "fmodL" } else { "fmod" };
+            let studio = if debug_build {
+                "fmodstudioL"
+            } else {
+                "fmodstudio"
+            };
+            println!("cargo:rustc-link-lib=dylib={core}");
+            println!("cargo:rustc-link-lib=dylib={studio}");
+            println!(
+                "cargo:warning=Android 运行期库要打进 APK：python3 scripts/pack_fmod.py --platform android --dest build/android/Vettura.apk"
+            );
         }
         _ => {
             println!("cargo:warning=未支持的目标平台：{os}");

@@ -1,12 +1,16 @@
 extends Control
-## 车模库管理面板：导入 / 选择 / 重命名 / 删除 / 搜索。
+## 车模库管理面板：导入 / 选择 / 重命名 / 删除 / 搜索，**外加这辆车的涂装**。
+##
+## 涂装和车辆选择放在同一个面板里：选车 → 右侧立刻列出这台车的 `skins/`，
+## 选涂装当场写 `GameSettings.skin_for_car()`，回大厅/驾驶就用新的。
+## （展厅是另一个页面，仍走独立的 `livery_picker`。）
 ##
 ## 车辆列表来自统一的 `ModLibrary`：递归扫描 `mods/` 并自动识别车辆，不再由
 ## 本面板自己遍历目录。列表只保存轻量元信息；目录大小、`.kn5` 数量、物理
 ## 数据这些**贵的东西一律懒加载**——只有真正选中一台车时才去扫文件。
 ##
-## 导入的 mod 也写进 `user://mods/imported_cars/`，和用户手动放进 mods 目录的
-## 车一样被自动发现。
+## 导入的 mod 写进 `<模组根目录>/mods/imported_cars/`（没设根目录时退回
+## `user://mods/imported_cars/`），和玩家手动放进 mods 目录的车一样被自动发现。
 ##
 ## 用法：
 ##
@@ -17,7 +21,11 @@ extends Control
 ## add_child(garage)
 ## ```
 
-const IMPORT_ROOT := "user://mods/imported_cars/"
+## 导入落点：有模组根目录时写进共享存储的 `mods/imported_cars/`（Android 上
+## 玩家能在文件管理器里看到、也能备份），否则退回应用私有目录。见 `ModRoots`。
+func _import_root() -> String:
+	var root := ModRoots.import_dir()
+	return root if root.ends_with("/") else root + "/"
 
 const SafeArea := preload("res://game/safe_area.gd")
 
@@ -36,6 +44,8 @@ signal car_selected(car_path: String)
 signal closed
 ## 需要刷新列表（导入/删除/重命名后）。
 signal library_changed
+## 选了某台车的涂装（`skin_id` 空 = 原厂外观）。宿主据此决定是否重建预览。
+signal livery_changed(car_path: String, skin_id: String)
 
 @onready var _search: LineEdit = %SearchBox
 @onready var _list: ItemList = %CarList
@@ -47,9 +57,15 @@ signal library_changed
 @onready var _open_button: Button = %OpenButton
 @onready var _close_button: Button = %CloseButton
 @onready var _margin: MarginContainer = %Margin
+@onready var _livery_list: ItemList = %LiveryList
+@onready var _livery_header: Label = %LiveryHeader
+@onready var _livery_preview: TextureRect = %LiveryPreview
 
 ## 全部车（不过滤），与 `_list` 的下标一一对应。
 var _cars: Array[GarageCar] = []
+## 当前车可用的涂装：第 0 项固定是原厂外观（`id` 为空）。
+var _liveries: Array[Dictionary] = []
+var _livery_texture: Texture2D
 ## 搜索关键字（小写）。
 var _filter := ""
 
@@ -57,6 +73,7 @@ func _ready() -> void:
 	_search.text_changed.connect(_on_search_changed)
 	_list.item_selected.connect(_on_car_selected)
 	_list.item_activated.connect(func(_index: int) -> void: _on_load_pressed())
+	_livery_list.item_selected.connect(_on_livery_selected)
 	_import_button.pressed.connect(_on_import_pressed)
 	_load_button.pressed.connect(_on_load_pressed)
 	_rename_button.pressed.connect(_on_rename_pressed)
@@ -134,6 +151,9 @@ func _select_first() -> void:
 		_rename_button.disabled = true
 		_delete_button.disabled = true
 		_open_button.disabled = true
+		_liveries.clear()
+		_livery_list.clear()
+		_livery_preview.texture = null
 
 ## 选中一台车：只有这一刻才去扫它的文件（懒加载的核心）。
 func _on_car_selected(index: int) -> void:
@@ -143,7 +163,15 @@ func _on_car_selected(index: int) -> void:
 	if car == null:
 		return
 	_ensure_stats(car)
+	# 涂装跟车走：选一台车就把它的 skins/ 列出来（读 AcCar 是懒加载，只在这一刻做）。
+	_refresh_liveries(car)
+	_update_info(car)
+	for button in [_load_button, _rename_button, _delete_button, _open_button]:
+		button.disabled = false
 
+
+## 右侧信息区。涂装那行取的是「当前保存的选择」，所以换涂装后要重刷一次。
+func _update_info(car: GarageCar) -> void:
 	var lines: PackedStringArray = PackedStringArray([
 			I18n.t("名称：%s", [car.name]),
 			I18n.t("目录：%s", [car.folder_name]),
@@ -152,10 +180,20 @@ func _on_car_selected(index: int) -> void:
 			I18n.t("网格：%d 个 .kn5", [car.kn5_count]),
 			I18n.t("物理数据：%s", ["data.acd" if car.data_present
 					else I18n.t("缺失（只能看不能开）")]),
+			I18n.t("涂装：%s", [_current_livery_name(car.path)]),
 	])
 	_info.text = "\n".join(lines)
-	for button in [_load_button, _rename_button, _delete_button, _open_button]:
-		button.disabled = false
+
+
+## 当前涂装的显示名（空 id = 原厂外观）。
+func _current_livery_name(car_path: String) -> String:
+	var saved := GameSettings.skin_for_car(car_path)
+	if saved.is_empty():
+		return I18n.t("原厂外观")
+	for row: Dictionary in _liveries:
+		if String(row.get("id", "")) == saved:
+			return String(row.get("name", saved))
+	return saved
 
 ## 取“当前可见的第 index 行”对应的车（搜索时列表是过滤视图）。
 func _visible_car(index: int) -> GarageCar:
@@ -166,6 +204,74 @@ func _visible_car(index: int) -> GarageCar:
 		if car.path == path:
 			return car
 	return null
+
+## 列出这台车的涂装（含「原厂外观」），并选中当前已保存的那个。
+func _refresh_liveries(car: GarageCar) -> void:
+	_liveries.clear()
+	_livery_list.clear()
+	_livery_preview.texture = null
+	_livery_texture = null
+	_liveries.append({"id": "", "name": I18n.t("原厂外观"), "preview": ""})
+
+	if ClassDB.class_exists("AcCar"):
+		var opened := AcCar.new()
+		if opened.open(car.path):
+			for skin: Dictionary in opened.liveries():
+				_liveries.append(skin)
+		else:
+			push_warning("[garage] 涂装列表打不开：%s" % car.path)
+
+	var current := GameSettings.skin_for_car(car.path)
+	var selected := 0
+	for index in _liveries.size():
+		var row: Dictionary = _liveries[index]
+		var id := String(row.get("id", ""))
+		var label := I18n.t("原厂外观") if id.is_empty() \
+				else String(row.get("name", id))
+		var item := _livery_list.add_item(label)
+		_livery_list.set_item_metadata(item, index)
+		_livery_list.set_item_tooltip(item, id)
+		if id == current:
+			selected = index
+	_livery_list.select(selected)
+	_livery_header.text = I18n.t("涂装") if _liveries.size() > 1 \
+			else I18n.t("涂装（这辆车没有额外涂装）")
+	_on_livery_selected(selected)
+
+
+## 选涂装：立刻落盘（回大厅/驾驶就用这个），并更新预览图。
+func _on_livery_selected(index: int) -> void:
+	if index < 0 or index >= _liveries.size():
+		return
+	var car := _selected()
+	if car == null:
+		return
+	var row: Dictionary = _liveries[index]
+	var id := String(row.get("id", ""))
+	_show_livery_preview(String(row.get("preview", "")))
+	if GameSettings.skin_for_car(car.path) == id:
+		return
+	GameSettings.set_skin_for_car(car.path, id)
+	GameSettings.save()
+	livery_changed.emit(car.path, id)
+	# 信息区跟着更新，玩家不用猜现在选的是哪套。
+	_update_info(car)
+
+
+func _show_livery_preview(file: String) -> void:
+	_livery_preview.texture = null
+	_livery_texture = null
+	if file.is_empty() or not FileAccess.file_exists(file):
+		return
+	var image := Image.new()
+	if image.load(file) != OK or image.is_empty():
+		return
+	if image.get_width() > 640:
+		image.resize(640, int(640.0 * image.get_height() / image.get_width()),
+				Image.INTERPOLATE_LANCZOS)
+	_livery_texture = ImageTexture.create_from_image(image)
+	_livery_preview.texture = _livery_texture
+
 
 ## 惰性统计：目录大小 / .kn5 数量 / data.acd 是否存在。
 func _ensure_stats(car: GarageCar) -> void:
@@ -236,7 +342,7 @@ func _import_via_embedded_dialog() -> void:
 func _import_via_system_dialog() -> void:
 	var error := DisplayServer.file_dialog_show(
 			I18n.t("选择车模目录或 zip"),
-			ProjectSettings.globalize_path(IMPORT_ROOT),
+			ProjectSettings.globalize_path(_import_root()),
 			"",                                  # 初始文件名：不预选
 			true,                                # show hidden
 			DisplayServer.FILE_DIALOG_MODE_OPEN_ANY,
@@ -255,14 +361,14 @@ func _on_system_dialog_result(status: bool, paths: PackedStringArray,
 		return
 	_import_from(paths[0], null)
 
-## 把外部路径复制/解压成 `user://mods/imported_cars/<名字>/`，然后刷新列表。
+## 把外部路径复制/解压成 `<模组根目录>/mods/imported_cars/<名字>/`，然后刷新列表。
 ## `picker` 只在桌面分支有值（用于关闭对话框）；Android 回调进来时是 null。
 func _import_from(source: String, picker: FileDialog = null) -> void:
 	if picker != null:
 		picker.queue_free()
 	var name: String = source.get_file().get_basename()
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(IMPORT_ROOT))
-	var target := ProjectSettings.globalize_path(IMPORT_ROOT.path_join(name))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_import_root()))
+	var target := ProjectSettings.globalize_path(_import_root().path_join(name))
 
 	if source.to_lower().ends_with(".zip"):
 		if not _unpack(source, target):

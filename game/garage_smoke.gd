@@ -110,6 +110,17 @@ func _check_mod_library() -> void:
 		_fail("车模库没有列出 ModLibrary 发现的测试车：%s" % str(names))
 	else:
 		print("[garage-smoke] mod library ok")
+
+	# 回归：返回按钮曾经在场景里写死 `disabled = true`，导致面板一打开就回不去。
+	if (garage.get_node("%CloseButton") as Button).disabled:
+		_fail("「返回」按钮不该被禁用")
+
+	# 涂装列：合成车没有 skins/，但仍要有「原厂外观」这一项，且默认选中。
+	var liveries := garage.get_node("%LiveryList") as ItemList
+	if liveries.item_count < 1 or liveries.get_item_text(0) != I18n.t("原厂外观"):
+		_fail("涂装列表首项应该是「原厂外观」：%d 项" % liveries.item_count)
+	elif liveries.get_selected_items().is_empty():
+		_fail("涂装列表没有默认选中项")
 	garage.queue_free()
 	await get_tree().process_frame
 

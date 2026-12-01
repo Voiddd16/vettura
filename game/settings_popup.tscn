@@ -317,6 +317,30 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 18
 
+[node name="HudRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/界面/InterfaceBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="HudLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/界面/InterfaceBox/HudRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "HUD 风格"
+
+[node name="HudOption" type="OptionButton" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/界面/InterfaceBox/HudRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 18
+
+[node name="HudHint" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/界面/InterfaceBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
+theme_override_font_sizes/font_size = 15
+text = "只列出本次构建包含的 HUD；驾驶页按 F1 也可快速切换。"
+autowrap_mode = 3
+
 [node name="车库" type="ScrollContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs"]
 visible = false
 layout_mode = 2

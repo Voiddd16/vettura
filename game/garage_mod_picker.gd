@@ -72,7 +72,7 @@ func _rescan() -> void:
 		_list.set_item_metadata(index, entry.path)
 		_list.set_item_tooltip(index, entry.path)
 	if _mods.is_empty():
-		_info.text = I18n.t("没有找到可用于大厅的 mod。\n把档案放进 mods/ 或 user://mods/ 后点「重新扫描」。")
+		_info.text = I18n.t("没有找到可用于大厅的 mod。\n把档案放进模组目录里的 mods/ 后点「重新扫描」。")
 		_select_button.disabled = true
 		return
 	var current := String(GameSettings.get_value("garage", "mod_path", GarageMod.DEFAULT_PATH))
@@ -189,6 +189,10 @@ func _on_system_dir_selected(status: bool, paths: PackedStringArray,
 
 
 func _browse_start() -> String:
+	# 有模组根目录时直接从那里开始：移动端用户的车库 mod 全在共享存储里。
+	var mods := ModRoots.mods_dir()
+	if not mods.is_empty() and DirAccess.dir_exists_absolute(mods):
+		return mods
 	for root in ["user://mods", "res://mods"]:
 		var path := ProjectSettings.globalize_path(root)
 		if DirAccess.dir_exists_absolute(path):

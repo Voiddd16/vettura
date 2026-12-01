@@ -59,6 +59,8 @@ const SafeArea := preload("res://game/safe_area.gd")
 
 ## 打开中的车模库（连着它的 CanvasLayer），null = 没开。
 var _garage_layer: CanvasLayer = null
+## 涂装选择面板的 CanvasLayer（与车库同一层号：两者不会同时打开）。
+var _livery_layer: CanvasLayer = null
 ## 打开中的设置弹窗（连着它的 CanvasLayer），null = 没开。
 var _settings_layer: CanvasLayer = null
 
@@ -66,6 +68,9 @@ var _car_root: Node3D
 var _wheels: Array[Node3D] = []
 var _wheel_rest: Array[Transform3D] = []
 var _car_name := "（未加载）"
+## 当前车目录与涂装显示名；涂装为空 = 原厂外观。
+var _car_path := ""
+var _livery_name := ""
 
 ## 模拟量输入：键盘/手柄/触摸/陀螺仪最终都折算成 0..1 的油门/刹车和
 ## -1..1 的转向，HUD 与车轮动画都读这三个值。
@@ -193,7 +198,7 @@ func _update_device_hint() -> void:
 	_device_hint = GameInput.hint_text()
 	if GameInput.is_touch_device():
 		_device_hint += "\n" + I18n.t("触屏转向：%s", [
-				I18n.t("滑杆 + 倾斜" if GameInput.gyro_enabled else "底部滑杆")])
+				I18n.t("滑杆 + 倾斜" if GameInput.gyro_steering_active() else "底部滑杆")])
 
 ## 打开默认车目录并把主模型实例化进 `CarPivot`。
 func _load_default_car() -> void:
@@ -213,7 +218,7 @@ func _load_default_car() -> void:
 	# 工程级命令都不该因为一台没下载的车把控制台刷成一片 ERROR。
 	if not DirAccess.dir_exists_absolute(path):
 		push_warning("[visual] 默认车目录不存在，跳过模型加载：%s\n" % path
-				+ "（把车放进 mods/ 或 user://mods/，或用左上角「导入车模」直接选一个）")
+				+ "（把车放进模组目录里的 mods/，或用左上角「导入车模」直接选一个）")
 		_update_hud()
 		return
 
@@ -231,6 +236,8 @@ func _load_car(path: String) -> bool:
 	if not car.open(path):
 		push_error("[visual] AcCar.open failed: %s" % path)
 		return false
+	# 涂装按车目录记忆（大厅/展厅共用同一份设置）。
+	car.set_livery(GameSettings.skin_for_car(path))
 
 	var root := car.instantiate(_car_pivot)
 	if root == null:
@@ -242,6 +249,8 @@ func _load_car(path: String) -> bool:
 		_car_root.queue_free()
 	_car_root = root
 	_car_name = car.display_name()
+	_car_path = path
+	_livery_name = car.livery_name()
 	_car_pivot.position.y = FLOAT_HEIGHT
 	_wheels.clear()
 	_wheel_rest.clear()
@@ -264,6 +273,49 @@ func _load_car(path: String) -> bool:
 			" children=", _car_root.get_child_count())
 	_update_hud()
 	return true
+
+## 「涂装」按钮：列出当前车模 `skins/` 下的涂装，选中后立即重建车模。
+func _on_livery_button_pressed() -> void:
+	if _garage_layer != null or _livery_layer != null:
+		return
+	if _car_path.is_empty() or not ClassDB.class_exists("AcCar"):
+		_warn_import("还没有加载车模，无法选择涂装")
+		return
+	var scene: PackedScene = load("res://game/livery_picker.tscn")
+	var picker := scene.instantiate() as Control
+	picker.setup(_car_path, GameSettings.skin_for_car(_car_path))
+	picker.skin_selected.connect(_on_livery_selected)
+	picker.closed.connect(_close_livery)
+	var layer := CanvasLayer.new()
+	layer.layer = GARAGE_LAYER
+	layer.add_child(picker)
+	add_child(layer)
+	_livery_layer = layer
+	_hud.visible = false
+	_touch_overlay.visible = false
+	if _touch_layer != null:
+		_touch_layer.visible = false
+
+
+## 涂装面板选了外观：写设置 + 按原路径重建车模（贴图按涂装重新解码）。
+func _on_livery_selected(skin_id: String) -> void:
+	GameSettings.set_skin_for_car(_car_path, skin_id)
+	GameSettings.save()
+	_close_livery()
+	if not _load_car(_car_path):
+		_warn_import("加载失败：%s" % _car_path)
+
+
+## 关掉涂装面板并恢复 HUD。
+func _close_livery() -> void:
+	if _livery_layer != null:
+		_livery_layer.queue_free()
+		_livery_layer = null
+	_hud.visible = true
+	_touch_overlay.visible = GameInput.is_touch_device()
+	if _touch_layer != null:
+		_touch_layer.visible = true
+
 
 ## 「导入车模」按钮：打开车模库面板（导入 / 选择 / 重命名 / 删除 / 搜索）。
 func _on_import_button_pressed() -> void:
@@ -444,9 +496,10 @@ func _update_camera(delta: float) -> void:
 func _update_hud() -> void:
 	_mode_button.text = I18n.t(MODE_TEXTS[_camera_mode])
 	_info_label.text = I18n.t(
-		"车辆：%s\n油门：%d%%    刹车：%d%%    转向：%+d%%\n视角：%s（按钮 / C / 手柄 Y）\n车轮角速度：%.1f rad/s\n%s",
+		"车辆：%s\n涂装：%s\n油门：%d%%    刹车：%d%%    转向：%+d%%\n视角：%s（按钮 / C / 手柄 Y）\n车轮角速度：%.1f rad/s\n%s",
 		[
 			_car_name,
+			_livery_name if not _livery_name.is_empty() else I18n.t("原厂外观"),
 			int(roundf(_throttle * 100.0)),
 			int(roundf(_brake * 100.0)),
 			int(roundf(_steer * 100.0)),
@@ -458,7 +511,7 @@ func _update_hud() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	# 弹层打开时输入归弹层，避免在设置界面里按 C 把后面的相机切走。
-	if _garage_layer != null or _settings_layer != null:
+	if _garage_layer != null or _livery_layer != null or _settings_layer != null:
 		return
 	if event.is_action_pressed("game_camera_next"):
 		_on_camera_button_pressed()

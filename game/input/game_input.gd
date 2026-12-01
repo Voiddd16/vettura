@@ -26,6 +26,7 @@ const ACTIONS := {
 	"game_steer_left": {"label": "左转", "category": "驾驶"},
 	"game_steer_right": {"label": "右转", "category": "驾驶"},
 	"game_camera_next": {"label": "切换视角", "category": "驾驶"},
+	"game_hud_next": {"label": "切换 HUD 风格", "category": "驾驶"},
 	"game_reset_car": {"label": "重置车辆", "category": "驾驶"},
 	"game_garage": {"label": "车辆库", "category": "驾驶"},
 	"game_menu": {"label": "打开设置 / 菜单", "category": "系统"},
@@ -34,7 +35,7 @@ const ACTIONS := {
 }
 const ACTION_ORDER := [
 	"game_throttle", "game_brake", "game_steer_left", "game_steer_right",
-	"game_camera_next", "game_reset_car", "game_garage",
+	"game_camera_next", "game_hud_next", "game_reset_car", "game_garage",
 	"game_menu", "game_back", "game_fullscreen",
 ]
 
@@ -68,20 +69,49 @@ var _capture_input := false
 var _device := "keyboard"
 var _touch_device := false
 
-## 陀螺仪 / 体感：`gyro_look_delta` 是“本帧应加到相机上的角度”，
-## `tilt` 是重力方向换算出的绝对倾斜（-1..1），用于转向。
+## 陀螺仪 / 体感：
+## - `gyro_look_delta`：本帧应加到相机上的角度增量（角速度积分）；
+## - `tilt`：重力方向换算出的绝对倾斜舵量（-1..1），已过速度/死区/饱和；
+## - `tilt_raw` / `tilt_angle_deg`：同一帧的未平滑值，设置页实时预览用。
 var gyro_available := false
 var gyro_enabled := false
+## 总开关之下再分两项：倾斜转向（重力，绝对角度）与体感视角（角速度）。
+## 有的人只想要转向、不想让镜头跟着动，所以不给单一开关。
+var gyro_steer_enabled := true
+var gyro_look_enabled := true
 var gyro_look_delta := Vector2.ZERO
 var tilt := 0.0
+## 平滑前的目标舵量（-1..1）与相对中位的横向倾角（度）。
+var tilt_raw := 0.0
+var tilt_angle_deg := 0.0
+
+## 倾斜转向几何：100% 灵敏度时，相对中位倾到这么多度就是满舵。
+const GYRO_STEER_FULL_LOCK_DEG := 30.0
+## 舵量平滑基准（1/s）；乘以 `gyro_steer_speed` 得到实际时间常数。
+const GYRO_STEER_RESPONSE := 14.0
+
+const GYRO_STEER_SPEED_RANGE := Vector2(0.3, 3.0)
+## 视角灵敏度与倾斜灵敏度取值范围相同（20%~300%），但语义独立。
+const GYRO_LOOK_SENSITIVITY_RANGE := Vector2(0.2, 3.0)
+const GYRO_STEER_SENSITIVITY_RANGE := Vector2(0.2, 3.0)
+const GYRO_STEER_DEADZONE_RANGE := Vector2(0.0, 0.4)
+const GYRO_STEER_SATURATION_RANGE := Vector2(0.3, 1.0)
 
 var _gyro_device := -1
 var _gyro_bias := Vector3.ZERO
+## 校准时刻的重力单位向量（设备/屏幕坐标系），作为倾斜转向的中位。
 var _gyro_gravity_zero := Vector3.ZERO
 var _gyro_last := Vector3.ZERO
+## 视角灵敏度（`gyro_look_delta` 的增益），与倾斜转向参数相互独立。
 var _gyro_sensitivity := 1.0
 var _gyro_invert := false
 var _gyro_calibrated := false
+
+## 倾斜转向的四项手感参数（设置 → 输入 → 陀螺仪）。
+var _gyro_steer_speed := 1.0
+var _gyro_steer_sensitivity := 1.0
+var _gyro_steer_deadzone := 0.08
+var _gyro_steer_saturation := 1.0
 
 
 func _ready() -> void:
@@ -101,41 +131,88 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	gyro_look_delta = Vector2.ZERO
-	tilt = 0.0
 	if not gyro_enabled or not gyro_available:
+		_reset_tilt()
 		return
 	if not _gyro_calibrated:
 		# 传感器刚打开时可能先返回 0；等重力向量有数据后再以自然握持姿态
 		# 作为中位，避免一进游戏就被“倾斜”到满舵。
 		if _current_gravity().length_squared() > 0.5:
 			calibrate_gyro()
-			_gyro_calibrated = true
+		_reset_tilt()
 		return
 
-	var raw_gyro := _current_gyro()
-	var raw_gravity := _current_gravity()
-	# 低通，避免手机传感器噪声把镜头抖成帕金森。
-	_gyro_last = _gyro_last.lerp(raw_gyro, clampf(delta * 18.0, 0.0, 1.0))
-	var gyro := _gyro_last - _gyro_bias
-	var sensitivity := _gyro_sensitivity
-	var sense_sign := -1.0 if _gyro_invert else 1.0
+	if gyro_look_enabled:
+		var raw_gyro := _current_gyro()
+		# 低通，避免手机传感器噪声把镜头抖成帕金森。
+		_gyro_last = _gyro_last.lerp(raw_gyro, clampf(delta * 18.0, 0.0, 1.0))
+		var gyro := _gyro_last - _gyro_bias
+		# 角速度积分成“本帧视角增量”：设备左右转 → 相机左右转。
+		# 反转只作用于转向：镜头跟着反向转只会让人晕。
+		gyro_look_delta = Vector2(
+			gyro.y * _gyro_sensitivity * 0.55 * delta,
+			gyro.x * _gyro_sensitivity * 0.40 * delta,
+		)
 
-	# 角速度积分成“本帧视角增量”：设备左右转 → 相机左右转。
-	gyro_look_delta = Vector2(
-		gyro.y * sensitivity * 0.55 * delta * sense_sign,
-		gyro.x * sensitivity * 0.40 * delta * sense_sign,
-	)
-
-	# 重力方向 → 绝对倾斜；校准后设备自然握持角度为 0。
-	var relative := raw_gravity - _gyro_gravity_zero
-	var raw_tilt := relative.x * 2.2 * sensitivity * sense_sign
-	if absf(raw_tilt) < 0.06:
-		raw_tilt = 0.0
-	elif raw_tilt > 0.06:
-		raw_tilt = (raw_tilt - 0.06) / 0.94
+	if gyro_steer_enabled:
+		_update_tilt(delta)
 	else:
-		raw_tilt = (raw_tilt + 0.06) / 0.94
-	tilt = clampf(raw_tilt, -1.0, 1.0)
+		_reset_tilt()
+
+
+## 重力方向 → 倾斜舵量。
+##
+## Godot 的 Android 输入层会按 `Surface.ROTATION_*` 把三轴传感器（加速度/重力/
+## 陀螺仪）重排到“当前屏幕方向”坐标系，所以横屏下 `gravity.x` 依然是左右倾斜、
+## `gravity.y` 是前后俯仰，这里不用自己按屏幕方向换轴。
+## 用单位向量 + `asin` 而不是原始 m/s²：设备量程/单位不同也得到同样的角度。
+func _update_tilt(delta: float) -> void:
+	var raw_gravity := _current_gravity()
+	if raw_gravity.length_squared() < 0.5:
+		# 传感器暂时没有数据：保持上一帧舵量，别突然回中。
+		return
+	tilt_angle_deg = lean_from_gravity(raw_gravity, _gyro_gravity_zero)
+	tilt_raw = steer_from_lean(tilt_angle_deg, _gyro_steer_sensitivity,
+			_gyro_steer_deadzone, _gyro_steer_saturation, _gyro_invert)
+	# 速度参数控制舵量跟进的快慢（越大越跟手，越小越稳）。
+	var rate := GYRO_STEER_RESPONSE * _gyro_steer_speed
+	tilt = lerpf(tilt, tilt_raw, 1.0 - exp(-rate * delta))
+	if absf(tilt) < 0.0005:
+		tilt = 0.0
+
+
+## 重力向量 → 相对中位的横向倾角（度）。纯函数，便于回归测试。
+##
+## 只看 `x` 分量：横屏左右倾斜落在 x 上，前后俯仰落在 y 上（Godot 已把传感器
+## 换算到屏幕方向坐标系），所以俯仰不会误判成转向；用单位向量归一化，设备
+## 报 1g 还是 9.8 m/s² 都得到同样的角度。
+static func lean_from_gravity(gravity: Vector3, zero_dir: Vector3) -> float:
+	if gravity.length_squared() < 0.5:
+		return 0.0
+	var direction := gravity.normalized()
+	return rad_to_deg(asin(clampf(direction.x, -1.0, 1.0))
+			- asin(clampf(zero_dir.x, -1.0, 1.0)))
+
+
+## 倾斜转向映射：倾角（度）→ 舵量（-1..1）。纯函数，便于回归测试。
+##
+## - 灵敏度：多少度打满舵（100% = 30°），越大越灵敏；
+## - 死区：中位附近不响应的比例（按满舵行程算），防手抖；
+## - 饱和度：满舵输出的上限（<100% 时永远打不满，转向更柔和）；
+## - 反转：左右互换。
+static func steer_from_lean(lean_deg: float, sensitivity: float, deadzone: float,
+		saturation: float, inverted: bool = false) -> float:
+	var full_lock := GYRO_STEER_FULL_LOCK_DEG / maxf(sensitivity, 0.01)
+	var value := clampf(lean_deg / full_lock, -1.0, 1.0)
+	if inverted:
+		value = -value
+	var dead := clampf(deadzone, 0.0, 0.8)
+	var magnitude := absf(value)
+	if magnitude <= dead:
+		return 0.0
+	# 死区之外重新铺满行程，避免“过了死区突然跳一大截”。
+	magnitude = (magnitude - dead) / maxf(1.0 - dead, 0.001)
+	return signf(value) * magnitude * clampf(saturation, 0.0, 1.0)
 
 
 # ---------------------------------------------------------------- 输入动作
@@ -377,6 +454,7 @@ func _defaults() -> Dictionary:
 			_joy_axis_data(JOY_AXIS_LEFT_X, 1.0), _joy_button_data(JOY_BUTTON_DPAD_RIGHT),
 		],
 		"game_camera_next": [_key_data(KEY_C), _joy_button_data(JOY_BUTTON_Y)],
+		"game_hud_next": [_key_data(KEY_F1)],
 		"game_reset_car": [_key_data(KEY_R), _joy_button_data(JOY_BUTTON_RIGHT_SHOULDER)],
 		"game_garage": [_key_data(KEY_G), _joy_button_data(JOY_BUTTON_LEFT_SHOULDER)],
 		"game_menu": [_key_data(KEY_ESCAPE), _joy_button_data(JOY_BUTTON_START)],
@@ -579,9 +657,22 @@ func _init_gyro() -> void:
 	_gyro_device = -1
 	for device in Input.get_connected_joypads():
 		_enable_joy_motion(device)
-	_gyro_sensitivity = float(GameSettings.get_value("input", "gyro_sensitivity", 1.0))
+	_gyro_sensitivity = clampf(float(GameSettings.get_value("input", "gyro_sensitivity", 1.0)),
+			GYRO_LOOK_SENSITIVITY_RANGE.x, GYRO_LOOK_SENSITIVITY_RANGE.y)
 	_gyro_invert = bool(GameSettings.get_value("input", "gyro_invert", false))
+	_gyro_steer_speed = clampf(float(GameSettings.get_value("input", "gyro_steer_speed", 1.0)),
+			GYRO_STEER_SPEED_RANGE.x, GYRO_STEER_SPEED_RANGE.y)
+	_gyro_steer_sensitivity = clampf(
+			float(GameSettings.get_value("input", "gyro_steer_sensitivity", 1.0)),
+			GYRO_STEER_SENSITIVITY_RANGE.x, GYRO_STEER_SENSITIVITY_RANGE.y)
+	_gyro_steer_deadzone = clampf(float(GameSettings.get_value("input", "gyro_steer_deadzone", 0.08)),
+			GYRO_STEER_DEADZONE_RANGE.x, GYRO_STEER_DEADZONE_RANGE.y)
+	_gyro_steer_saturation = clampf(
+			float(GameSettings.get_value("input", "gyro_steer_saturation", 1.0)),
+			GYRO_STEER_SATURATION_RANGE.x, GYRO_STEER_SATURATION_RANGE.y)
 	gyro_enabled = bool(GameSettings.get_value("input", "gyro_enabled", true)) and gyro_available
+	gyro_steer_enabled = bool(GameSettings.get_value("input", "gyro_steer_enabled", true))
+	gyro_look_enabled = bool(GameSettings.get_value("input", "gyro_look_enabled", true))
 	calibrate_gyro()
 	_gyro_calibrated = false
 	gyro_changed.emit(gyro_available, gyro_enabled)
@@ -613,11 +704,41 @@ func _on_settings_changed(section: String, key: String, value: Variant) -> void:
 		"gyro_enabled":
 			gyro_enabled = bool(value) and gyro_available
 			_gyro_calibrated = false
+			_reset_tilt()
+			gyro_changed.emit(gyro_available, gyro_enabled)
+		"gyro_steer_enabled":
+			gyro_steer_enabled = bool(value)
+			_reset_tilt()
+			gyro_changed.emit(gyro_available, gyro_enabled)
+		"gyro_look_enabled":
+			gyro_look_enabled = bool(value)
+			if not gyro_look_enabled:
+				gyro_look_delta = Vector2.ZERO
 			gyro_changed.emit(gyro_available, gyro_enabled)
 		"gyro_sensitivity":
-			_gyro_sensitivity = clampf(float(value), 0.2, 3.0)
+			_gyro_sensitivity = clampf(float(value),
+					GYRO_LOOK_SENSITIVITY_RANGE.x, GYRO_LOOK_SENSITIVITY_RANGE.y)
 		"gyro_invert":
 			_gyro_invert = bool(value)
+		"gyro_steer_speed":
+			_gyro_steer_speed = clampf(float(value),
+					GYRO_STEER_SPEED_RANGE.x, GYRO_STEER_SPEED_RANGE.y)
+		"gyro_steer_sensitivity":
+			_gyro_steer_sensitivity = clampf(float(value),
+					GYRO_STEER_SENSITIVITY_RANGE.x, GYRO_STEER_SENSITIVITY_RANGE.y)
+		"gyro_steer_deadzone":
+			_gyro_steer_deadzone = clampf(float(value),
+					GYRO_STEER_DEADZONE_RANGE.x, GYRO_STEER_DEADZONE_RANGE.y)
+		"gyro_steer_saturation":
+			_gyro_steer_saturation = clampf(float(value),
+					GYRO_STEER_SATURATION_RANGE.x, GYRO_STEER_SATURATION_RANGE.y)
+
+
+func _reset_tilt() -> void:
+	tilt = 0.0
+	tilt_raw = 0.0
+	tilt_angle_deg = 0.0
+	gyro_look_delta = Vector2.ZERO
 
 
 func _current_gyro() -> Vector3:
@@ -636,13 +757,19 @@ func _current_gravity() -> Vector3:
 	return Vector3.ZERO
 
 
-func calibrate_gyro() -> void:
+## 以当前姿态为中位重新校准。返回 false 表示这一刻拿不到重力数据（稍后
+## 会自动重试），调用方可以据此提示玩家“保持握持再点一次”。
+func calibrate_gyro() -> bool:
+	var gravity := _current_gravity()
+	if gravity.length_squared() < 0.5:
+		_gyro_calibrated = false
+		return false
 	_gyro_bias = _current_gyro()
-	_gyro_gravity_zero = _current_gravity()
+	_gyro_gravity_zero = gravity.normalized()
 	_gyro_last = _gyro_bias
-	tilt = 0.0
-	gyro_look_delta = Vector2.ZERO
+	_reset_tilt()
 	_gyro_calibrated = true
+	return true
 
 
 func set_gyro_enabled(enabled: bool) -> void:
@@ -651,10 +778,13 @@ func set_gyro_enabled(enabled: bool) -> void:
 	gyro_changed.emit(gyro_available, gyro_enabled)
 	if gyro_enabled:
 		calibrate_gyro()
+	else:
+		_reset_tilt()
 
 
 func set_gyro_sensitivity(value: float) -> void:
-	_gyro_sensitivity = clampf(value, 0.2, 3.0)
+	_gyro_sensitivity = clampf(value, GYRO_LOOK_SENSITIVITY_RANGE.x,
+			GYRO_LOOK_SENSITIVITY_RANGE.y)
 	GameSettings.set_value("input", "gyro_sensitivity", _gyro_sensitivity)
 
 
@@ -669,3 +799,77 @@ func gyro_sensitivity() -> float:
 
 func gyro_inverted() -> bool:
 	return _gyro_invert
+
+
+## 倾斜转向此刻是否真的在起作用（总开关 + 转向开关 + 传感器）。
+func gyro_steering_active() -> bool:
+	return gyro_enabled and gyro_steer_enabled and gyro_available
+
+
+func set_gyro_steer_enabled(enabled: bool) -> void:
+	gyro_steer_enabled = enabled
+	_reset_tilt()
+	GameSettings.set_value("input", "gyro_steer_enabled", enabled)
+	gyro_changed.emit(gyro_available, gyro_enabled)
+
+
+func set_gyro_look_enabled(enabled: bool) -> void:
+	gyro_look_enabled = enabled
+	if not enabled:
+		gyro_look_delta = Vector2.ZERO
+	GameSettings.set_value("input", "gyro_look_enabled", enabled)
+	gyro_changed.emit(gyro_available, gyro_enabled)
+
+
+# ------------------------------------------------- 倾斜转向手感参数（四项）
+
+func set_gyro_steer_speed(value: float) -> void:
+	_gyro_steer_speed = clampf(value, GYRO_STEER_SPEED_RANGE.x, GYRO_STEER_SPEED_RANGE.y)
+	GameSettings.set_value("input", "gyro_steer_speed", _gyro_steer_speed)
+
+
+func set_gyro_steer_sensitivity(value: float) -> void:
+	_gyro_steer_sensitivity = clampf(value, GYRO_STEER_SENSITIVITY_RANGE.x,
+			GYRO_STEER_SENSITIVITY_RANGE.y)
+	GameSettings.set_value("input", "gyro_steer_sensitivity", _gyro_steer_sensitivity)
+
+
+func set_gyro_steer_deadzone(value: float) -> void:
+	_gyro_steer_deadzone = clampf(value, GYRO_STEER_DEADZONE_RANGE.x,
+			GYRO_STEER_DEADZONE_RANGE.y)
+	GameSettings.set_value("input", "gyro_steer_deadzone", _gyro_steer_deadzone)
+
+
+func set_gyro_steer_saturation(value: float) -> void:
+	_gyro_steer_saturation = clampf(value, GYRO_STEER_SATURATION_RANGE.x,
+			GYRO_STEER_SATURATION_RANGE.y)
+	GameSettings.set_value("input", "gyro_steer_saturation", _gyro_steer_saturation)
+
+
+func gyro_steer_speed() -> float:
+	return _gyro_steer_speed
+
+
+func gyro_steer_sensitivity() -> float:
+	return _gyro_steer_sensitivity
+
+
+func gyro_steer_deadzone() -> float:
+	return _gyro_steer_deadzone
+
+
+func gyro_steer_saturation() -> float:
+	return _gyro_steer_saturation
+
+
+## 当前参数下“打满舵”所需倾角（度），设置页用来显示实际手感。
+func gyro_steer_full_lock_deg() -> float:
+	return GYRO_STEER_FULL_LOCK_DEG / maxf(_gyro_steer_sensitivity, 0.01)
+
+
+## 恢复倾斜转向四项参数到默认值（不影响按键绑定与视角灵敏度）。
+func reset_gyro_steer_params() -> void:
+	set_gyro_steer_speed(1.0)
+	set_gyro_steer_sensitivity(1.0)
+	set_gyro_steer_deadzone(0.08)
+	set_gyro_steer_saturation(1.0)

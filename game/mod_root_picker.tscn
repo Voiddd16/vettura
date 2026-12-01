@@ -1,0 +1,218 @@
+[gd_scene load_steps=4 format=3 uid="uid://bvetturamodrootpicker"]
+
+[ext_resource type="Script" path="res://game/mod_root_picker.gd" id="1_root_picker"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_card"]
+bg_color = Color(0.09, 0.105, 0.135, 0.98)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.28, 0.34, 0.44, 0.9)
+corner_radius_top_left = 12
+corner_radius_top_right = 12
+corner_radius_bottom_right = 12
+corner_radius_bottom_left = 12
+content_margin_left = 18.0
+content_margin_top = 16.0
+content_margin_right = 18.0
+content_margin_bottom = 16.0
+
+[node name="ModRootPicker" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_root_picker")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.55)
+
+[node name="Margin" type="MarginContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 16
+
+[node name="Center" type="CenterContainer" parent="Margin"]
+layout_mode = 2
+
+[node name="Card" type="PanelContainer" parent="Margin/Center"]
+custom_minimum_size = Vector2(620, 0)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_card")
+
+[node name="Box" type="VBoxContainer" parent="Margin/Center/Card"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="Header" type="HBoxContainer" parent="Margin/Center/Card/Box"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Margin/Center/Card/Box/Header"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 26
+text = "模组根目录"
+
+[node name="Spacer" type="Control" parent="Margin/Center/Card/Box/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="CloseButton" type="Button" parent="Margin/Center/Card/Box/Header"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(96, 42)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "返回"
+
+[node name="Hint" type="Label" parent="Margin/Center/Card/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.8, 0.9, 1)
+theme_override_font_sizes/font_size = 16
+text = "点「选择文件夹」会打开系统的文件夹选择器。请选一个空文件夹（选择器里可以新建），游戏会在里面创建 mods/。"
+autowrap_mode = 3
+
+[node name="CurrentLabel" type="Label" parent="Margin/Center/Card/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = "当前根目录：未选择（仅扫描应用内目录）"
+autowrap_mode = 3
+
+[node name="SelfCheck" type="Label" parent="Margin/Center/Card/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.6, 0.72, 0.86, 1)
+theme_override_font_sizes/font_size = 14
+text = "自检：还没有可用的根目录。"
+autowrap_mode = 3
+
+[node name="StatusLabel" type="Label" parent="Margin/Center/Card/Box"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 78)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.66, 0.72, 0.8, 1)
+theme_override_font_sizes/font_size = 15
+text = "把车模 / 赛道 / 车库文件夹放进 mods/ 后，回大厅点「重新扫描」即可。"
+autowrap_mode = 3
+
+[node name="Actions" type="HFlowContainer" parent="Margin/Center/Card/Box"]
+layout_mode = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+
+[node name="PickButton" type="Button" parent="Margin/Center/Card/Box/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 50)
+layout_mode = 2
+theme_override_font_sizes/font_size = 19
+text = "选择文件夹…"
+
+[node name="ClearButton" type="Button" parent="Margin/Center/Card/Box/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(150, 50)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "清除根目录"
+
+[node name="SettingsButton" type="Button" parent="Margin/Center/Card/Box/Actions"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(170, 50)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "打开系统设置"
+
+[node name="PermissionOverlay" type="Control" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 1
+
+[node name="Dim" type="ColorRect" parent="PermissionOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.6)
+
+[node name="Center" type="CenterContainer" parent="PermissionOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Card" type="PanelContainer" parent="PermissionOverlay/Center"]
+custom_minimum_size = Vector2(540, 0)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_card")
+
+[node name="Box" type="VBoxContainer" parent="PermissionOverlay/Center/Card"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="PermissionText" type="Label" parent="PermissionOverlay/Center/Card/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 17
+text = "需要「所有文件访问」权限"
+autowrap_mode = 3
+
+[node name="PermissionStatus" type="Label" parent="PermissionOverlay/Center/Card/Box"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.92, 0.84, 0.6, 1)
+theme_override_font_sizes/font_size = 15
+autowrap_mode = 3
+
+[node name="Buttons" type="HFlowContainer" parent="PermissionOverlay/Center/Card/Box"]
+layout_mode = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+
+[node name="GrantButton" type="Button" parent="PermissionOverlay/Center/Card/Box/Buttons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(180, 48)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "去授权"
+
+[node name="RecheckButton" type="Button" parent="PermissionOverlay/Center/Card/Box/Buttons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(150, 48)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "重新检查"
+
+[node name="DismissButton" type="Button" parent="PermissionOverlay/Center/Card/Box/Buttons"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(150, 48)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "仍然选择"

@@ -84,6 +84,15 @@ const DEFAULT_MAX_SCALE := 1.0
 ## 低分辨率历史缓冲即使 bias 拉满也会明显发糊，所以这里不再下探。
 const TEMPORAL_MIN_SCALE := 0.67
 
+## 相机远平面（米）。远平面之外的几何不进入视锥，由引擎直接剔除；
+## 碰撞体在 Jolt 的 static mesh 里，与相机的可视距离无关。
+##
+## 桌面 2500 m：纽北实测（M1 / 1280x720 / 追逐视角）从 4000 m 降到 2500 m，
+## 每帧三角形 6.3M → 4.4M、draw call 1500 → 1040，帧率约 48 → 58 fps；
+## 2.5 km 处雾已经遮住约 86% 的远景，看不出裁切。移动端再收到 1800 m。
+const VIEW_DISTANCE_DESKTOP_M := 2500.0
+const VIEW_DISTANCE_MOBILE_M := 1800.0
+
 var _viewport: Viewport
 var _caps: Dictionary = {}
 var _engine_mods: Array = []
@@ -803,6 +812,22 @@ func report() -> Dictionary:
 		"capabilities": capabilities(),
 		"engine_mods": _engine_mod_summary(),
 	}
+
+
+## 当前平台的相机可视距离，米。
+func view_distance_m() -> float:
+	var os := OS.get_name()
+	if os == "Android" or os == "iOS":
+		return VIEW_DISTANCE_MOBILE_M
+	return VIEW_DISTANCE_DESKTOP_M
+
+
+## 把当前平台的视距写到相机远平面。相机进入场景后调用一次即可；
+## 之后只随平台/画质档位变化，不逐帧写。
+func apply_view_distance(camera: Camera3D) -> void:
+	if camera == null:
+		return
+	camera.far = view_distance_m()
 
 
 func scale() -> float:

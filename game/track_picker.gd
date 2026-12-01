@@ -72,7 +72,7 @@ func _rescan() -> void:
 			_list.set_item_metadata(index, row)
 			_list.set_item_tooltip(index, entry.path)
 	if _rows.is_empty():
-		_info.text = I18n.t("没有找到赛道 mod。\n把赛道放进 mods/ 或 user://mods/ 后点「重新扫描」。")
+		_info.text = I18n.t("没有找到赛道 mod。\n把赛道放进模组目录里的 mods/ 后点「重新扫描」。")
 		_select_button.disabled = true
 		return
 

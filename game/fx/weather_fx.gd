@@ -26,7 +26,7 @@ func setup(world: WorldBody, _records: Array) -> void:
 				_visuals = node
 				break
 	if _visuals == null:
-		var script := load("res://gdext/weather_visuals.gd")
+		var script := load("res://probes/weather_visuals.gd")
 		if script == null:
 			push_warning("[weather-fx] weather_visuals.gd 缺失，跳过天气视觉")
 			return

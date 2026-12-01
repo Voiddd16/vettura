@@ -28,7 +28,7 @@
 
 ```bash
 # 关闭后处理做 A/B
-VETTURA_POST_FX=0 godot --path . res://gdext/fx_probe.tscn
+VETTURA_POST_FX=0 godot --path . res://probes/fx_probe.tscn
 
 # 强制移动端后端，确认没有桌面专属警告
 godot --headless --rendering-method mobile --path . --quit-after 30 res://game/main.tscn

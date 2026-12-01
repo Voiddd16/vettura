@@ -60,6 +60,26 @@ const EN := {
 	"使用这个车库": "Use This Garage",
 	"选择一台车模": "Select a car",
 	"搜索车模名称…": "Search cars…",
+	# ------------------------------------------------------------ 涂装
+	"涂装": "Livery",
+	"涂装（这辆车没有额外涂装）": "Livery (no extra skins for this car)",
+	"涂装：%s": "Livery: %s",
+	"选择涂装": "Select Livery",
+	"选择一个涂装": "Choose a livery",
+	"使用这个涂装": "Use This Livery",
+	"原厂外观": "Factory Livery",
+	"原厂外观：使用车模内嵌贴图，不套用任何涂装。":
+		"Factory livery: use the textures embedded in the car model.",
+	"当前：%s": "Current: %s",
+	"这辆车没有额外涂装（skins/ 为空）。":
+		"This car has no extra liveries (skins/ is empty).",
+	"没有可用的车模，无法列出涂装。": "No car is loaded, cannot list liveries.",
+	"车模打不开：%s": "Cannot open car: %s",
+	"没有可用车辆，无法选择涂装。": "No car available, cannot choose a livery.",
+	"还没有加载车模，无法选择涂装": "No car loaded yet, cannot choose a livery",
+	"来自车模的 skins/ 目录；只覆盖涂装自带的同名贴图，其余保持原厂。":
+		"From the car's skins/ folder; only overwrites textures shipped with the livery.",
+	"目录：skins/%s": "Folder: skins/%s",
 	"无": "No",
 	"有": "Yes",
 	"未选择": "Not selected",
@@ -147,12 +167,19 @@ const EN := {
 	"生成车辆…": "Spawning car…",
 	"车辆数据打不开：%s": "Cannot open car data: %s",
 	"车辆生成失败：%s": "Failed to spawn car: %s",
-	"没有可用赛道。请把赛道放进 mods/ 或 user://mods/。":
-			"No usable track. Put a track into mods/ or user://mods/.",
+	"没有可用赛道。请把赛道放进模组目录里的 mods/。":
+			"No usable track. Put a track into mods/ under your mods root.",
 	"没有可用车辆。请先在大厅车辆库选择一辆车。":
 			"No usable car. Choose one in the lobby car library first.",
 	"底部滑杆转向；车身倾斜也可转向。":
 			"Bottom slider steers; tilting the device also steers.",
+	"MFD：← → 翻页，↑ ↓ 调整（或点击箭头）":
+			"MFD: ← → page, ↑ ↓ adjust (or tap the arrows)",
+	"HUD 风格": "HUD Style",
+	"自动（跟随构建）": "Auto (build default)",
+	"只列出本次构建包含的 HUD；驾驶页按 F1 也可快速切换。":
+			"Only HUDs included in this build are listed; press F1 while driving to cycle.",
+	"切换 HUD 风格": "Cycle HUD Style",
 	"没有可用车库。": "No usable garage.",
 
 	# ------------------------------------------------------------ 车模库
@@ -186,17 +213,17 @@ const EN := {
 	"包含 models.ini，按放置表拼装。": "Contains models.ini; assembled from its placement table.",
 	"不是有效的车库模组：%s\n需要直接包含 .kn5 或 models.ini。":
 			"Invalid garage mod: %s\nIt must directly contain .kn5 or models.ini.",
-	"没有找到可用于大厅的 mod。\n把档案放进 mods/ 或 user://mods/ 后点「重新扫描」。":
-			"No mods usable by the lobby.\nPut files into mods/ or user://mods/ and click Rescan.",
+	"没有找到可用于大厅的 mod。\n把档案放进模组目录里的 mods/ 后点「重新扫描」。":
+			"No mods usable by the lobby.\nPut them into mods/ under your mods root and click Rescan.",
 	"选择车库模组目录": "Choose Garage Mod Folder",
 	"布局：%s": "Layout: %s",
 	"AI 线：%s": "AI line: %s",
 	"有（可计时）": "yes (lap timing)",
 	"维修区：%s": "Pit lane: %s",
-	"没有找到赛道 mod。\n把赛道放进 mods/ 或 user://mods/ 后点「重新扫描」。":
-			"No track mods found.\nPut tracks into mods/ or user://mods/ and click Rescan.",
-	"递归扫描 mods/ 与 user://mods/，自动识别赛道和车库 mod。":
-			"Recursively scans mods/ and user://mods/; auto-detects track and garage mods.",
+	"没有找到赛道 mod。\n把赛道放进模组目录里的 mods/ 后点「重新扫描」。":
+			"No track mods found.\nPut tracks into mods/ under your mods root and click Rescan.",
+	"递归扫描模组目录里的 mods/，自动识别赛道和车库 mod。":
+			"Recursively scans mods/ under your mods root; auto-detects track and garage mods.",
 	"递归扫描 mods/；同一个赛道的每个 models_*.ini 布局单独列出。":
 			"Recursively scans mods/; each models_*.ini layout is listed separately.",
 
@@ -244,6 +271,32 @@ const EN := {
 	"反转倾斜方向": "Invert Tilt",
 	"校准陀螺仪（自然握持后点一下）": "Calibrate Gyro (hold naturally, then tap)",
 	"陀螺仪已校准：当前姿态作为中位。": "Gyro calibrated: current pose is now neutral.",
+	"暂时读不到重力数据，请保持握持再点一次。":
+			"No gravity reading yet. Hold the device and tap again.",
+	"倾斜转向参数已恢复默认。": "Tilt steering parameters reset to defaults.",
+	"倾斜转向（重力感应）": "Tilt Steering (gravity)",
+	"体感视角（转头看侧后方）": "Motion View (turn head to look around)",
+	"反转倾斜转向": "Invert Tilt Steering",
+	"底部滑杆转向": "Steer with the bottom slider",
+	"倾斜设备转向（灵敏度/死区/上限/速度在 设置 → 输入 里调）":
+			"Tilt the device to steer (tune sensitivity/dead zone/saturation/speed in Settings → Input)",
+	"实时舵量": "Live Steering Output",
+	"倾角 %d° · 舵量 %d%%": "Tilt %d° · Steer %d%%",
+	"响应速度": "Response Speed",
+	"倾斜灵敏度": "Tilt Sensitivity",
+	"死区": "Dead Zone",
+	"上限": "Max Output",
+	"视角灵敏度": "View Sensitivity",
+	"体感转头看侧后方（自由视角）的快慢。":
+			"How fast turning the device looks sideways/back (free look).",
+	"舵量跟进的快慢：越大越跟手，越小越柔和。":
+			"How quickly steering follows the tilt: higher is snappier, lower is smoother.",
+	"倾斜 %d° 打满舵（默认 30°）：数值越大越灵敏。":
+			"Full lock at %d° of tilt (30° by default): higher is more sensitive.",
+	"中位附近的无效区，防止手抖误转向；按满舵行程的比例计算。":
+			"Ignore small tilts around neutral to avoid twitchy hands; measured as a share of full lock.",
+	"倾斜到底时最多打出多少舵：调低后打不满舵，转向更柔和。":
+			"Upper limit of steering output: below 100% you can never reach full lock, which softens the car.",
 	"按键绑定": "Key Bindings",
 	"点右侧按钮后按下新键/手柄按钮。键鼠与手柄各保留一个绑定。":
 			"Click a button, then press a new key/gamepad button. Keyboard/mouse and gamepad keep one binding each.",
@@ -259,8 +312,8 @@ const EN := {
 	"请按下新键…": "Press a new key…",
 	"当前设备没有可用的陀螺仪/体感传感器；桌面默认无。接入手柄的体感传感器会自动识别。":
 			"No gyro/motion sensor available on this device. Gamepad motion is detected automatically.",
-	"已启用。倾斜设备转向；体感视角在驾驶页生效。设备方向不顺手时可点下方校准。":
-			"Enabled. Tilt to steer; motion view works on the drive page. Calibrate below if needed.",
+	"已启用：横屏握持时左右倾斜设备即可转向，手感在下方四项里调；转头看侧后方由「视角灵敏度」控制。调好后点校准把它设为中位。":
+			"Enabled: tilt the device left/right (landscape) to steer; tune the four dials below. Looking sideways is handled by View Sensitivity. Tap Calibrate to set the current pose as neutral.",
 	"传感器可用，但当前关闭。": "Sensor available, currently off.",
 
 	# ------------------------------------------------------------ 设置
@@ -351,8 +404,80 @@ const EN := {
 	"车辆：%s\n油门：%d%%    刹车：%d%%    转向：%+d%%\n视角：%s（按钮 / C / 手柄 Y）\n车轮角速度：%.1f rad/s\n%s":
 			"Car: %s\nThrottle: %d%%    Brake: %d%%    Steer: %+d%%\nView: %s (button / C / gamepad Y)\nWheel angular speed: %.1f rad/s\n%s",
 	"触屏转向：": "Touch steering: ",
-	"（把车放进 mods/ 或 user://mods/，或用左上角「导入车模」直接选一个）":
-			"(Put a car into mods/ or user://mods/, or use Import Car in the top-left.)",
+	"（把车放进模组目录里的 mods/，或用左上角「导入车模」直接选一个）":
+			"(Put a car into mods/ under your mods root, or use Import Car in the top-left.)",
+
+	# ------------------------------------------------------------ 模组目录
+	"模组目录": "Mods Folder",
+	"模组根目录": "Mods Root Folder",
+	"选择模组根目录（必须为空文件夹）": "Choose Mods Root Folder (must be empty)",
+	"选择文件夹…": "Choose Folder…",
+	"未选择（仅扫描应用内目录）": "Not set (app folders only)",
+	"当前根目录：%s": "Current root: %s",
+	"打开系统设置": "Open Settings",
+	"清除根目录": "Clear Root",
+	"去授权": "Grant Access",
+	"重新检查": "Recheck",
+	"需要「所有文件访问」权限": "All files access required",
+	"点「选择文件夹」会打开系统的文件夹选择器。请选一个空文件夹（选择器里可以新建，例如 /storage/emulated/0/vettura），游戏会在里面创建 mods/。":
+			"Choose Folder opens the system folder picker. Pick an empty folder (you can create one there, e.g. /storage/emulated/0/vettura); the game creates mods/ inside it.",
+	"点「选择文件夹」会打开系统的文件夹选择器。请选一个空文件夹，游戏会在里面创建 mods/。之后把车模 / 赛道 / 车库文件夹放进去即可。":
+			"Choose Folder opens the system folder picker. Pick an empty folder; the game creates mods/ inside it, then copy your car / track / garage folders in.",
+	"正在等待系统选择器…": "Waiting for the system picker…",
+	"已取消选择。": "Selection canceled.",
+	"已清除模组根目录设置（磁盘上的文件没有动）。":
+			"Mods root cleared (files on disk are untouched).",
+	"这个文件夹可以用作模组根目录。": "This folder can be used as the mods root.",
+	"请选择一个真实存在的文件夹路径。": "Pick an existing folder path.",
+	"文件夹不存在。": "Folder does not exist.",
+	"这是一个文件，不是文件夹。": "That is a file, not a folder.",
+	"读不了这个文件夹：Android 需要在系统设置里打开「所有文件访问」权限。":
+			"Cannot read this folder: enable All files access for Vettura in Android settings.",
+	"这个文件夹里还有 %d 个条目（文件夹 %d · 文件 %d）。请在系统选择器里新建一个空文件夹（例如 vettura）再选它。":
+			"This folder still has %d items (folders %d · files %d). Create an empty folder in the system picker (e.g. vettura) and select that instead.",
+	"系统选择器返回的位置没法对应到真实文件夹（可能是网盘 / 第三方文件管理器提供的目录）。请选「内部存储」或「下载」里的文件夹。":
+			"That location cannot be mapped to a real folder (likely a cloud drive or a third-party file manager). Pick a folder under Internal storage or Downloads.",
+	"没有写入权限：无法在这个文件夹里创建 mods/。":
+			"No write access: cannot create mods/ in this folder.",
+	"无法使用这个文件夹。": "This folder cannot be used.",
+	"把车模 / 赛道 / 车库文件夹放进 mods/ 后，回大厅点「重新扫描」即可。":
+			"After copying your car / track / garage folders into mods/, click Rescan in the lobby.",
+	"打不开系统设置，请手动到 设置 → 应用 → Vettura → 权限 里授权。":
+			"Cannot open Settings. Go to Settings → Apps → Vettura → Permissions manually.",
+	"已打开系统设置：请允许「所有文件访问」，然后返回游戏。":
+			"Settings opened: allow All files access, then come back to the game.",
+	"Android 需要「所有文件访问」权限才能读取共享存储里的车模与赛道。\n请在 设置 → 应用 → Vettura → 权限 中打开「所有文件访问（管理所有文件）」，然后回到游戏点「重新检查」。":
+			"Android needs All files access to read cars and tracks from shared storage.\nEnable Settings → Apps → Vettura → Permissions → All files access, then tap Recheck.",
+	"还没有选择模组目录：点「模组目录」，在弹出的系统选择器里新建一个空文件夹（例如 /storage/emulated/0/vettura）并选中它，游戏会在里面创建 mods/。":
+			"No mods folder yet: tap Mods Folder, create an empty folder in the system picker (e.g. /storage/emulated/0/vettura) and select it; the game creates mods/ inside it.",
+	"仍然选择": "Pick Anyway",
+	"（诊断：%s）": "(trace: %s)",
+	"已请求打开系统设置：打开「所有文件访问」后返回游戏。":
+			"Opening system settings: enable All files access, then come back.",
+	"没跳到「所有文件访问」页，已改为打开应用详情页：进「权限」里打开。":
+			"Could not open the All files access screen; opening the app details page instead — use Permissions there.",
+	"没能自动打开系统设置，请手动进：设置 → 应用 → Vettura → 权限 → 所有文件访问（管理所有文件）。":
+			"Could not open system settings automatically. Go to Settings → Apps → Vettura → Permissions → All files access.",
+	"已授权": "granted",
+	"未授权": "denied",
+	"已创建": "created",
+	"缺失": "missing",
+	"是": "yes",
+	"否": "no",
+	"权限：%s": "Permission: %s",
+	"自检：还没有可用的根目录。": "Self-check: no usable root folder yet.",
+	"目录：%s · 可写：%s · mods/：%s · %d 个条目":
+			"Folder: %s · writable: %s · mods/: %s · %d entries",
+	"这个路径在当前权限下看不到（不存在，或没有读权限）。":
+			"This path is invisible with the current permission (missing, or no read access).",
+	"这个文件夹能写文件，但创建 mods/ 子文件夹失败了（可能是系统的存储限制）。换一个文件夹试试，例如内部存储根目录下的 vettura。":
+			"The folder is writable, but creating the mods/ subfolder failed (storage restriction). Try another folder, e.g. vettura under Internal storage.",
+	"系统返回：%s": "System returned: %s",
+	"解析为：%s": "Resolved to: %s",
+	"系统没有返回选择结果。请再点一次「选择文件夹」，或换一个文件夹试试。":
+			"The system did not return a result. Tap Choose Folder again, or try a different folder.",
+	"模组根目录已设为：%s": "Mods root set to: %s",
+	"模组目录：%s": "Mods folder: %s",
 
 	# ------------------------------------------------------------ 其他
 	"车模库": "Car Library",

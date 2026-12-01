@@ -39,6 +39,12 @@ skills-lock.json
 # CodeGraph 本地索引（自带 .gitignore，目录整体忽略）
 .codegraph/
 
+# WorkBuddy 会话记忆/项目数据
+.workbuddy/
+
+# HUD 构建盖章（scripts/build.py --hud 生成，随构建变化）
+game/hud/build_manifest.cfg
+
 # macOS / 编辑器杂项
 .DS_Store
 *.tmp

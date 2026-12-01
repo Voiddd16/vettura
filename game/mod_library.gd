@@ -2,9 +2,12 @@ extends Node
 ## 游戏内 mod 库：递归扫描 `mods/`，自动识别车辆 / 赛道 / 车库。
 ##
 ## 统一的 mod 根目录（按优先级）：
-## 1. `res://mods`：开发期工程内目录，导出时不会自动存在；
-## 2. `user://mods`：游戏可写目录（Android / 沙盒环境的主目录），启动时自动创建；
-## 3. 导出版可执行文件旁的 `mods/`：桌面版用户最容易找到的目录。
+## 1. `ModRoots.mods_dir()`：玩家自选的模组根目录下的 `mods/`（Android 共享
+##    存储，例如 `/storage/emulated/0/vettura/mods`；桌面也可自选）。移动端
+##    **只有这一条**能真正放得进车模，详见 `game/mod_roots.gd`；
+## 2. `res://mods`：开发期工程内目录，导出时不会自动存在；
+## 3. `user://mods`：游戏可写目录（Android / 沙盒环境的主目录），启动时自动创建；
+## 4. 导出版可执行文件旁的 `mods/`：桌面版用户最容易找到的目录。
 ##
 ## 扫描规则是“命中即停”：一旦目录被识别成一个 mod，就不再深入，避免把
 ## car 的 skins/textures/sfx 当成新的 mod。未识别的包目录会继续向下递归，
@@ -75,6 +78,13 @@ var _scanning := false
 
 
 func _ready() -> void:
+	# 玩家改了模组根目录（Android 授权 + 选目录）后立刻重建索引，
+	# 大厅/车库面板不用手动 rescan。
+	ModRoots.root_changed.connect(_on_root_changed)
+	rescan()
+
+
+func _on_root_changed(_path: String) -> void:
 	rescan()
 
 
@@ -88,6 +98,7 @@ func rescan() -> void:
 	if _scanning:
 		return
 	_scanning = true
+	var started := Time.get_ticks_msec()
 	# 每次重新发现根目录：运行中新建的 `user://mods`、旧导入目录或导出版
 	# 旁边的 mods/ 都能在下一次 rescan 时进入索引。
 	_refresh_roots()
@@ -98,6 +109,11 @@ func rescan() -> void:
 	_entries.sort_custom(_sort_entries)
 	_scanned = true
 	_scanning = false
+	# 共享存储上的大目录冷启动可能扫几秒；留一条可测的日志（空目录不吵）。
+	var elapsed := Time.get_ticks_msec() - started
+	if not _entries.is_empty() or elapsed >= 250:
+		print("[mod-library] %d 个扫描根 / %d 个 mod / %d ms" % [
+				_roots.size(), _entries.size(), elapsed])
 	scanned.emit()
 
 
@@ -167,6 +183,12 @@ func classify_path(path: String) -> ModEntry:
 func _refresh_roots() -> void:
 	_roots.clear()
 	var seen := {}
+	# 玩家自选的模组根目录优先：Android 上车模只能放这里（共享存储），
+	# 桌面端则是“我想用哪个盘就哪个盘”的可选项。
+	var external := ModRoots.ensure_mods_dir()
+	if not external.is_empty():
+		_add_root(external, seen)
+
 	if DirAccess.dir_exists_absolute("res://mods"):
 		_add_root("res://mods", seen)
 

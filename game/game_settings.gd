@@ -49,8 +49,18 @@ const DEFAULTS := {
 	"input": {
 		# 桌面没有陀螺仪时这个开关自动失效；移动端/带体感的手柄会生效。
 		"gyro_enabled": true,
+		# 总开关下的两项：倾斜转向（重力）与体感视角（角速度）。
+		"gyro_steer_enabled": true,
+		"gyro_look_enabled": true,
+		# 视角灵敏度：体感转头的快慢（与倾斜转向的灵敏度分开）。
 		"gyro_sensitivity": 1.0,
 		"gyro_invert": false,
+		# 倾斜转向四项手感参数，含义见 `GameInput.steer_from_lean()`：
+		# 响应速度 / 灵敏度 / 死区 / 饱和度。
+		"gyro_steer_speed": 1.0,
+		"gyro_steer_sensitivity": 1.0,
+		"gyro_steer_deadzone": 0.08,
+		"gyro_steer_saturation": 1.0,
 		"vibration": true,
 		"touch_steering": true,
 	},
@@ -59,10 +69,21 @@ const DEFAULTS := {
 		"car_path": "",
 		"orbit_speed": 0.18,
 		"orbit_radius": 7.0,
+		## 每台车记住的涂装：`{车目录: skins/<目录名>}`；没有条目 = 原厂外观。
+		"skins": {},
 	},
 	"ui": {
 		## 空字符串 = 跟随系统；也可显式 "zh_CN" / "en"。
 		"language": "",
+		## HUD 风格 id（gt7 / classic）；空 = 跟随本次构建的默认风格。
+		"hud_style": "",
+	},
+	"mods": {
+		## 用户选择的模组根目录（绝对路径）。Android 上是共享存储里的空文件夹
+		## （例如 `/storage/emulated/0/vettura`），游戏在其中创建 `mods/`；
+		## 空 = 只用 `res://mods` / `user://mods` 这些固定目录。
+		## 详见 `game/mod_roots.gd`。
+		"root": "",
 	},
 	"race": {
 		## 大厅里选择的赛道与布局；空 = 使用 ModLibrary 自动挑选。
@@ -72,6 +93,8 @@ const DEFAULTS := {
 		"camera": 0,
 		"abs": true,
 		"tc": true,
+		## AI 对手数量（0 = 纯自由驾驶；上限见 drive.gd）。
+		"opponents": 3,
 	},
 }
 
@@ -119,6 +142,31 @@ func set_value(section: String, key: String, value: Variant) -> void:
 	changed.emit(section, key, value)
 
 
+## 某台车上次选的涂装 id（`skins/<目录名>`）；没有记录返回空字符串。
+func skin_for_car(car_path: String) -> String:
+	if car_path.is_empty():
+		return ""
+	var map: Variant = get_value("garage", "skins", {})
+	if not (map is Dictionary):
+		return ""
+	return String((map as Dictionary).get(car_path, ""))
+
+
+## 记录某台车的涂装选择；`skin_id` 为空表示恢复原厂外观。
+##
+## 按车目录分开记：换车/换涂装后再切回来，还是上次那套外观。
+func set_skin_for_car(car_path: String, skin_id: String) -> void:
+	if car_path.is_empty():
+		return
+	var current: Variant = get_value("garage", "skins", {})
+	var map: Dictionary = (current as Dictionary).duplicate() if current is Dictionary else {}
+	if skin_id.is_empty():
+		map.erase(car_path)
+	else:
+		map[car_path] = skin_id
+	set_value("garage", "skins", map)
+
+
 ## 恢复默认值（逐项 set，场景会收到完整通知）。
 ##
 ## `include_content = false` 时保留“当前选了哪台车/哪个车库”，只重置画质、
@@ -126,6 +174,10 @@ func set_value(section: String, key: String, value: Variant) -> void:
 func restore_defaults(include_content: bool = false) -> void:
 	for section: String in DEFAULTS:
 		for key: String in DEFAULTS[section]:
+			# 模组根目录是玩家路径（Android 上还是授权入口），恢复默认不能清掉，
+			# 否则车模/赛道会突然“消失”。
+			if section == "mods" and key == "root":
+				continue
 			if not include_content:
 				if section == "garage" and key in ["mod_path", "car_path"]:
 					continue
