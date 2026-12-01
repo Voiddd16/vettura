@@ -806,12 +806,12 @@ fn entry_map(entries: &[ConfigEntry]) -> BTreeMap<String, Vec<String>> {
 
 fn first(map: &BTreeMap<String, Vec<String>>, keys: &[&str]) -> Option<String> {
     for key in keys {
-        if let Some(values) = map.get(&key.to_ascii_uppercase()) {
-            if let Some(value) = values.first() {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
+        if let Some(values) = map.get(&key.to_ascii_uppercase())
+            && let Some(value) = values.first()
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
             }
         }
     }

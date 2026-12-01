@@ -531,7 +531,10 @@ impl AiSpline {
     pub fn max_curvature_between(&self, from_m: f32, to_m: f32) -> f32 {
         let count = self.points.len();
         let lap = self.lap_length_m();
-        if count == 0 || count != self.curvatures.len() || !(lap > 1.0e-6) {
+        if count == 0
+            || count != self.curvatures.len()
+            || lap.partial_cmp(&1.0e-6) != Some(std::cmp::Ordering::Greater)
+        {
             return 0.0;
         }
         let from = if from_m.is_finite() {

@@ -372,17 +372,22 @@ pub fn collect_collider_triangles(
     mut surface_of: impl FnMut(&str) -> Option<SurfaceId>,
 ) -> Vec<ColliderTriangle> {
     let mut triangles = Vec::new();
-    walk_meshes(
-        &kn5.root,
-        model_transform,
-        None,
-        false,
+    let mut ctx = WalkCtx {
         all_meshes,
         default_surface,
-        &mut surface_of,
-        &mut triangles,
-    );
+        surface_of: &mut surface_of,
+        out: &mut triangles,
+    };
+    walk_meshes(&kn5.root, model_transform, None, false, &mut ctx);
     triangles
+}
+
+/// 递归遍历时的共享状态（原先 8 个参数，聚成一组）。
+struct WalkCtx<'a> {
+    all_meshes: bool,
+    default_surface: SurfaceId,
+    surface_of: &'a mut dyn FnMut(&str) -> Option<SurfaceId>,
+    out: &'a mut Vec<ColliderTriangle>,
 }
 
 fn walk_meshes(
@@ -390,26 +395,23 @@ fn walk_meshes(
     parent_transform: Mat4,
     inherited_surface: Option<SurfaceId>,
     inherited_physical: bool,
-    all_meshes: bool,
-    default_surface: SurfaceId,
-    surface_of: &mut dyn FnMut(&str) -> Option<SurfaceId>,
-    out: &mut Vec<ColliderTriangle>,
+    ctx: &mut WalkCtx<'_>,
 ) {
     let local = match &node.kind {
         NodeKind::Dummy { transform } => physics_transform(transform_to_mat4(transform)),
         _ => Mat4::IDENTITY,
     };
     let world = parent_transform * local;
-    let surface = surface_of(&node.name)
+    let surface = (ctx.surface_of)(&node.name)
         .or(inherited_surface)
-        .unwrap_or(default_surface);
+        .unwrap_or(ctx.default_surface);
     // A leading `1` on either this node or an ancestor marks AC's collidable
     // geometry. Node names such as `10pits` are not physical: the surface key
     // parser rejects names without a letter after the marker.
     //
     // `physics.kn5` / `collision.kn5` 是物理模型，里面所有网格都可碰撞（有些
     // mod 用 `01ROAD`、`02ASPH` 这类两位数字材质组前缀，不是 `1`）。
-    let physical = all_meshes || inherited_physical || node_surface_key(&node.name).is_some();
+    let physical = ctx.all_meshes || inherited_physical || node_surface_key(&node.name).is_some();
     // Negative scale mirrors the mesh, so its triangles must be reversed to
     // keep the front faces on the same side after the transform.
     let flip_winding = world.determinant() < 0.0;
@@ -432,22 +434,13 @@ fn walk_meshes(
                 if flip_winding {
                     vertices.swap(1, 2);
                 }
-                out.push(ColliderTriangle { vertices, surface });
+                ctx.out.push(ColliderTriangle { vertices, surface });
             }
         }
     }
 
     for child in &node.children {
-        walk_meshes(
-            child,
-            world,
-            Some(surface),
-            physical,
-            all_meshes,
-            default_surface,
-            surface_of,
-            out,
-        );
+        walk_meshes(child, world, Some(surface), physical, ctx);
     }
 }
 
@@ -1652,8 +1645,8 @@ OUT=1
         assert!(!collider.overhead_blocked(Vec3::new(20.0, 0.0, 0.0), 2.2, 2.0));
 
         // Raise the same roof above the clearance cylinder.
-        for index in 4..8 {
-            collider.vertices[index].y = 5.0;
+        for vertex in &mut collider.vertices[4..8] {
+            vertex.y = 5.0;
         }
         assert!(!collider.overhead_blocked(Vec3::ZERO, 2.2, 2.0));
     }

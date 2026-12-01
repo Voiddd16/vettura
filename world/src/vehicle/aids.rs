@@ -87,13 +87,13 @@ pub(crate) fn apply_driver_aids(
     } else {
         *abs_factor = ABS_FACTOR_MAX;
     }
-    if input.tc && input.throttle > 1.0e-3 {
-        if let Some(worst) = worst_measured_slip(spec, snapshot, true) {
-            if worst > TC_SLIP_TARGET {
-                let factor = (TC_SLIP_TARGET / worst).clamp(TC_MIN_FACTOR, 1.0);
-                input.throttle *= factor;
-            }
-        }
+    if input.tc
+        && input.throttle > 1.0e-3
+        && let Some(worst) = worst_measured_slip(spec, snapshot, true)
+        && worst > TC_SLIP_TARGET
+    {
+        let factor = (TC_SLIP_TARGET / worst).clamp(TC_MIN_FACTOR, 1.0);
+        input.throttle *= factor;
     }
 }
 

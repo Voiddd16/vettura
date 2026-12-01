@@ -805,12 +805,11 @@ fn decode_alpha8(block: &[u8]) -> Block16 {
         // 六级插值 + 0 / 255（标准 DXT5 行为）。
         palette[0] = a0;
         palette[1] = a1;
-        for index in 2..8 {
+        for (index, slot) in palette.iter_mut().enumerate().take(8).skip(2) {
             let weight = index as u32 - 1;
             let divisor = 5;
             if weight <= divisor {
-                palette[index] =
-                    ((a0 as u32 * (divisor - weight) + a1 as u32 * weight) / divisor) as u8;
+                *slot = ((a0 as u32 * (divisor - weight) + a1 as u32 * weight) / divisor) as u8;
             }
         }
         palette[6] = 0;

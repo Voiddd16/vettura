@@ -237,7 +237,7 @@ impl MaterialRegistry {
 
     /// 从一组配方构造；自动排序并提取 fallback。
     pub fn from_recipes(mut recipes: Vec<MaterialRecipe>) -> Self {
-        recipes.sort_by(|a, b| b.priority.cmp(&a.priority));
+        recipes.sort_by_key(|recipe| std::cmp::Reverse(recipe.priority));
         let fallback = recipes
             .iter()
             .find(|recipe| recipe.fallback)
@@ -363,11 +363,7 @@ mod tests {
             slot: 0,
             texture: "detail.dds".to_owned(),
         });
-        let mut recipes = MaterialRegistry::builtin()
-            .recipes()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut recipes = MaterialRegistry::builtin().recipes().to_vec();
         recipes.push(MaterialRecipe {
             id: "test.detail".to_owned(),
             priority: 999,

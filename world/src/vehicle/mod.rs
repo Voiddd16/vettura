@@ -2482,10 +2482,12 @@ mod tests {
     #[test]
     fn driver_aids_release_brake_and_throttle_before_a_lockup() {
         let spec = VehicleSpec::default();
-        let mut snapshot = VehicleSnapshot::default();
-        // 低速护栏会在 <2 m/s 时整体关掉辅助（静止抱死/虚高滑移没有意义），
-        // 这里是"高速滑动"场景，得给一个真实车速。
-        snapshot.speed_mps = 30.0;
+        let mut snapshot = VehicleSnapshot {
+            // 低速护栏会在 <2 m/s 时整体关掉辅助（静止抱死/虚高滑移没有意义），
+            // 这里是"高速滑动"场景，得给一个真实车速。
+            speed_mps: 30.0,
+            ..VehicleSnapshot::default()
+        };
         for (index, wheel) in snapshot.wheels.iter_mut().enumerate() {
             wheel.contact = true;
             wheel.load_n = 3_000.0;

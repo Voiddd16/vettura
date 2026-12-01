@@ -366,7 +366,7 @@ fn lateral_limit_mps2(spec: &VehicleSpec, speed_mps: f32) -> f32 {
         9.81 * PLAN_LATERAL_BASE_MIN_G,
         9.81 * PLAN_LATERAL_BASE_MAX_G,
     );
-    let speed = speed_mps.max(0.0).min(120.0);
+    let speed = speed_mps.clamp(0.0, 120.0);
     let dynamic = 0.5 * AIR_DENSITY_KG_M3 * spec.aero.downforce_coeff.max(0.0) * speed * speed
         / spec.mass_kg.max(1.0);
     (base + dynamic * PLAN_LATERAL_DOWNFORCE_SHARE).clamp(base, 30.0)
@@ -397,7 +397,7 @@ fn planning_decel_mps2(spec: &VehicleSpec, speed_mps: f32) -> f32 {
         .sum::<f32>();
     let mass = spec.mass_kg.max(1.0);
     let torque_decel = force / mass;
-    let speed = speed_mps.max(0.0).min(120.0);
+    let speed = speed_mps.clamp(0.0, 120.0);
     let grip_decel = spec.tyres.peak_friction.max(0.0) * 9.81 * PLAN_BRAKE_GRIP_SHARE
         + downforce_n(spec, speed) / mass * PLAN_BRAKE_DOWNFORCE_SHARE;
     (torque_decel.min(grip_decel) * PLAN_DECEL_SAFETY)
@@ -1168,7 +1168,7 @@ mod tests {
         for index in 0..6 {
             push_vec3(&mut bytes, Vec3::new(10.0, 1.0, index as f32 * 25.0));
             push_f32(&mut bytes, index as f32 * 25.0);
-            push_i32(&mut bytes, index as i32);
+            push_i32(&mut bytes, index);
         }
         push_i32(&mut bytes, 6); // extras
         for (index, speed) in speeds.iter().enumerate() {
@@ -1814,8 +1814,8 @@ fn qss_optimum_lap_time() {
 
     let lap_time = |limit: &[f32]| -> f32 {
         let mut total = 0.0;
-        for index in 0..count {
-            let v = limit[index].max(1.0);
+        for &value in limit.iter().take(count) {
+            let v = value.max(1.0);
             total += step / v;
         }
         total

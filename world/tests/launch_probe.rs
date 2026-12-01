@@ -147,7 +147,6 @@ fn landing_bounce() {
             vettura_physics::Pose {
                 position: Vec3::Y * height,
                 orientation,
-                ..Default::default()
             },
         )
         .unwrap();

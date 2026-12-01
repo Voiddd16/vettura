@@ -1060,10 +1060,14 @@ sectors=false
 
     #[test]
     fn frame_serializes_with_null_for_non_finite() {
-        let mut sample = TelemetrySample::default();
-        let mut snapshot = VehicleSnapshot::default();
-        snapshot.engine_rpm = f32::NAN;
-        sample.time_s = 1.5;
+        let mut sample = TelemetrySample {
+            time_s: 1.5,
+            ..TelemetrySample::default()
+        };
+        let snapshot = VehicleSnapshot {
+            engine_rpm: f32::NAN,
+            ..VehicleSnapshot::default()
+        };
         sample.vehicles.push(VehicleSample {
             handle: 7,
             index: 0,

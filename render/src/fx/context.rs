@@ -2,20 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FxQuality {
     Off,
     Low,
+    #[default]
     Medium,
     High,
     Ultra,
-}
-
-impl Default for FxQuality {
-    fn default() -> Self {
-        Self::Medium
-    }
 }
 
 impl FxQuality {
