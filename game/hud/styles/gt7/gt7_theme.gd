@@ -7,16 +7,16 @@ extends RefCounted
 const REF_HEIGHT := 2160.0
 const ASSET_ROOT := "res://game/hud/styles/gt7/assets"
 
-# 字体：原 HUD 用 DWrite 的 MyFont / MyTimingFont / Arkitech 三组字族。
-const REGULAR := "gt7-MyFont Regular.ttf"
-const MEDIUM := "gt7-MyFont Medium.ttf"
-const BOLD := "gt7-MyFont Bold.ttf"
-const BLACK := "gt7-MyFont Black.ttf"
-const LIGHT := "gt7-MyFont Light.ttf"
-const TIMING := "gt7-MyTimingFont.ttf"
-const TIMING_OUTLINE := "gt7-MyTimingFontOutline.ttf"
-const ARK := "arkitech_medium.ttf"
-const ARK_BOLD := "arkitech_bold.ttf"
+# 字体：Barlow Semi Condensed（OFL 1.1），由 scripts/gen_hud_assets.py 生成/落盘。
+const REGULAR := "ui-regular.ttf"
+const MEDIUM := "ui-medium.ttf"
+const BOLD := "ui-bold.ttf"
+const BLACK := "ui-black.ttf"
+const LIGHT := "ui-light.ttf"
+const TIMING := "timing.ttf"
+const TIMING_OUTLINE := "timing-outline.ttf"
+const ARK := "display-medium.ttf"
+const ARK_BOLD := "display-bold.ttf"
 
 const WHITE := Color(1, 1, 1, 1)
 const INK := Color(0, 0, 0, 1)

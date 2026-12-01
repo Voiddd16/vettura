@@ -1,31 +1,27 @@
-# GT7 HUD 素材（移植来源）
+# GT7 风格 HUD 素材（已替换为可分发版本）
 
-`fonts/`、`img/`、`sounds/` 来自 Assetto Corsa 插件 **GT7 HUD v1.3.1**
-（作者 BrafMeToo + Inori），许可证见 `mods/GT7.HUD.-.v1.3.1/LICENSE`。
+本目录**不再包含** GT7 / 上游「GT7 HUD」mod 的任何文件。当前全部素材由
+[`scripts/gen_hud_assets.py`](../../../../../scripts/gen_hud_assets.py) 生成，
+可随仓库分发：
 
-许可证要点（Prosperity 式）：
+| 类型 | 来源 | 许可 |
+| --- | --- | --- |
+| `fonts/` | **Barlow Semi Condensed**（Google Fonts） | SIL Open Font License 1.1，见 [`fonts/OFL.txt`](fonts/OFL.txt) |
+| `img/` | 脚本用几何原语现画的白色遮罩/线稿 | 与项目代码同许可 |
+| `sounds/beep.mp3` | 脚本用 880 Hz 正弦波合成 | 与项目代码同许可 |
 
-- 允许**自己修改、自己使用**（个人、非商业用途）；
-- **不允许分发**修改后的软件或基于它的新作品。
-
-因此 `fonts/`、`img/`、`sounds/` 被本目录的 `.gitignore` 排除：仓库公开时不会
-把它们推上去。本机运行/导出 APK 前需要把这些目录从原 mod 拷回来：
-
-```bash
-SRC=mods/GT7.HUD.-.v1.3.1/assettocorsa/apps/lua/GT7HUD
-cp -R "$SRC/fonts" "$SRC/img" "$SRC/sounds" game/hud/styles/gt7/assets/
-```
-
-如果仓库确定保持私有，删掉 `.gitignore` 即可把它们一起提交。
-`img/damage/`、`img/mfd/` 等 HUD 未引用的目录已经从工作区删掉。
-
-构建时也可以直接选择不带 GT7 素材：
+重新生成（会覆盖本目录，不影响 `mods/`）：
 
 ```bash
-python3 scripts/build.py apk --hud classic   # 打包经典 HUD，gt7 目录整体排除
+python3 scripts/gen_hud_assets.py          # 覆盖 assets/{fonts,img,sounds}
+python3 scripts/gen_hud_assets.py --check  # 只检查 Pillow / ffmpeg / 字体缓存
 ```
 
-> GT7 风格**代码**（`../*.gd`）不单独授权，随项目整体许可（仓库当前没有根
-> LICENSE，默认保留所有权利）。上游素材的来源与限制见
-> [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与
-> [`LICENSE.GT7-HUD.txt`](LICENSE.GT7-HUD.txt)；这两份是**来源声明**，不是分发授权。
+## 为什么不用原素材
+
+原素材来自 Assetto Corsa 的「GT7 HUD v1.3.1」，其许可只允许个人自用、禁止分发；
+字体还是 Helvetica 衍生（Linotype/Adobe）与 Arkitech（明确 “Do not distribute”）。
+把许可文件一起放进来不会产生分发权，所以本项目改为自绘 + OFL 字体 + 合成音效。
+
+设计上仍参考了 GT7 HUD 的布局思路，来源与许可记录见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

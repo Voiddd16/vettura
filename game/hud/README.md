@@ -87,7 +87,8 @@ func countdown_active() -> bool
 - 建议挡位、盲区提示、涡轮压力表、模拟表盘没有移植：前者需要弯道预测，后者依赖
   AC 的 `turboWastegate` / 表盘贴图系列。
 - 刹车分配（BB）页没做：`VehicleSpec` 没有可调刹车分配量。
-- 素材许可证只允许本地自用，见 `styles/gt7/assets/README.md`。
+- 素材已替换为可分发版本（Barlow Semi Condensed / OFL、自绘遮罩、合成音效），
+  见 `styles/gt7/assets/README.md` 与 `THIRD_PARTY_NOTICES.md`。
 - GT7 风格**代码**不单独授权，随项目整体许可（仓库当前未声明 LICENSE，
   默认保留所有权利）；公开构建请用 `--hud classic`。
 

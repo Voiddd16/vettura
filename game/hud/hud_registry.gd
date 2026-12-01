@@ -18,7 +18,8 @@ const STYLES := [
 		"name": "GT7",
 		"script": "res://game/hud/styles/gt7/gt7_hud.gd",
 		"assets": [
-			"res://game/hud/styles/gt7/assets/fonts/gt7-MyFont Regular.ttf",
+			"res://game/hud/styles/gt7/assets/fonts/ui-regular.ttf",
+			"res://game/hud/styles/gt7/assets/fonts/timing.ttf",
 			"res://game/hud/styles/gt7/assets/img/tach/background.png",
 		],
 	},

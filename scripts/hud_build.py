@@ -33,12 +33,13 @@ STYLES: dict[str, dict] = {
         "dir": ROOT / "game" / "hud" / "styles" / "gt7",
         "script": "gt7_hud.gd",
         "assets": [
-            "assets/fonts/gt7-MyFont Regular.ttf",
-            "assets/fonts/gt7-MyTimingFont.ttf",
+            "assets/fonts/ui-regular.ttf",
+            "assets/fonts/timing.ttf",
             "assets/img/tach/background.png",
             "assets/img/mfd_background.png",
         ],
-        "license_note": "GT7 HUD 素材只允许本地自用，不能随公开发行分发",
+        # 素材已替换为自绘/OFL/合成，可随发行版分发；保留字段给未来受限风格。
+        "license_note": "",
     },
     "classic": {
         "dir": ROOT / "game" / "hud" / "styles" / "classic",
