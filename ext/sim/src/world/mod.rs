@@ -530,7 +530,8 @@ impl WorldBody {
             self.weekend_id.clear();
             return true;
         }
-        match vettura_race_weekend::preset(&id) {
+        // 先查内置再查 `user://weekends`——自定义清单和内置清单用同一套校验。
+        match weekend::load_plan(&id) {
             Ok(_) => {
                 self.weekend_id = id;
                 true
@@ -602,6 +603,95 @@ impl WorldBody {
     #[func]
     pub fn weekend_active(&self) -> bool {
         self.weekend.is_some()
+    }
+
+    /// 清单摘要（`schema/id/revision/digest`），联机握手与「上传这份清单」用。
+    ///
+    /// `digest` 是 16 位十六进制字符串——GDScript 的 int 是有符号 64 位，装不下 u64。
+    /// 未知 id 返回空字典。
+    #[func]
+    pub fn weekend_stamp(&self, id: GString) -> Dictionary<Variant, Variant> {
+        match weekend::stamp(&id.to_string()) {
+            Ok(info) => info,
+            Err(error) => {
+                godot_warn!("WorldBody.weekend_stamp: {error}");
+                Dictionary::new()
+            }
+        }
+    }
+
+    /// 导出清单的原始 TOML（含注释）。发给别人 / 上传服务端用。
+    #[func]
+    pub fn weekend_toml(&self, id: GString) -> GString {
+        match weekend::source(&id.to_string()) {
+            Ok(text) => GString::from(text.as_str()),
+            Err(error) => {
+                godot_warn!("WorldBody.weekend_toml: {error}");
+                GString::new()
+            }
+        }
+    }
+
+    /// 导入一份清单文件（绝对路径、`res://`、`user://` 都行），落到 `user://weekends/`。
+    ///
+    /// 校验不过、id 非法、撞内置 id 都返回 `false` 并打印原因；不会留下半个文件。
+    #[func]
+    pub fn import_weekend(&mut self, source: GString) -> bool {
+        let path = native_path(&source);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                godot_warn!("WorldBody.import_weekend: 读不到 {path}：{error}");
+                return false;
+            }
+        };
+        match weekend::install(&text, "") {
+            Ok(id) => {
+                godot_print!("WorldBody: weekend `{id}` imported from {path}");
+                true
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.import_weekend: {error}");
+                false
+            }
+        }
+    }
+
+    /// 安装服务端下发的清单。`digest` 是服务端给的 16 位十六进制摘要，空 = 不比对。
+    ///
+    /// 这是联机同步的入口：服务端存整份 TOML + 摘要，客户端装上后用
+    /// `weekend_stamp()` 复核，再 `set_weekend(id)` 开局。
+    #[func]
+    pub fn install_weekend_toml(&mut self, text: GString, digest: GString) -> bool {
+        match weekend::install(text.to_string().as_str(), digest.to_string().as_str()) {
+            Ok(id) => {
+                godot_print!("WorldBody: weekend `{id}` installed");
+                true
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.install_weekend_toml: {error}");
+                false
+            }
+        }
+    }
+
+    /// 删除一份自定义清单；内置清单删不掉。
+    #[func]
+    pub fn delete_weekend(&mut self, id: GString) -> bool {
+        let id = id.to_string();
+        match weekend::remove(&id) {
+            Ok(removed) => {
+                // 删掉正在选中的清单时把选择也清掉，免得下一次开局拿到「未知清单」。
+                if removed && self.weekend_id == id {
+                    self.weekend_id.clear();
+                }
+                removed
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.delete_weekend: {error}");
+                false
+            }
+        }
     }
 
     /// 本节是否已经结算、等 `weekend_advance()`。

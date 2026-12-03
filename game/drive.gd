@@ -285,6 +285,8 @@ func _sync_local_race() -> void:
 			_flash_hint(I18n.t("周末：%s · 第 1 节", [_world.weekend_info().get("name", weekend)]), 5.0)
 			return
 		push_warning("[drive] 周末清单没起来，退回单节比赛")
+		# 清单被删/改坏时清掉设置，别每次开局都撞一次同样的错。
+		GameSettings.set_value("race", "weekend", "")
 	var ruleset := String(GameSettings.get_value("race", "ruleset", "gt3"))
 	var session := String(GameSettings.get_value("race", "session", "race"))
 	var laps := maxi(1, int(GameSettings.get_value("race", "laps", 3)))

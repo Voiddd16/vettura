@@ -313,6 +313,61 @@ impl WeekendPlan {
         hash.finish()
     }
 
+    /// 摘要的十六进制形式（16 位小写）。
+    ///
+    /// 跨进程/跨语言传摘要用这个：GDScript 的 `int` 是有符号 64 位，放不下 u64。
+    pub fn digest_hex(&self) -> String {
+        format!("{:016x}", self.digest())
+    }
+
+    /// 校验一份**外来**清单（导入、服务端下发）。
+    ///
+    /// `expected_digest` 是服务端给的摘要：`None` = 不比对（本地导入），
+    /// `Some` = 必须完全一致。不一致意味着两边内容不同（改过圈数、版本不同），
+    /// 直接拒绝比开局后判罚对不上要好查。
+    pub fn from_shared(text: &str, expected_digest: Option<u64>) -> Result<Self, WeekendError> {
+        let plan = Self::from_toml(text)?;
+        if let Some(expected) = expected_digest {
+            let actual = plan.digest();
+            if actual != expected {
+                return Err(WeekendError::DigestMismatch { expected, actual });
+            }
+        }
+        Ok(plan)
+    }
+
+    /// 从文件加载（导入用）。错误里带路径，方便告诉玩家哪个文件坏了。
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, WeekendError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|error| WeekendError::Io {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })?;
+        Self::from_toml(&text)
+    }
+
+    /// 落盘。先校验再写，避免把坏清单存进 `user://`；父目录不存在会自动建。
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), WeekendError> {
+        self.validate()?;
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| WeekendError::Io {
+                path: parent.display().to_string(),
+                message: error.to_string(),
+            })?;
+        }
+        let mut text = self.to_toml()?;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        std::fs::write(path, text).map_err(|error| WeekendError::Io {
+            path: path.display().to_string(),
+            message: error.to_string(),
+        })
+    }
+
     /// 写回 TOML（给「打印生效值」和测试用）。
     pub fn to_toml(&self) -> Result<String, WeekendError> {
         toml::to_string(self).map_err(|error| WeekendError::Syntax {
@@ -416,6 +471,10 @@ pub enum WeekendError {
     AlreadyComplete,
     #[error("快照与清单不匹配：{message}")]
     SnapshotMismatch { message: String },
+    #[error("清单摘要不匹配：期望 #{expected:016x}，实际 #{actual:016x}（内容被改过或版本不一致）")]
+    DigestMismatch { expected: u64, actual: u64 },
+    #[error("清单文件读写失败：{path}：{message}")]
+    Io { path: String, message: String },
     #[error("当前不是「{expected}」，实际是「{actual}」")]
     OutOfOrder { expected: String, actual: String },
 }

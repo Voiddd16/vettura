@@ -42,6 +42,15 @@ pub fn preset_ids() -> Vec<&'static str> {
     PRESETS.iter().map(|preset| preset.id).collect()
 }
 
+/// 内置清单的原始 TOML（保留注释）。导出/上传给服务端时用它，别用 `to_toml()`
+/// 的规范化结果——注释和顺序是给人看的。
+pub fn preset_toml(id: &str) -> Option<&'static str> {
+    PRESETS
+        .iter()
+        .find(|preset| preset.id == id)
+        .map(|preset| preset.toml)
+}
+
 /// 按 id 加载内置清单。未知 id 的报错会列出可用项。
 pub fn preset(id: &str) -> Result<WeekendPlan, WeekendError> {
     let found = PRESETS

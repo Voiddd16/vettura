@@ -44,6 +44,91 @@ pub(super) fn plan_ids() -> Vec<String> {
     ids
 }
 
+/// 清单 id 的字符集：只用字母/数字/`-`/`_`，免得 `../` 跑出用户目录。
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 自定义清单的落盘路径。
+pub(super) fn plan_path(id: &str) -> String {
+    native_path(&GString::from(format!("{WEEKEND_DIR}/{id}.toml").as_str()))
+}
+
+/// 安装一份外来清单（玩家导入 / 服务端下发）。
+///
+/// `digest_hex` 是服务端给的摘要（16 位十六进制）；空字符串 = 本地导入不比对。
+/// 三条硬规则：
+///
+/// 1. 内容必须过 `WeekendPlan` 的完整校验；
+/// 2. 给了摘要就必须一致——内容被改过/版本不同直接拒绝；
+/// 3. **内置 id 不能覆盖**：`f1-standard` 这类名字和客户端版本绑定，被用户文件
+///    顶掉会让双端摘要静默漂移。
+pub(super) fn install(text: &str, digest_hex: &str) -> Result<String, String> {
+    let expected = if digest_hex.trim().is_empty() {
+        None
+    } else {
+        Some(
+            u64::from_str_radix(digest_hex.trim().trim_start_matches('#'), 16)
+                .map_err(|_| format!("摘要 `{digest_hex}` 不是十六进制"))?,
+        )
+    };
+    let plan = WeekendPlan::from_shared(text, expected).map_err(|error| error.to_string())?;
+    if !valid_id(&plan.id) {
+        return Err(format!("清单 id `{}` 只能用字母、数字、`-`、`_`", plan.id));
+    }
+    if vettura_race_weekend::preset_ids().contains(&plan.id.as_str()) {
+        return Err(format!(
+            "`{}` 是内置清单 id，不能覆盖；请改成别的 id 再导入",
+            plan.id
+        ));
+    }
+    plan.save(plan_path(&plan.id))
+        .map_err(|error| error.to_string())?;
+    Ok(plan.id)
+}
+
+/// 清单的原始 TOML（内置保留注释）。上传给服务端 / 发给朋友用这个。
+pub(super) fn source(id: &str) -> Result<String, String> {
+    if let Some(toml) = vettura_race_weekend::preset_toml(id) {
+        return Ok(toml.to_owned());
+    }
+    if !valid_id(id) {
+        return Err(format!("清单 id `{id}` 只能用字母、数字、`-`、`_`"));
+    }
+    std::fs::read_to_string(plan_path(id)).map_err(|error| format!("读不到清单 `{id}`：{error}"))
+}
+
+/// 删掉一份自定义清单。内置清单删不掉（返回错误）。
+pub(super) fn remove(id: &str) -> Result<bool, String> {
+    if vettura_race_weekend::preset_ids().contains(&id) {
+        return Err(format!("`{id}` 是内置清单，不能删除"));
+    }
+    if !valid_id(id) {
+        return Err(format!("清单 id `{id}` 只能用字母、数字、`-`、`_`"));
+    }
+    let path = plan_path(id);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("删除 `{id}` 失败：{error}")),
+    }
+}
+
+/// 清单摘要，联机握手用。
+pub(super) fn stamp(id: &str) -> Result<Dictionary<Variant, Variant>, String> {
+    let plan = load_plan(id)?;
+    let mut info = Dictionary::new();
+    info.set("schema", i64::from(plan.schema));
+    info.set("id", plan.id.as_str());
+    info.set("revision", i64::from(plan.revision));
+    info.set("digest", plan.digest_hex());
+    info.set("name", plan.name.as_str());
+    Ok(info)
+}
+
 /// 按 id 加载清单：先查内置，再查 `user://weekends/<id>.toml`。
 pub(super) fn load_plan(id: &str) -> Result<WeekendPlan, String> {
     if let Ok(plan) = vettura_race_weekend::preset(id) {

@@ -3,9 +3,9 @@
 比赛周末编排：一份 TOML 写的「赛程表」＋ 一个把会话串起来的状态机。
 本机单人对战与服务端联机共用同一份代码、同一份清单、同一串推进。
 
-**现状**：清单（加载 / 校验 / 摘要）、状态机（推进 / 分段晋级 / 发车格与倒序）
-都已在本 crate 内，10 个测试全绿。驾驶页还没接——它现在只跑单节，见
-`docs/plans/race-weekend.md`。
+**现状**：清单（加载 / 校验 / 摘要 / 导入导出）、状态机（推进 / 分段晋级 / 发车格与
+倒序）、运行器（`Runner`）与断线快照（`WeekendSnapshot`）都在本 crate 内，26 个测试
+全绿。驾驶页已接：`WorldBody.start_weekend()` 起第一节，`drive.gd` 负责换节节奏。
 
 ## 目录地图
 
@@ -15,29 +15,37 @@
 | `src/plan.rs` | **清单定义**：`WeekendPlan` / `SessionPlan` / `SegmentPlan` / `GridSource`，加载与校验 |
 | `src/outcome.rs` | **结果契约**：`SessionOutcome` / `OutcomeRow`、`reverse_grid` |
 | `src/weekend.rs` | 状态机：`begin` / `finish` / 发车格 / 分段收窄 |
+| `src/runner.rs` | **运行器**：`setup` / `finish_view` / `advance` / `skip` / `status` |
+| `src/snapshot.rs` | **断线快照**：`Weekend::snapshot` / `restore`（四道一致性校验） |
 | `src/presets.rs` | 内置清单 `include_str!` 编进二进制 |
 | `plans/*.toml` | 四份内置清单：`f1-standard` / `f1-sprint` / `gt3-double` / `kart-club` |
 | `WEEKEND.md` | **清单规范**：字段表、发车格语法、分段、校验、升级 |
 | `examples/weekend.rs` | 打印清单并跑一遍流程 |
-| `tests/weekend.rs` | 行为合同：分段收窄、合并、倒序、校验、摘要 |
+| `tests/weekend.rs` | 行为合同：分段收窄、合并、倒序、校验、摘要、Runner、快照 |
+| `tests/plan_io.rs` | 清单文件读写、外来清单的摘要校验 |
 
 ## 怎么驱动
 
 ```rust
-use vettura_race_weekend::{preset, Weekend, SessionOutcome};
+use vettura_race_weekend::{preset, Runner};
 
-let mut weekend = Weekend::new(preset("f1-standard")?, vec![1, 2, 3, 4])?;
+let mut run = Runner::from_preset("f1-standard", vec![1, 2, 3, 4])?;
 
-while let Ok(setup) = weekend.begin() {
-    // setup.config 直接喂 RaceControl::new
-    let control = RaceControl::new(RuleSet::preset(&setup.ruleset)?, setup.config)?;
-
+loop {
+    let setup = run.setup().clone();          // SessionConfig + 发车格
+    let mut control = RaceControl::new(RuleSet::preset(&setup.ruleset)?, setup.config)?;
     // …跑这一节，每 tick control.update(&frame)…
 
-    let outcome = SessionOutcome::from_view(&setup.session, &control.view());
-    weekend.finish(outcome)?;
+    run.finish_view(&control.view())?;        // 冲线：登记结果
+    match run.advance()? {
+        Some(next) => { /* 下一段 / 下一节 */ }
+        None => break,                        // 周末结束
+    }
 }
 ```
+
+想跳过一节（练习赛、测试）用 `run.skip()`；想落库/重连用
+`weekend.snapshot()` + `Weekend::restore(plan, snapshot)`。
 
 `begin` 返回的东西刚好够构造一节比赛：
 

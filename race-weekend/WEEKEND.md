@@ -250,3 +250,67 @@ let mut weekend = Weekend::restore(plan, saved)?;
 自定义清单放 `user://weekends/<id>.toml`：`WorldBody.weekend_plans()` 会把内置和
 自定义一起列出来，`set_weekend(id)` 先查内置再查目录。id 只允许字母/数字/`-`/`_`，
 避免路径穿越；「内置优先」保证同一个 id 不会被用户文件顶掉。
+
+## 11. 分发：导入、导出、服务端同步
+
+一份清单是**内容寻址**的：`id + revision + digest`。谁写的、从哪来都不重要，
+只要这三样一致，两端跑的就是同一份赛程。客户端侧对应这几个接口（都在 `WorldBody`）：
+
+| 接口 | 用途 |
+| --- | --- |
+| `weekend_plans()` | 内置 + `user://weekends/*.toml`，设置页下拉用 |
+| `weekend_stamp(id)` | `{schema, id, revision, digest, name}`，`digest` 是 16 位十六进制字符串 |
+| `weekend_toml(id)` | 原始 TOML（内置保留注释），发给别人 / 上传服务端 |
+| `import_weekend(path)` | 从文件导入（`FileDialog` 给的绝对路径、`res://`、`user://` 都行） |
+| `install_weekend_toml(text, digest)` | 服务端下发；`digest` 空 = 不比对 |
+| `delete_weekend(id)` | 删自定义清单；内置删不掉 |
+
+### 11.1 三条硬规则
+
+1. **内置 id 不能覆盖**——`f1-standard` 这类名字和客户端版本绑定，被用户文件顶掉会让
+   双端摘要静默漂移。要改就改 `id` 再存。
+2. **给了摘要就必须一致**——`digest` 覆盖圈数、赛制、发车格、分段这些语义字段。
+   对不上说明内容被改过或版本不同，直接拒绝，而不是开局后判罚对不上。
+3. **校验失败不落盘**——先 `WeekendPlan::from_toml`（含全部语义校验），再写文件。
+   不会留下半个坏清单。
+
+### 11.2 服务端同步的流程
+
+```text
+服务端                                   客户端
+  │  WeekendStamp{id, revision, digest}     │
+  │ ──────────────────────────────────────► │
+  │  toml（整份，不是摘要）                  │
+  │ ──────────────────────────────────────► │ install_weekend_toml(toml, digest)
+  │                                         │   ├─ 校验 + 比摘要
+  │                                         │   └─ 落 user://weekends/<id>.toml
+  │                                         │ weekend_stamp(id) 复核
+  │                                         │ set_weekend(id) → start_weekend()
+```
+
+握手失败要能说清是**规则**不一致还是**赛程**不一致——两个摘要分开比，报错分开写
+（见 `race-control-multiplayer.md` 的结论）。
+
+### 11.3 本地文件示例
+
+把 `weekend_toml("gt3-double")` 的内容存成 `my-cup.toml`，改个 id 和圈数，
+放进 `user://weekends/`（或从设置页导入），它就和内置清单一样出现在下拉里。
+
+```toml
+schema = 1
+id = "my-cup"
+revision = 1
+name = "我的杯赛"
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+duration_s = 600
+
+[[session]]
+id = "r"
+kind = "race"
+laps = 12
+grid = "q"
+```

@@ -62,7 +62,7 @@ pub use plan::{
     GridRef, GridSource, ReversedGrid, SCHEMA_VERSION, SegmentPlan, SessionPlan, WeekendError,
     WeekendPlan, WeekendStamp,
 };
-pub use presets::{PRESETS, Preset, preset, preset_ids};
+pub use presets::{PRESETS, Preset, preset, preset_ids, preset_toml};
 pub use runner::{Runner, RunnerStatus};
 pub use snapshot::{SessionSnapshot, SessionStatus, WeekendSnapshot};
 pub use weekend::{Progress, SessionSetup, Weekend};

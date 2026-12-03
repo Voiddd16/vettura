@@ -85,7 +85,8 @@ WeekendStamp { id, revision, digest }     ← race-weekend
 | W0 | crate 与清单（已完成） | 是 |
 | W1 | `drive.gd` 按清单推进：绿灯起第一节，冲线后 `finish` 并弹「下一节」（已完成） | 是 |
 | W2 | HUD 显示「第 3/5 节」与当前段（已完成，见 `race_state.session_label()`） | 是 |
-| W3 | 周末设置页：选清单、看流程表、跳过练习（接口已就位，缺 UI） | 是 |
+| W3 | 周末设置页：选清单、看流程表、跳过练习（native 接口已就位，缺 UI） | 是 |
+| W3.5 | 清单分发：导入 / 导出 / 服务端下发 + 摘要校验（已完成，见 `WEEKEND.md` §11） | 是 |
 | W4 | 服务端权威推进 + 结果广播（`Runner` + `WeekendSnapshot` 已就位） | 依赖联机层 |
 
 W1 是分水岭：做完之后「排位 → 正赛」才真的连起来，而不是玩家手动开两局。

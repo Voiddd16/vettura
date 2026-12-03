@@ -143,7 +143,76 @@ func _step_advance(world, drive) -> void:
 	_expect(steps >= 1, "至少推进过一节")
 	print("[weekend] steps=%d segments=%d" % [steps, segments_seen])
 
+	_check_distribution(world)
 	_finish()
+
+
+## 自定义清单的分发链路：安装 → 摘要复核 → 导出 → 开局 → 文件导入 → 删除。
+##
+## 这条链路对应「玩家把自己的赛程发给别人」和「服务端下发赛程」两种用法，
+## 走的是和 UI 完全一样的 native 接口。
+func _check_distribution(world) -> void:
+	var toml := """
+schema = 1
+id = "probe-cup"
+revision = 1
+name = "探针杯"
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+duration_s = 30
+
+[[session]]
+id = "r"
+kind = "race"
+laps = 2
+grid = "q"
+"""
+	if not world.install_weekend_toml(toml, ""):
+		_fail("安装自定义清单失败")
+		return
+	_expect(world.weekend_plans().has("probe-cup"), "装完应出现在清单列表")
+
+	var stamp: Dictionary = world.weekend_stamp("probe-cup")
+	var digest := String(stamp.get("digest", ""))
+	_expect(digest.length() == 16, "摘要应是 16 位十六进制：%s" % digest)
+	_expect(int(stamp.get("revision", 0)) == 1, "摘要里应带 revision")
+
+	# 内容被改过但摘要还是旧的：必须拒绝，否则两边判罚对不上。
+	_expect(not world.install_weekend_toml(toml.replace("laps = 2", "laps = 3"), digest), "摘要不符应拒绝")
+	# 内置 id 不能被覆盖。
+	_expect(not world.install_weekend_toml(toml.replace("probe-cup", "f1-standard"), ""), "内置 id 应拒绝")
+
+	var exported: String = world.weekend_toml("probe-cup")
+	_expect(exported.find("probe-cup") != -1, "导出内容不对")
+	_expect(exported.find("laps = 2") != -1, "导出丢了字段")
+
+	# 用自定义清单开局：第一节应该是 q。
+	if not world.set_weekend("probe-cup"):
+		_fail("选自定义清单失败")
+		return
+	if not world.start_weekend():
+		_fail("起自定义周末失败")
+		world.stop_race()
+		return
+	_expect(String(world.weekend_info().get("session", "")) == "q", "自定义周末第一节：%s" % world.weekend_info())
+	_expect(int(world.weekend_info().get("total", 0)) == 2, "两节")
+	world.stop_race()
+
+	# 从文件导入：UI 的文件选择器就是给这个接口一个绝对路径。
+	var temp := "user://probe-import.toml"
+	var file := FileAccess.open(temp, FileAccess.WRITE)
+	file.store_string(toml.replace("probe-cup", "probe-import"))
+	file.close()
+	_expect(world.import_weekend(temp), "从文件导入失败")
+	_expect(world.weekend_plans().has("probe-import"), "文件导入没注册")
+	_expect(world.delete_weekend("probe-import"), "删除自定义清单失败")
+	_expect(not world.weekend_plans().has("probe-import"), "删完还在列表里")
+	_expect(world.delete_weekend("probe-cup"), "删除自定义清单失败")
+	_expect(not world.delete_weekend("f1-standard"), "内置清单不能删")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
 
 
 func _positions(drive) -> Array:
