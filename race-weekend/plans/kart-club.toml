@@ -1,0 +1,38 @@
+# 俱乐部卡丁车：练习 → 计时排位 → 预赛 → 半决赛前一轮 → 决赛。
+#
+# 这是「多轮晋级」的最小样例：每节只有一段，但节与节之间的发车格来自上一节。
+# 真正的多组预赛（多个 heat 并行、各组分别晋级）需要编排层再上一层，不在这里。
+
+schema = 1
+id = "kart-club"
+revision = 1
+name = "俱乐部卡丁车"
+ruleset = "arcade"
+
+[[session]]
+id = "practice"
+kind = "practice"
+duration_s = 600
+
+[[session]]
+id = "qualifying"
+kind = "qualifying"
+duration_s = 480
+
+[[session]]
+id = "heat"
+kind = "heat"
+laps = 8
+grid = "qualifying"
+
+[[session]]
+id = "pre-final"
+kind = "pre_final"
+laps = 10
+grid = "heat"
+
+[[session]]
+id = "final"
+kind = "final"
+laps = 15
+grid = "pre-final"

@@ -28,6 +28,7 @@ LIB_CRATES: list[str] = [
     "physics",
     "track",
     "race-control",
+    "race-weekend",
     "world",
     "assets",
     "audio",

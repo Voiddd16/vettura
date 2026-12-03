@@ -1,0 +1,57 @@
+# F1 冲刺周末：只有一节练习，然后冲刺排位 → 冲刺 → 排位 → 正赛。
+#
+# 注意 Sprint 的名称是 `sprint`（独立判罚口径），冲刺排位是 `sprint_qualifying`
+# （归排位口径）——两者都不是「正赛的改名」。名称对照见 race-control/RULESET.md §14.4。
+
+schema = 1
+id = "f1-sprint"
+revision = 1
+name = "F1 冲刺周末"
+ruleset = "f1-2026"
+
+[[session]]
+id = "fp1"
+kind = "practice"
+duration_s = 3600
+
+[[session]]
+id = "sprint-qualifying"
+kind = "sprint_qualifying"
+
+[[session.segment]]
+duration_s = 720                  # SQ1，12 分钟
+advance = 15
+
+[[session.segment]]
+duration_s = 600                  # SQ2，10 分钟
+advance = 10
+
+[[session.segment]]
+duration_s = 480                  # SQ3，8 分钟
+
+[[session]]
+id = "sprint"
+kind = "sprint"
+laps = 19                         # 100 km
+grid = "sprint-qualifying"
+
+[[session]]
+id = "qualifying"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 1080
+advance = 15
+
+[[session.segment]]
+duration_s = 900
+advance = 10
+
+[[session.segment]]
+duration_s = 720
+
+[[session]]
+id = "race"
+kind = "race"
+laps = 57
+grid = "qualifying"

@@ -1,0 +1,42 @@
+# GT3 双回合：两节练习 → 一节排位 → 两个回合，第二回合前 10 倒序。
+#
+# 倒序发车是 GT3 / 房车赛最典型的编排特性：`grid = { from = ..., reverse = N }`
+# 取那一节结果的前 N 名翻转，第 N+1 名起保持原序。
+#
+# 两个回合都用滚动发车（`standing_start = false`），所以不会判抢跑。
+
+schema = 1
+id = "gt3-double"
+revision = 1
+name = "GT3 双回合"
+ruleset = "gt3"
+
+[[session]]
+id = "fp1"
+kind = "practice"
+duration_s = 5400
+
+[[session]]
+id = "fp2"
+kind = "practice"
+duration_s = 5400
+
+[[session]]
+id = "qualifying"
+kind = "qualifying"
+duration_s = 1200                 # 20 分钟单节排位
+
+[[session]]
+id = "race-1"
+kind = "race"
+laps = 30
+grid = "qualifying"
+standing_start = false
+
+[[session]]
+id = "race-2"
+kind = "race"
+laps = 30
+# 前 10 名倒序，其余按第一回合的完赛顺序。
+grid = { from = "race-1", reverse = 10 }
+standing_start = false

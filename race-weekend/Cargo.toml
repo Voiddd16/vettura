@@ -1,0 +1,24 @@
+[package]
+name = "vettura-race-weekend"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Race weekend orchestration for Vettura: parse and drive a session plan shared by the Godot client and the server"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[dependencies]
+vettura-race-control = { path = "../race-control" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.8"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

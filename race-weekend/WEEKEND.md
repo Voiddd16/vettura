@@ -1,0 +1,197 @@
+# 比赛周末清单规范
+
+本文件是 `race-weekend/src/plan.rs` 的**镜像**：结构体是唯一事实来源，这里是给人看的
+参考。两者必须同步改——`race-weekend/tests/weekend.rs` 会守住行为。
+
+## 1. 最小可用清单
+
+```toml
+schema = 1
+id = "my-weekend"
+revision = 1
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+
+[[session]]
+id = "r"
+kind = "race"
+laps = 20
+grid = "q"
+```
+
+三行就够跑一节；`grid` 省略时默认取上一节的结果，第一节退回报名顺序。
+
+## 2. 一节回答三件事
+
+| 问题 | 字段 | 例子 |
+| --- | --- | --- |
+| 这是什么环节 | `kind` | `qualifying` / `race` / `heat` / `hyperpole` |
+| 跑多久 | `laps` / `duration_s` / `segment` | `laps = 57`、`duration_s = 1080` |
+| 谁先发车 | `grid` | `"qualifying"`、`{ from = "race-1", reverse = 10 }` |
+
+**判罚不在这里**。`kind` 决定判罚口径（排位删圈、正赛罚时），具体阈值和阶梯在
+`race-control` 的赛规文件里。清单和赛规各自有版本号，互不牵连。
+
+## 3. 字段参考
+
+### 顶层
+
+| 字段 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `schema` | 是 | — | 结构版本，只增不改 |
+| `id` | 是 | — | `a-z0-9-_`，进摘要，联机握手用 |
+| `revision` | 是 | — | 内容版本：改圈数、换赛制都要加 |
+| `name` | 否 | `""` | 展示名，**不进摘要** |
+| `ruleset` | 是 | — | 默认赛规 id（`race-control` 的预设键） |
+| `session` | 是 | `[]` | 按顺序执行的节 |
+
+### `[[session]]`
+
+| 字段 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `id` | 是 | — | 清单内唯一；`grid` 用它引用 |
+| `name` | 否 | 按 `kind` | 展示名，不进摘要 |
+| `kind` | 是 | — | 19 种赛制之一，见 `race-control/RULESET.md` §14.4 |
+| `ruleset` | 否 | 顶层值 | 单节换赛规 |
+| `laps` | 否 | — | 圈数 |
+| `duration_s` | 否 | — | 时长（秒），计时类会话用 |
+| `grid` | 否 | `"previous"` | 发车格来源 |
+| `standing_start` | 否 | `true` | 静止发车；`false` = 滚动，不判抢跑 |
+| `segment` | 否 | `[]` | 分段，空 = 单段 |
+
+`laps` 和 `duration_s` 都不写表示「不限」——练习赛常这样。分段会话的时长写在段上，
+节上不用再写。
+
+### `[[session.segment]]`
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `laps` / `duration_s` | 否 | 本段的长度；不写就沿用节上的值 |
+| `advance` | 中间段必填 | 前 N 名晋级下一段；**最后一段不能写** |
+
+## 4. 发车格
+
+三种写法：
+
+```toml
+grid = "previous"          # 上一节的结果（默认；第一节退回报名顺序）
+grid = "entry"             # 报名顺序，不看任何结果
+grid = "qualifying"        # 指定某一节的结果
+```
+
+倒序（F2 / BTCC / GTWC 第二回合）：
+
+```toml
+grid = { from = "race-1", reverse = 10 }
+```
+
+规则是**只翻前 N 名**：前 10 名倒过来，第 11 名起保持原顺序。`reverse` 超过车数时
+全部倒序，不会报错——短车队也照样能跑。
+
+引用必须是**已经跑完**的节。指向后面的节会在加载期报错：
+
+```
+session[r1].grid: grid 只能引用已经跑完的节，`r2` 排在当前节之后
+```
+
+## 5. 分段晋级
+
+排位赛的三段淘汰写在这里：
+
+```toml
+[[session]]
+id = "qualifying"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 1080      # Q1
+advance = 15           # 前 15 进 Q2
+
+[[session.segment]]
+duration_s = 900       # Q2
+advance = 10           # 前 10 进 Q3
+
+[[session.segment]]
+duration_s = 720       # Q3
+```
+
+运行时分三步：
+
+1. `begin()` → 第 1 段，参赛 20 台；
+2. `finish(结果)` → `NextSegment`，下一段参赛收窄到前 15；
+3. 最后一段 `finish` → `NextSession`，**合并成完整榜单**。
+
+合并顺序是「后面一段排前面」：Q3 的 10 台占 1-10，Q2 淘汰的 5 台按 Q2 成绩占 11-15，
+Q1 淘汰的占 16-20。所以正赛发车格仍然是 20 台，不是 10 台。
+
+## 6. 校验清单
+
+加载期一次报**全部**问题，不是遇到第一条就停：
+
+| 检查 | 报错示例 |
+| --- | --- |
+| `id` 格式与唯一 | `session[r].id: 重复了` |
+| `ruleset` 必须是已知预设 | `ruleset: 未知赛规 \`f9\`；可用：arcade / gt3 / f1-2026` |
+| `grid` 只能引用在前的节 | `grid 只能引用已经跑完的节` |
+| 中间段必须有 `advance` | `segment[0].advance: 中间段必须写晋级人数` |
+| 最后一段不能有 `advance` | `segment[2].advance: 最后一段不该有晋级` |
+| `advance` 必须递减 | `segment[1].advance: 必须比上一段少（10 >= 10）` |
+| 最多 5 段 | `segment: 最多 5 段` |
+| `advance` ≤ 参赛车数 | `segment[0].advance: 20 超过了参赛车数 10` |
+
+最后一条在 `Weekend::new` 时检查，因为清单本身不知道有多少台车。
+
+## 7. 版本与摘要
+
+三个号各管一件事：
+
+| 号 | 位置 | 什么时候动 |
+| --- | --- | --- |
+| `SCHEMA_VERSION` | `src/plan.rs` | 结构变了（改名、删字段、换语义） |
+| `revision` | 清单文件 | 内容变了（改圈数、换赛制、改发车格） |
+| crate 版本 | `Cargo.toml` | API 或默认行为变了 |
+
+`digest()` 覆盖语义字段，**排除 `name`**：改展示名、改缩进、改注释都不变；改一个
+圈数必变。联机时它和赛规的 `RulesetStamp.digest` 一起进握手——**规则一致但赛程
+不一致，同样不能开局**。
+
+## 8. 与 `race-control` 的分工
+
+```
+WeekendPlan（本 crate）      这一周跑哪些节、谁先发车
+      │  SessionSetup
+      ▼
+SessionConfig + RuleSet     这一节按什么判
+      │  TickFrame
+      ▼
+RaceControl                 tick 状态机 → RaceView
+      │  SessionOutcome::from_view
+      ▼
+Weekend::finish             登记结果、收窄、推进
+```
+
+边界很硬：本 crate **不判罚、不算圈速、不碰物理**。`SessionOutcome` 里的名次直接
+抄 `RaceView` 的 `position`——HUD 和编排不再各算一遍。
+
+## 9. 联机
+
+- 两端加载同一份清单 + 同一份赛规 → 两个摘要必然一致；
+- 会话推进只依赖 `SessionOutcome`（名次表），不依赖时间、不依赖本地状态；
+- 服务端权威：客户端只报结果，权威按同一份清单推进，再把「下一节 / 下一段」广播；
+- `begin()` 是**幂等**的：重连、重试、同一段多调一次，返回同一份配置，不会把流程
+  推进两次。
+
+## 10. 内置清单
+
+| id | 内容 | 覆盖的赛制 |
+| --- | --- | --- |
+| `f1-standard` | 三节练习 → 排位三段 → 正赛 | `practice` / `qualifying` / `race` |
+| `f1-sprint` | 一节练习 → 冲刺排位 → 冲刺 → 排位 → 正赛 | `sprint_qualifying` / `sprint` |
+| `gt3-double` | 两节练习 → 排位 → 两回合（第二回合前 10 倒序） | 倒序发车 |
+| `kart-club` | 练习 → 计时排位 → 预赛 → 半决赛前一轮 → 决赛 | `heat` / `pre_final` / `final` |
+
+四份都用 `include_str!` 编进二进制——`.toml` 不会进 APK，而且同 commit 的双端摘要
+必然一致。自定义清单从 `user://weekends/` 显式加载。

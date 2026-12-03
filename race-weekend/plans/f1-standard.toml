@@ -1,0 +1,46 @@
+# F1 标准周末：三节练习 → 排位（Q1/Q2/Q3 分段淘汰）→ 正赛。
+#
+# 段时长照 2026 规则：18 / 15 / 12 分钟，Q1 淘汰 15 台、Q2 再淘汰 5 台。
+# 发车格取排位结果——排位的名次就是圈速榜名次，不需要再算一遍。
+
+schema = 1
+id = "f1-standard"
+revision = 1
+name = "F1 标准周末"
+ruleset = "f1-2026"
+
+[[session]]
+id = "fp1"
+kind = "practice"
+duration_s = 3600
+
+[[session]]
+id = "fp2"
+kind = "practice"
+duration_s = 3600
+
+[[session]]
+id = "fp3"
+kind = "practice"
+duration_s = 3600
+
+[[session]]
+id = "qualifying"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 1080                 # Q1，18 分钟
+advance = 15                      # 前 15 进 Q2
+
+[[session.segment]]
+duration_s = 900                  # Q2，15 分钟
+advance = 10                      # 前 10 进 Q3
+
+[[session.segment]]
+duration_s = 720                  # Q3，12 分钟
+
+[[session]]
+id = "race"
+kind = "race"
+laps = 57
+grid = "qualifying"               # 正赛发车格 = 排位结果
