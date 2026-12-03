@@ -10,9 +10,10 @@ use glam::Vec3;
 use tracing::debug;
 use vettura_acdata::{Ini, IniSection};
 use vettura_physics::{
-    ActiveSuspensionMode, ActiveSuspensionSpec, DiffSpec, DrivetrainLayout, DrivetrainSpec,
-    EngineSpec, GearboxSpec, HeaveSpringSpec, SuspensionSpec, TorquePoint, TurboSpec, TyreSpec,
-    TyreThermalSpec, TyreWearSpec, VehicleSpec, Wheel, WheelSpec, WingSpec,
+    ActiveSuspensionMode, ActiveSuspensionSpec, CornerGeometry, CornerSide, DiffSpec,
+    DrivetrainLayout, DrivetrainSpec, EngineSpec, GearboxSpec, HeaveSpringSpec, SuspensionGeometry,
+    SuspensionSpec, TorquePoint, TurboSpec, TyreSpec, TyreThermalSpec, TyreWearSpec, VehicleSpec,
+    Wheel, WheelSpec, WingSpec, WishboneHardpoints,
 };
 
 use crate::car::CarData;
@@ -106,61 +107,93 @@ pub(crate) fn spec_from_car(root: &Path, data: &CarData) -> Result<VehicleSpec> 
             DrivetrainLayout::Awd => true,
         };
 
+        let static_camber_deg = axle.static_camber.unwrap_or(0.0).clamp(-15.0, 15.0);
+        let mut suspension = SuspensionSpec {
+            spring_rate_n_per_m: axle.spring_rate.unwrap_or(80_000.0),
+            damper_bump_ns_per_m: axle.damper_bump.unwrap_or(4_000.0),
+            damper_rebound_ns_per_m: axle.damper_rebound.unwrap_or(6_000.0),
+            travel_m: axle.travel.unwrap_or(0.08),
+            anti_roll_n_per_m: axle.anti_roll.unwrap_or(0.0) * 0.5,
+            // `PACKER_RANGE` is the travel before the packers; the last
+            // quarter of it is where the bump stop has to take over.
+            progressive_rate_n_per_m2: axle.progressive_rate.unwrap_or(0.0).max(0.0),
+            bump_stop_rate_n_per_m: axle.bump_stop_rate.unwrap_or(0.0).max(0.0),
+            bump_stop_travel_m: axle
+                .bumpstop_up
+                .unwrap_or_else(|| axle.travel.unwrap_or(0.08) * 0.75)
+                .clamp(0.01, 0.25),
+            rebound_stop_rate_n_per_m: 0.0,
+            rebound_stop_travel_m: axle
+                .bumpstop_dn
+                .unwrap_or_else(|| axle.travel.unwrap_or(0.08) * 0.75)
+                .clamp(0.01, 0.25),
+            static_camber_deg,
+            // A mod that publishes the roll centre uses it; otherwise the
+            // hard points below derive it. The clamp keeps a bad
+            // derivation from placing the centre above the centre of mass
+            // or below the contact patch.
+            roll_center_height_m: axle.roll_center.unwrap_or(0.05).clamp(-0.1, 0.3),
+            // Anti-dive / anti-squat are the links' geometry: authored
+            // values win, then the hard points, then the road-car default.
+            anti_dive_fraction: axle.anti_dive.unwrap_or(0.15).clamp(0.0, 1.0),
+            anti_squat_fraction: axle.anti_squat.unwrap_or(0.10).clamp(0.0, 1.0),
+            // Steering-axis geometry: authored, else derived from the hard
+            // points, else a road-car default.
+            caster_angle_deg: axle.caster_deg.unwrap_or(4.0).clamp(-15.0, 20.0),
+            kingpin_angle_deg: axle.kingpin_deg.unwrap_or(8.0).clamp(-15.0, 20.0),
+            fast_bump_damper_ns_per_m: axle.fast_bump.unwrap_or(0.0).clamp(0.0, 500_000.0),
+            fast_bump_threshold_mps: axle.fast_bump_threshold.unwrap_or(0.0).clamp(0.0, 5.0),
+            fast_rebound_damper_ns_per_m: axle.fast_rebound.unwrap_or(0.0).clamp(0.0, 500_000.0),
+            fast_rebound_threshold_mps: axle.fast_rebound_threshold.unwrap_or(0.0).clamp(0.0, 5.0),
+            camber_gain_rad_per_m: SuspensionSpec::default().camber_gain_rad_per_m,
+            camber_thrust_coeff: SuspensionSpec::default().camber_thrust_coeff,
+            // Filled below when the car publishes its wishbone hard points.
+            geometry: None,
+        };
+        if let Some(geometry) = derive_suspension_geometry(axle, wheel, radius, static_camber_deg) {
+            if axle.caster_deg.is_none() {
+                suspension.caster_angle_deg = geometry.caster_rad.to_degrees().clamp(-5.0, 20.0);
+            }
+            if axle.kingpin_deg.is_none() {
+                suspension.kingpin_angle_deg = geometry
+                    .kingpin_inclination_rad
+                    .to_degrees()
+                    .clamp(-5.0, 20.0);
+            }
+            if axle.roll_center.is_none()
+                && let Some(height) = geometry.roll_centre_height_m(radius, -x)
+            {
+                suspension.roll_center_height_m = height.clamp(-0.05, 0.3);
+            }
+            suspension.camber_gain_rad_per_m = geometry.camber_gain_rad_per_m.clamp(-4.0, 0.5);
+            let anti_pitch = geometry
+                .anti_pitch_fraction(spec.wheelbase_m, spec.cg_height_m)
+                .unwrap_or(0.0);
+            if wheel.is_front() && axle.anti_dive.is_none() && anti_pitch > 0.0 {
+                suspension.anti_dive_fraction = anti_pitch;
+            }
+            if !wheel.is_front() && axle.anti_squat.is_none() && anti_pitch > 0.0 {
+                suspension.anti_squat_fraction = anti_pitch;
+            }
+            debug!(
+                wheel = ?wheel,
+                caster_deg = suspension.caster_angle_deg,
+                kingpin_deg = suspension.kingpin_angle_deg,
+                camber_gain_rad_per_m = suspension.camber_gain_rad_per_m,
+                roll_center_m = suspension.roll_center_height_m,
+                anti_pitch = anti_pitch,
+                "derived suspension geometry from wishbone hard points"
+            );
+            suspension.geometry = Some(geometry);
+        }
+
         spec.wheels[wheel.index()] = WheelSpec {
             position: glam_vec3(x, radius, z),
             radius_m: radius,
             width_m: axle.width.unwrap_or(0.25),
             steerable: wheel.is_front(),
             driven,
-            suspension: SuspensionSpec {
-                spring_rate_n_per_m: axle.spring_rate.unwrap_or(80_000.0),
-                damper_bump_ns_per_m: axle.damper_bump.unwrap_or(4_000.0),
-                damper_rebound_ns_per_m: axle.damper_rebound.unwrap_or(6_000.0),
-                travel_m: axle.travel.unwrap_or(0.08),
-                anti_roll_n_per_m: axle.anti_roll.unwrap_or(0.0) * 0.5,
-                // `PACKER_RANGE` is the travel before the packers; the last
-                // quarter of it is where the bump stop has to take over.
-                progressive_rate_n_per_m2: axle.progressive_rate.unwrap_or(0.0).max(0.0),
-                bump_stop_rate_n_per_m: axle.bump_stop_rate.unwrap_or(0.0).max(0.0),
-                bump_stop_travel_m: axle
-                    .bumpstop_up
-                    .unwrap_or_else(|| axle.travel.unwrap_or(0.08) * 0.75)
-                    .clamp(0.01, 0.25),
-                rebound_stop_rate_n_per_m: 0.0,
-                rebound_stop_travel_m: axle
-                    .bumpstop_dn
-                    .unwrap_or_else(|| axle.travel.unwrap_or(0.08) * 0.75)
-                    .clamp(0.01, 0.25),
-                // AC authors static camber per axle; the gain and thrust stay
-                // at the model defaults because AC does not publish them.
-                static_camber_deg: axle.static_camber.unwrap_or(0.0).clamp(-15.0, 15.0),
-                // A mod that publishes the roll centre uses it; the default
-                // stays at the typical double-wishbone value. The clamp keeps
-                // a bad hard-point derivation from placing the centre above
-                // the centre of mass or below the contact patch.
-                roll_center_height_m: axle.roll_center.unwrap_or(0.05).clamp(-0.1, 0.3),
-                // Anti-dive / anti-squat are the links' geometry. AC does not
-                // publish them, so a mod can override them here; the defaults
-                // stay at typical road-car values.
-                anti_dive_fraction: axle.anti_dive.unwrap_or(0.15).clamp(0.0, 1.0),
-                anti_squat_fraction: axle.anti_squat.unwrap_or(0.10).clamp(0.0, 1.0),
-                // Steering-axis geometry; AC does not publish it, so the
-                // road-car defaults stay unless a mod authors it.
-                caster_angle_deg: axle.caster_deg.unwrap_or(4.0).clamp(-15.0, 20.0),
-                kingpin_angle_deg: axle.kingpin_deg.unwrap_or(8.0).clamp(-15.0, 20.0),
-                fast_bump_damper_ns_per_m: axle.fast_bump.unwrap_or(0.0).clamp(0.0, 500_000.0),
-                fast_bump_threshold_mps: axle.fast_bump_threshold.unwrap_or(0.0).clamp(0.0, 5.0),
-                fast_rebound_damper_ns_per_m: axle
-                    .fast_rebound
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 500_000.0),
-                fast_rebound_threshold_mps: axle
-                    .fast_rebound_threshold
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 5.0),
-                camber_gain_rad_per_m: SuspensionSpec::default().camber_gain_rad_per_m,
-                camber_thrust_coeff: SuspensionSpec::default().camber_thrust_coeff,
-            },
+            suspension,
         };
     }
 
@@ -919,6 +952,84 @@ fn turbo_from_engine(engine: &Ini) -> TurboSpec {
     turbo
 }
 
+/// AC 的 `suspensions.ini` 里一整套双叉臂硬点，保持 AC 约定：
+/// `+X` 向车内、`+Y` 上、`+Z` 前，相对车轮中心，只描述一侧。
+#[derive(Clone, Debug)]
+struct RawHardpoints {
+    car_top_front: Vec3,
+    car_top_rear: Vec3,
+    car_bottom_front: Vec3,
+    car_bottom_rear: Vec3,
+    tyre_top: Vec3,
+    tyre_bottom: Vec3,
+    car_steer: Option<Vec3>,
+    tyre_steer: Option<Vec3>,
+}
+
+impl RawHardpoints {
+    /// 读 `[FRONT]` / `[REAR]` 的 6 个必需硬点 + 2 个可选拉杆点。
+    ///
+    /// 任何一行缺失或不是三个数就整体放弃——缺一半的硬点解出来的几何比没有
+    /// 更糟，宁可退回 `STATIC_CAMBER` / 默认值。
+    fn from_section(section: &IniSection) -> Option<Self> {
+        Some(Self {
+            car_top_front: ac_point(section, "WBCAR_TOP_FRONT")?,
+            car_top_rear: ac_point(section, "WBCAR_TOP_REAR")?,
+            car_bottom_front: ac_point(section, "WBCAR_BOTTOM_FRONT")?,
+            car_bottom_rear: ac_point(section, "WBCAR_BOTTOM_REAR")?,
+            tyre_top: ac_point(section, "WBTYRE_TOP")?,
+            tyre_bottom: ac_point(section, "WBTYRE_BOTTOM")?,
+            car_steer: ac_point(section, "WBCAR_STEER"),
+            tyre_steer: ac_point(section, "WBTYRE_STEER"),
+        })
+    }
+
+    /// 把 AC 的「向车内为正」翻成解算器的车体坐标（`+X` 向右）。
+    fn for_side(&self, side: CornerSide) -> WishboneHardpoints {
+        let sign = side.inboard_sign();
+        let mirror = |point: Vec3| Vec3::new(point.x * sign, point.y, point.z);
+        WishboneHardpoints {
+            car_top_front: mirror(self.car_top_front),
+            car_top_rear: mirror(self.car_top_rear),
+            car_bottom_front: mirror(self.car_bottom_front),
+            car_bottom_rear: mirror(self.car_bottom_rear),
+            tyre_top: mirror(self.tyre_top),
+            tyre_bottom: mirror(self.tyre_bottom),
+            car_steer: self.car_steer.map(mirror),
+            tyre_steer: self.tyre_steer.map(mirror),
+        }
+    }
+}
+
+fn ac_point(section: &IniSection, key: &str) -> Option<Vec3> {
+    let mut parts = section
+        .get(key)?
+        .split(',')
+        .map(|part| part.trim().parse::<f32>().ok());
+    let x = parts.next()??;
+    let y = parts.next()??;
+    let z = parts.next()??;
+    let point = Vec3::new(x, y, z);
+    point.is_finite().then_some(point)
+}
+
+/// 从硬点解出这个角的几何；数据不完整/退化时返回 `None`。
+fn derive_suspension_geometry(
+    axle: &AxleData,
+    wheel: Wheel,
+    radius_m: f32,
+    static_camber_deg: f32,
+) -> Option<SuspensionGeometry> {
+    let raw = axle.hardpoints.as_ref()?;
+    let side = if wheel.is_left() {
+        CornerSide::Left
+    } else {
+        CornerSide::Right
+    };
+    let corner = CornerGeometry::new(raw.for_side(side), side, static_camber_deg.to_radians())?;
+    corner.derive(radius_m)
+}
+
 struct AxleData {
     radius: Option<f32>,
     width: Option<f32>,
@@ -944,6 +1055,7 @@ struct AxleData {
     fast_bump_threshold: Option<f32>,
     fast_rebound: Option<f32>,
     fast_rebound_threshold: Option<f32>,
+    hardpoints: Option<RawHardpoints>,
 }
 
 impl AxleData {
@@ -989,6 +1101,9 @@ impl AxleData {
             fast_bump_threshold: suspensions.get_f32(axle, "DAMP_FAST_BUMPTHRESHOLD"),
             fast_rebound: suspensions.get_f32(axle, "DAMP_FAST_REBOUND"),
             fast_rebound_threshold: suspensions.get_f32(axle, "DAMP_FAST_REBOUNDTHRESHOLD"),
+            hardpoints: suspensions
+                .section(axle)
+                .and_then(RawHardpoints::from_section),
         }
     }
 }

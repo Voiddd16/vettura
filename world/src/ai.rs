@@ -68,6 +68,12 @@ pub struct AiDriverTuning {
     /// `1.0` 不改动任何东西；探针/调试可以用它把同一档位再加速（例如
     /// `1.2` 让 110 档的有效配速从 1.65 提到 1.98），而不必改代码常数。
     pub pace: f32,
+    /// 路面抓地倍率（相对干沥青），默认 `1.0`。
+    ///
+    /// 由调用方按天气/路况设置（`Weather::road_grip_factor()`）。它同时缩
+    /// 小规划的横向包络、刹车减速度和 AI 线的授权速度——湿地里如果继续
+    /// 按干地规划，AI 会带着干胎的速度冲进第一个弯。
+    pub surface_grip: f32,
 }
 
 impl Default for AiDriverTuning {
@@ -90,6 +96,7 @@ impl Default for AiDriverTuning {
             traffic_follow_gap_m: 6.0,
             skill: DEFAULT_AI_SKILL,
             pace: 1.0,
+            surface_grip: 1.0,
         }
     }
 }
@@ -143,36 +150,56 @@ const PLAN_BRAKE_DOWNFORCE_SHARE: f32 = 0.40;
 /// the measured envelope so the AI brakes before the limit rather than at it.
 const PLAN_DECEL_SAFETY: f32 = 0.85;
 
-/// Share of `peak_friction · g` a planner may spend on lateral load with no
-/// downforce.
+/// 高下压力车的横向抓地策略：`(μ 使用份额, 基础上限 g)`。
 ///
-/// Measured on the F1 (peak friction 1.73) after the auxiliary springs were
-/// added back into the tyre load: a steady flat circle holds ~1.02 g, i.e.
-/// 59 % of `μ·g`. Planning at 46 % (0.80 g) looked safe on paper but made the
-/// AI fly off at infield kerbs — the flat-circle envelope ignores the banking,
-/// elevation and kerb strikes of a real lap. 38 % is the highest share that
-/// keeps the car on the Daytona road course, and it transfers to other tracks
-/// because it is still derived from the car's own tyre data.
-const PLAN_LATERAL_GRIP_SHARE: f32 = 0.38;
+/// 这一档是给 F1 这类车的：Jolt 的轮胎/载荷曲线在它们身上只交付约 1.05 g
+/// （μ 是 1.73），按 μ 规划会冲出去。实测 0.85 g 的基础项在 Daytona 内场
+/// 把车弹飞，所以 0.38 / 0.55 g 是历史验证值，保持不动。
+const PLAN_LATERAL_HIGH_DF_SHARE: f32 = 0.38;
+const PLAN_LATERAL_HIGH_DF_MAX_G: f32 = 0.55;
 
-/// Ceiling of the tyre-only lateral limit, as a share of `g`.
+/// 普通车（GT3、房车、公路车）的横向抓地策略。
 ///
-/// A flat road does not give a road-based car unlimited lateral acceleration:
-/// the inner wheel lifts and the Jolt curve falls off past the peak slip angle,
-/// so the *usable* lateral force is capped by physics, not by the friction
-/// coefficient the data quotes. Planning above that ceiling sends any car into
-/// a hairpin faster than it can turn. Expressed as a fraction of `g` so the
-/// same rule holds for a 600 kg F1 and a 1500 kg road car.
+/// 同样的 0.38 / 0.55 g 用在一台 μ=1.67 的 GT3 上，只让 AI 用到车辆实际
+/// 横向能力的 42%：实测 Porsche 992 GT3 R 在 Daytona 能稳拉 1.9 g，而规划
+/// 上限只有 0.71 g，整圈 167 s；把基础项放到 1.25 g 后同一台车 137 s，
+/// 横向误差 0.98 m、零碰撞。GT3 没有 F1 那种「Jolt 交不出 μ」的问题，
+/// 所以按轮胎数据走：0.75 的 μ、上限 1.30 g。
+const PLAN_LATERAL_SHARE: f32 = 0.75;
+const PLAN_LATERAL_BASE_MAX_G: f32 = 1.30;
+
+/// 分流阈值：50 m/s 时下压力/重量超过 0.6 g 的车按高下压力档规划。
 ///
-/// Measured on the F1 after the auxiliary-spring load fix: a steady circle
-/// holds 1.02–1.07 g on flat ground. The ceiling stays well below that because
-/// the flat circle has no kerbs or elevation: 0.85 g sent the car airborne in
-/// the infield. 0.55 g is the on-track validated value.
-const PLAN_LATERAL_BASE_MAX_G: f32 = 0.55;
+/// F1（Cl·A≈6.6、606 kg）约 1.4 g；GT3（Cl·A=4.0、1380 kg）约 0.45 g，
+/// 公路车接近 0。阈值取得比 GT3 高一点、比 F1 低很多：不确定的车宁可留在
+/// 保守档（慢一点），也不要用它没验证过的包络。阈值只决定「要不要保留
+/// 历史保守值」，不参与抓地计算。
+const PLAN_LATERAL_HIGH_DF_SPLIT_G: f32 = 0.6;
 
 /// Floor of the tyre-only lateral limit, as a share of `g`. A surface that
 /// barely holds the car (wet grass, ice) must still have a plan.
 const PLAN_LATERAL_BASE_MIN_G: f32 = 0.35;
+
+/// 50 m/s 时的下压力/重量，g。用来分辨「Jolt 交不出 μ」的高下压力车。
+fn downforce_g_at_50_mps(spec: &VehicleSpec) -> f32 {
+    downforce_n(spec, 50.0) / (spec.mass_kg.max(1.0) * 9.81)
+}
+
+/// 规划用的 `(μ 使用份额, 基础上限 g)`。
+fn lateral_grip_policy(spec: &VehicleSpec) -> (f32, f32) {
+    if downforce_g_at_50_mps(spec) > PLAN_LATERAL_HIGH_DF_SPLIT_G {
+        (PLAN_LATERAL_HIGH_DF_SHARE, PLAN_LATERAL_HIGH_DF_MAX_G)
+    } else {
+        (PLAN_LATERAL_SHARE, PLAN_LATERAL_BASE_MAX_G)
+    }
+}
+
+/// 无下压力时的横向极限，m/s²。
+fn lateral_base_limit_mps2(spec: &VehicleSpec) -> f32 {
+    let (share, ceiling_g) = lateral_grip_policy(spec);
+    (spec.tyres.peak_friction * 9.81 * share)
+        .clamp(9.81 * PLAN_LATERAL_BASE_MIN_G, 9.81 * ceiling_g)
+}
 
 /// Fraction of the computed corner speed the planner actually targets.
 ///
@@ -362,10 +389,7 @@ fn bank_assist_mps2(right: Vec3, curvature: f32) -> f32 {
 /// (`peak_friction`, `mass_kg`, `downforce_coeff`), so a road car and a
 /// downforce single-seater get the same rule and different numbers.
 fn lateral_limit_mps2(spec: &VehicleSpec, speed_mps: f32) -> f32 {
-    let base = (spec.tyres.peak_friction * 9.81 * PLAN_LATERAL_GRIP_SHARE).clamp(
-        9.81 * PLAN_LATERAL_BASE_MIN_G,
-        9.81 * PLAN_LATERAL_BASE_MAX_G,
-    );
+    let base = lateral_base_limit_mps2(spec);
     let speed = speed_mps.clamp(0.0, 120.0);
     let dynamic = 0.5 * AIR_DENSITY_KG_M3 * spec.aero.downforce_coeff.max(0.0) * speed * speed
         / spec.mass_kg.max(1.0);
@@ -427,6 +451,7 @@ impl AiDriverTuning {
         self.traffic_follow_gap_m = sane(self.traffic_follow_gap_m, 6.0, 1.0, 30.0);
         self.skill = sane(self.skill, DEFAULT_AI_SKILL, 0.0, MAX_AI_SKILL);
         self.pace = sane(self.pace, 1.0, 0.5, 3.0);
+        self.surface_grip = sane(self.surface_grip, 1.0, 0.1, 1.5);
         self
     }
 }
@@ -588,6 +613,22 @@ impl AiDriver {
         self
     }
 
+    /// 设置路面抓地倍率（`1.0` 干地，湿地下调）。
+    ///
+    /// 每帧调用也不会重置任何学习/循迹状态，只改变规划包络。
+    pub fn set_surface_grip(&mut self, grip: f32) {
+        self.tuning.surface_grip = if grip.is_finite() {
+            grip.clamp(0.1, 1.5)
+        } else {
+            1.0
+        };
+    }
+
+    /// 当前路面抓地倍率。
+    pub fn surface_grip(&self) -> f32 {
+        self.tuning.surface_grip
+    }
+
     /// Last projection computed by [`Self::update`], useful for telemetry.
     pub fn last_projection(&self) -> Option<AiProjection> {
         self.last_projection
@@ -659,6 +700,8 @@ impl AiDriver {
         // 前馈负责弯中稳态，反馈只修残余误差，车就不会先漂出去再救。
         // 难度剖面：AC 的 0..110 在这里变成一组能力缩放，而不是速度缩放。
         let skill = skill_profile(self.tuning.skill);
+        // 路面抓地：干地 1.0。横向包络、刹车距离和授权速度同时按它缩放。
+        let surface_grip = self.tuning.surface_grip.clamp(0.1, 1.5);
         // 配速：难度档位自带 + 外部倍率。只放大授权速度与规划横向包络，
         // 不改转向/刹车控制律。
         let pace = (skill.pace * self.tuning.pace).clamp(0.5, 3.0);
@@ -704,8 +747,9 @@ impl AiDriver {
         // 已经贴着抓地极限时不要再加锁：前轮越过峰值侧偏角只会更推头。
         // 实测 F1 在 15 m/s 满舵稳态半径 46 m，而 60% 锁角反而 40.6 m——
         // 多打的方向全变成了前轮的额外滑移。
-        let demand = (speed * speed * curvature.abs() / lateral_limit_mps2(spec, speed).max(1.0))
-            .clamp(0.0, 1.0);
+        let demand = (speed * speed * curvature.abs()
+            / (lateral_limit_mps2(spec, speed) * surface_grip).max(1.0))
+        .clamp(0.0, 1.0);
         feedback *= 1.0 - 0.5 * demand;
         // 反馈权限限制在 35% 锁角：前馈已经给出弯中所需的大部分转向，
         // 反馈只修几度残余；再大就会越过前轮峰值侧偏角空转。
@@ -723,7 +767,7 @@ impl AiDriver {
         // 作者标注的速度乘以配速；没有 speed 列时仍走 fallback（不再放大）。
         let mut target_speed = target
             .speed_mps
-            .map(|value| value * pace)
+            .map(|value| value * pace * surface_grip.sqrt())
             .unwrap_or(fallback);
         if !target_speed.is_finite() || target_speed < 0.5 {
             target_speed = self.tuning.fallback_speed_mps;
@@ -738,8 +782,8 @@ impl AiDriver {
         // 比车辆真实能力更狠——AC 里 >100 的 AI 就是这么不讲道理。
         // 减速度本身随速度变化：下压力在 250 km/h 给出 ~4 g，在发夹弯只有
         // ~1.2 g，所以取当前速度下的值，走廊里再和弯速下的值取平均。
-        let plan_decel =
-            (planning_decel_mps2(spec, speed) * skill.brake).clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+        let plan_decel = (planning_decel_mps2(spec, speed) * surface_grip * skill.brake)
+            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
         let horizon = (speed * speed / (2.0 * plan_decel) + self.tuning.max_lookahead_m)
             .min(PLAN_MAX_HORIZON_M);
         // 现在就必须维持的最小减速度，m/s²。
@@ -796,7 +840,9 @@ impl AiDriver {
                         let grip_at = |speed: f32| {
                             // 配速同时放大规划横向包络：直道按 pace、弯速约按
                             // √pace 提升；仍然低于车辆的物理抓地极限。
-                            (lateral_limit_mps2(spec, speed) * skill.grip * pace + bank).max(2.0)
+                            (lateral_limit_mps2(spec, speed) * surface_grip * skill.grip * pace
+                                + bank)
+                                .max(2.0)
                         };
                         let mut v_lat = (grip_at(reference) * radius).sqrt() * PLAN_SPEED_MARGIN;
                         for _ in 0..2 {
@@ -805,8 +851,9 @@ impl AiDriver {
                         // 走廊公式假设从当前位置到弯心是恒定减速度。真实的
                         // 减速度随下压力上升：90→20 m/s 时从 28 掉到 11
                         // m/s²，用端点均值才既不会晚刹也不会高估末段。
-                        let corner_decel = (planning_decel_mps2(spec, v_lat) * skill.brake)
-                            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+                        let corner_decel =
+                            (planning_decel_mps2(spec, v_lat) * surface_grip * skill.brake)
+                                .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
                         let corridor_decel = 0.5 * (plan_decel + corner_decel);
                         let allowed = (v_lat * v_lat + 2.0 * corridor_decel * distance).sqrt();
                         target_speed = target_speed.min(allowed);
@@ -820,10 +867,11 @@ impl AiDriver {
                 if let Some(v_target) = sample
                     .speed_mps
                     .filter(|speed| speed.is_finite() && *speed > 0.5)
-                    .map(|speed| speed * pace)
+                    .map(|speed| speed * pace * surface_grip.sqrt())
                 {
-                    let corner_decel = (planning_decel_mps2(spec, v_target) * skill.brake)
-                        .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+                    let corner_decel =
+                        (planning_decel_mps2(spec, v_target) * surface_grip * skill.brake)
+                            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
                     let corridor_decel = 0.5 * (plan_decel + corner_decel);
                     let allowed = (v_target * v_target + 2.0 * corridor_decel * distance).sqrt();
                     target_speed = target_speed.min(allowed);
@@ -869,8 +917,9 @@ impl AiDriver {
         // 抓地利用率：横向已经用掉多少。刹车和油门都按摩擦圆从它推导——
         // 这正是循迹刹车的物理：刹车不是入弯点一刀切掉，而是随横向需求增长
         // 按椭圆把纵向预算让出去。
-        let demand = (speed * speed * curvature.abs() / lateral_limit_mps2(spec, speed).max(1.0))
-            .clamp(0.0, 1.0);
+        let demand = (speed * speed * curvature.abs()
+            / (lateral_limit_mps2(spec, speed) * surface_grip).max(1.0))
+        .clamp(0.0, 1.0);
         let (mut throttle, mut brake) = if speed_error > 0.5 {
             (
                 ((speed_error * self.tuning.throttle_gain + 0.1) * skill.throttle).clamp(0.0, 1.0),
@@ -1283,17 +1332,30 @@ mod tests {
         racer.aero.downforce_coeff = 6.64;
         racer.mass_kg = 606.0;
 
-        // 轮胎基础项（无空力时）被钳在 0.55 g 以内：越野级的抓地也不该让
-        // AI 以为能过悬崖。下压力是额外加上去的，所以分开算。
+        // 基础项按车自己的分流策略封顶：越野级的抓地也不该让 AI 以为能过
+        // 悬崖；高下压力车保留 F1 的保守值。下压力是额外加上去的，分开算。
         for spec in [&road, &racer] {
-            let ceiling = 9.81 * PLAN_LATERAL_BASE_MAX_G
+            let ceiling = lateral_base_limit_mps2(spec)
                 + downforce_n(spec, 12.0) * PLAN_LATERAL_DOWNFORCE_SHARE / spec.mass_kg;
             let low = lateral_limit_mps2(spec, 12.0);
             assert!(low <= ceiling + 1.0e-6, "{low} m/s² 超过了上限 {ceiling}");
         }
-        // 高速上赛车靠下压力拿到更多横向极限，且公路车永远拿不到。
-        let road_fast = lateral_limit_mps2(&road, 25.0);
-        let racer_fast = lateral_limit_mps2(&racer, 25.0);
+        // 高下压力车保持 0.55 g 的历史包络，普通车用轮胎数据（上限 1.30 g）。
+        assert!(lateral_base_limit_mps2(&racer) <= 9.81 * 0.55 + 1.0e-4);
+        let mut gt3 = VehicleSpec::default();
+        gt3.tyres.peak_friction = 1.668;
+        gt3.aero.downforce_coeff = 4.0;
+        gt3.mass_kg = 1380.0;
+        assert!(
+            lateral_base_limit_mps2(&gt3) > 9.81 * 1.2,
+            "GT3 的基础横向极限应该按 μ 走：{}",
+            lateral_base_limit_mps2(&gt3)
+        );
+        assert!(lateral_base_limit_mps2(&gt3) <= 9.81 * 1.30 + 1.0e-4);
+        // 高速上赛车靠下压力拿到更多横向极限，且公路车永远拿不到。25 m/s
+        // 时下压力还很小，要比 60 m/s 才能看出空气动力的差距。
+        let road_fast = lateral_limit_mps2(&road, 60.0);
+        let racer_fast = lateral_limit_mps2(&racer, 60.0);
         assert!(
             racer_fast > road_fast * 1.5,
             "下压力应该拉开差距：racer {racer_fast:.2} vs road {road_fast:.2}"
@@ -1415,6 +1477,36 @@ mod tests {
             "20 m/s 不该为一个 100 m 外的慢弯重刹：{cruising}"
         );
         assert!(arriving > 0.5, "70 m/s 必须在直道上就开始刹车：{arriving}");
+    }
+
+    #[test]
+    fn a_wet_surface_makes_the_driver_brake_sooner() {
+        let spec = VehicleSpec::default();
+        let tuning = VehicleTuning::default();
+        // 同一台车、同一条半径 80 m 的弯、同一个入弯速度：湿地必须更早刹车。
+        let brake_for = |grip: f32| -> f32 {
+            let spline = AiSpline::parse(&circle_spline(200.0)).unwrap();
+            let mut driver = AiDriver::with_tuning(
+                spline,
+                AiDriverTuning {
+                    surface_grip: grip,
+                    ..AiDriverTuning::default()
+                },
+            );
+            let snapshot = VehicleSnapshot {
+                reference_position: Vec3::new(200.0, 0.35, 0.0),
+                forward_speed_mps: 30.0,
+                speed_mps: 30.0,
+                ..VehicleSnapshot::default()
+            };
+            driver.update(&snapshot, &spec, tuning).brake
+        };
+        let dry = brake_for(1.0);
+        let wet = brake_for(0.6);
+        assert!(
+            wet > dry + 0.2,
+            "湿地应该更早、更重地刹车：dry {dry:.2} vs wet {wet:.2}"
+        );
     }
 
     #[test]

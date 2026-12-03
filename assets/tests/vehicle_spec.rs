@@ -468,3 +468,78 @@ fn car_ini_inertia_is_used_when_it_is_plausible_and_ignored_when_not() {
     // The collider tensor itself is physically sane for a 1400 kg car.
     assert!(fallback.inertia.y > 500.0 && fallback.inertia.z > 500.0);
 }
+
+#[test]
+fn wishbone_hardpoints_derive_camber_caster_and_roll_centre() {
+    let suspensions = "[BASIC]\nWHEELBASE=2.8\n\
+        [FRONT]\nTRACK=1.6\nBASEY=0.1\nSPRING_RATE=120000\n\
+        DAMP_BUMP=3000\nDAMP_REBOUND=4500\nPACKER_RANGE=0.1\n\
+        STATIC_CAMBER=-2.0\n\
+        WBCAR_TOP_FRONT=0.26, 0.18, 0.12\n\
+        WBCAR_TOP_REAR=0.26, 0.18, -0.12\n\
+        WBCAR_BOTTOM_FRONT=0.36, -0.05, 0.15\n\
+        WBCAR_BOTTOM_REAR=0.36, -0.05, -0.15\n\
+        WBTYRE_TOP=0.09, 0.14, -0.02\n\
+        WBTYRE_BOTTOM=0.06, -0.16, 0\n\
+        WBCAR_STEER=0.38, -0.035, 0.10\n\
+        WBTYRE_STEER=0.10, -0.135, 0.09\n\
+        [REAR]\nTRACK=1.55\nSPRING_RATE=110000\nPACKER_RANGE=0.1\n\
+        STATIC_CAMBER=-1.5\n\
+        WBCAR_TOP_FRONT=0.24, 0.20, 0.10\n\
+        WBCAR_TOP_REAR=0.24, 0.20, -0.10\n\
+        WBCAR_BOTTOM_FRONT=0.34, -0.04, 0.14\n\
+        WBCAR_BOTTOM_REAR=0.34, -0.04, -0.14\n\
+        WBTYRE_TOP=0.08, 0.16, -0.02\n\
+        WBTYRE_BOTTOM=0.05, -0.17, 0\n";
+    let files: Vec<(&str, &str)> = full_car()
+        .into_iter()
+        .map(|(name, contents)| {
+            if name == "suspensions.ini" {
+                (name, suspensions)
+            } else {
+                (name, contents)
+            }
+        })
+        .collect();
+    let fixture = car_folder(&files);
+    let spec: VehicleSpec = CarFolder::open(fixture.path())
+        .expect("synthetic car folder should open")
+        .vehicle_spec()
+        .expect("full data should map");
+
+    let fl = &spec.wheels[Wheel::FrontLeft.index()].suspension;
+    let geometry = fl.geometry.as_ref().expect("hard points should derive");
+    // 短上摆臂：压缩增益为负，且外倾曲线过静置点。
+    assert!(geometry.camber_gain_rad_per_m < -0.05);
+    assert!((fl.camber_rad(0.0).to_degrees() + 2.0).abs() < 1e-3);
+    assert!(fl.camber_rad(0.03) < fl.camber_rad(0.0));
+
+    // 主销几何来自硬点，不再用默认的 4° / 8°。
+    assert!(
+        (fl.caster_angle_deg - 3.8).abs() < 0.8,
+        "caster {}",
+        fl.caster_angle_deg
+    );
+    assert!(
+        (fl.kingpin_angle_deg - 5.7).abs() < 0.8,
+        "kpi {}",
+        fl.kingpin_angle_deg
+    );
+    assert!(fl.caster_trail_m(0.35) > 0.0);
+    assert!(fl.roll_center_height_m > -0.05);
+
+    // 前轴的颠簸转向进 spec，并且被限幅。
+    assert!(fl.bump_steer_rad(0.03).abs() <= 0.05);
+
+    // 左右镜像后几何一致，符号量（KPI/scrub）保持物理同号。
+    let fr = &spec.wheels[Wheel::FrontRight.index()].suspension;
+    let right = fr.geometry.as_ref().expect("right corner should derive");
+    assert!((geometry.camber_gain_rad_per_m - right.camber_gain_rad_per_m).abs() < 1e-3);
+    assert!((fl.roll_center_height_m - fr.roll_center_height_m).abs() < 1e-3);
+    assert!((geometry.scrub_radius_m - right.scrub_radius_m).abs() < 1e-3);
+
+    // 后轴没有拉杆：不产生伪 bump steer，但外倾曲线仍然可用。
+    let rl = &spec.wheels[Wheel::RearLeft.index()].suspension;
+    assert!(rl.geometry.is_some());
+    assert_eq!(rl.bump_steer_rad(0.03), 0.0);
+}

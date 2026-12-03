@@ -138,6 +138,7 @@ pub struct VehicleBody {
     last_brake_core_temps: [f32; 4],
     last_tyre_temps: [f32; 4],
     last_tyre_surface_temps: [f32; 4],
+    last_tyre_core_temps: [f32; 4],
     last_tyre_pressures: [f32; 4],
     last_tyre_wear: [f32; 4],
     last_fuel_fraction: f32,
@@ -151,6 +152,11 @@ pub struct VehicleBody {
     /// 断油转速（来自车辆 spec），HUD 转速条的红线位置。
     #[init(val = 8000.0)]
     redline_rpm: f32,
+    /// 胎压的最优值（psi）与胎温工作窗口中心（°C），HUD 用它们给读数上色。
+    #[init(val = 26.0)]
+    ideal_pressure_psi: f32,
+    #[init(val = 90.0)]
+    optimal_tyre_c: f32,
     /// 车目录（视觉 FX 用来定位 `extension/ext_config.ini`、`skins/`、`sfx/`）。
     #[init(val = GString::new())]
     car_path: GString,
@@ -404,6 +410,8 @@ impl VehicleBody {
         dict.set("rpm", self.engine_rpm());
         dict.set("gear", self.gear());
         dict.set("redline_rpm", self.redline_rpm);
+        dict.set("tyre_ideal_pressure", self.ideal_pressure_psi);
+        dict.set("tyre_optimal_temp", self.optimal_tyre_c);
         dict.set("steer", self.last_steer);
         dict.set("slip_angle", self.max_wheel_slip_angle());
         dict.set("slip_ratio", self.max_wheel_slip_ratio());
@@ -415,6 +423,8 @@ impl VehicleBody {
         dict.set("tyre_temp", &tyre);
         let tyre_surface = PackedFloat32Array::from(self.last_tyre_surface_temps.to_vec());
         dict.set("tyre_surface_temp", &tyre_surface);
+        let tyre_core = PackedFloat32Array::from(self.last_tyre_core_temps.to_vec());
+        dict.set("tyre_core_temp", &tyre_core);
         let pressure = PackedFloat32Array::from(self.last_tyre_pressures.to_vec());
         dict.set("tyre_pressure", &pressure);
         let wear = PackedFloat32Array::from(self.last_tyre_wear.to_vec());
@@ -568,6 +578,16 @@ impl VehicleBody {
     }
 
     /// 世界模式生成时写入断油转速，供 HUD 画转速条红线。
+    /// 胎压/胎温参考值：HUD 的「离最优多少」用它，避免在 GDScript 里重复读 spec。
+    pub(crate) fn set_tyre_reference(&mut self, ideal_pressure_psi: f32, optimal_c: f32) {
+        if ideal_pressure_psi.is_finite() && ideal_pressure_psi > 0.0 {
+            self.ideal_pressure_psi = ideal_pressure_psi;
+        }
+        if optimal_c.is_finite() && optimal_c > 0.0 {
+            self.optimal_tyre_c = optimal_c;
+        }
+    }
+
     pub(crate) fn set_redline_rpm(&mut self, rpm: f32) {
         if rpm.is_finite() && rpm > 0.0 {
             self.redline_rpm = rpm;
@@ -594,6 +614,7 @@ impl VehicleBody {
         self.last_brake_temps = snapshot.brake_temperatures_c;
         self.last_brake_core_temps = snapshot.brake_core_temperatures_c;
         self.last_tyre_temps = snapshot.tyre_temperatures_c;
+        self.last_tyre_core_temps = snapshot.tyre_core_temperatures_c;
         self.last_tyre_surface_temps = snapshot.tyre_surface_temperatures_c;
         self.last_tyre_pressures = snapshot.tyre_pressures_psi;
         self.last_tyre_wear = snapshot.tyre_wear;

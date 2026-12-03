@@ -45,7 +45,7 @@ python3 scripts/build.py --list                # 看矩阵和能力（哪些能�
 - `--release`：编 release profile（导出包必须）；
 - `--fmod`：Android 编译期开 `fmod` feature 并在导出后注入运行期 `.so`；
   桌面只在原生目标上链接 FMOD；
-- `--hud auto|gt7|classic|all`：本次构建包含的 HUD 风格，写入
+- `--hud auto|gt7|telemetry|broadcast|retro|endurance|irdashies|h2h|classic|all`：本次构建包含的 HUD 风格，写入
   `game/hud/build_manifest.cfg`，导出时未选中的风格目录会被临时排除；
 - `--dry-run`：只打印计划，方便确认参数（CI 里也能用）。
 
@@ -641,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="先跑 cargo check + clippy")
     parser.add_argument("--test", action="store_true", help="逐个 crate 跑 cargo test")
     parser.add_argument("--fmod", action="store_true", help="接 FMOD（Android 一并注入 APK）")
-    parser.add_argument("--hud", default="auto", choices=["auto", "gt7", "classic", "all"],
+    parser.add_argument("--hud", default="auto", choices=["auto", "gt7", "telemetry", "broadcast", "retro", "endurance", "irdashies", "h2h", "blocks", "grandprix", "trackside", "racevision", "pitwall", "blade", "f1like", "racingline", "classic", "all"],
                         help="本次构建包含的 HUD 风格（默认 auto）")
     parser.add_argument("--jobs", "-j", type=int, default=0, help="cargo -j N")
     parser.add_argument("--godot", default=str(android_script.default_godot()),

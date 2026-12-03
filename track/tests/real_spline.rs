@@ -84,3 +84,39 @@ fn hinted_projection_matches_full_scan_on_a_real_line() {
         "hinted projection diverged from the full scan"
     );
 }
+
+/// 真线上的赛车线优化：要么返回一条宽度合法的线且不慢于原线，要么明确放弃。
+#[test]
+#[ignore = "needs a real fast_lane.ai from mods/"]
+fn optimized_line_is_within_width_and_never_slower() {
+    let Ok(path) = std::env::var("VETTURA_AI_LINE") else {
+        eprintln!("skipping: VETTURA_AI_LINE is not set");
+        return;
+    };
+    let line = AiSpline::from_path(PathBuf::from(&path)).expect("parse AI line");
+    let config = vettura_track::RacingLineConfig::default();
+    let model = vettura_track::SpeedModel::default();
+    let Some(optimized) = vettura_track::optimize_if_faster(&line, &config, &model) else {
+        eprintln!("{path}: the original line already wins the lap-time gate");
+        return;
+    };
+
+    assert_eq!(optimized.len(), line.len());
+    let inset = config.car_half_width_m + config.edge_margin_m;
+    // 线只能在原有宽度里移动：原本就比安全边距窄的点无法凭空变宽。
+    for (before, after) in line.extras().iter().zip(optimized.extras()) {
+        assert!(
+            after.side_left_m >= before.side_left_m.min(inset) - 1.0e-3
+                && after.side_right_m >= before.side_right_m.min(inset) - 1.0e-3,
+            "the optimized line leaves the corridor: {} / {} (was {} / {})",
+            after.side_left_m,
+            after.side_right_m,
+            before.side_left_m,
+            before.side_right_m
+        );
+    }
+    assert!(
+        vettura_track::estimate_lap_time(&optimized, &model)
+            < vettura_track::estimate_lap_time(&line, &model)
+    );
+}

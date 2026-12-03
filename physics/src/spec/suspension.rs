@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::spec::wheel::Wheel;
+use crate::suspension_geometry::SuspensionGeometry;
 
 /// Suspension parameters for one corner, from AC `suspensions.ini`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +70,10 @@ pub struct SuspensionSpec {
     /// inclined axis leans it, which is how a steered corner also picks up
     /// camber without any body roll.
     pub kingpin_angle_deg: f32,
+    /// 由 AC 悬架硬点解出的几何量。有它时 camber 曲线、主销后倾/内倾、机械
+    /// 拖距、颠簸转向都优先用它，上面的标量字段只作为兜底和序列化出口。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<SuspensionGeometry>,
 }
 
 impl Default for SuspensionSpec {
@@ -103,6 +108,7 @@ impl Default for SuspensionSpec {
             // Typical road-car steering-axis geometry.
             caster_angle_deg: 4.0,
             kingpin_angle_deg: 8.0,
+            geometry: None,
         }
     }
 }
@@ -166,13 +172,31 @@ impl SuspensionSpec {
         if !steer_angle_rad.is_finite() {
             return 0.0;
         }
-        -self.kingpin_angle_deg.to_radians() * steer_angle_rad.sin()
+        let kingpin_deg = self
+            .geometry
+            .as_ref()
+            .map_or(self.kingpin_angle_deg, |geometry| {
+                geometry.kingpin_inclination_rad.to_degrees()
+            });
+        -kingpin_deg.to_radians() * steer_angle_rad.sin()
     }
 
     /// Caster trail: how far behind the steering pivot the contact patch sits,
     /// metres. It is the lever the vertical load pushes on to centre the
     /// wheel, and it is what makes a shopping-trolley wheel track straight.
+    ///
+    /// A car whose hard points are known uses the axis' real ground
+    /// intersection; the angle × radius estimate is only for hand-authored
+    /// specs.
     pub fn caster_trail_m(&self, wheel_radius_m: f32) -> f32 {
+        if let Some(geometry) = &self.geometry
+            && geometry.caster_trail_m.is_finite()
+            && geometry.caster_trail_m.abs() > 1.0e-4
+        {
+            // 负拖距会让回正力矩反号，把转向越推越大；几何解出负值时仍按
+            // 主销后倾角的保守估计走，避免把一台车变成不稳定系统。
+            return geometry.caster_trail_m.clamp(0.0, 0.2);
+        }
         let radius = if wheel_radius_m.is_finite() {
             wheel_radius_m.max(0.05)
         } else {
@@ -181,8 +205,28 @@ impl SuspensionSpec {
         (radius * self.caster_angle_deg.to_radians().tan()).clamp(0.0, 0.5)
     }
 
+    /// 颠簸转向：压缩 `compression_m` 时轮胎额外的转角，rad。
+    ///
+    /// Jolt 的轮式约束没有转向几何，轮子永远按输入角度直直地转；真实悬架
+    /// 在压缩/回弹时会把 toe 拉进拉出。这里把硬点解出的斜率乘上行程，作为
+    /// 给上层（转向手感、遥测、将来的自研后端）的修正量，不改 Jolt 的输入。
+    pub fn bump_steer_rad(&self, compression_m: f32) -> f32 {
+        let Some(geometry) = &self.geometry else {
+            return 0.0;
+        };
+        let compression = if compression_m.is_finite() {
+            compression_m.clamp(-0.15, 0.15)
+        } else {
+            0.0
+        };
+        (geometry.bump_steer_rad_per_m * compression).clamp(-0.05, 0.05)
+    }
+
     /// Camber of the wheel at a given compression, radians.
     pub fn camber_rad(&self, compression_m: f32) -> f32 {
+        if let Some(geometry) = &self.geometry {
+            return geometry.camber_rad(compression_m);
+        }
         let compression = if compression_m.is_finite() {
             compression_m.max(0.0)
         } else {

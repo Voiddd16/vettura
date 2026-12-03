@@ -190,6 +190,154 @@ impl AiSpline {
         })
     }
 
+    /// 用一组点构造一条线：左右宽度统一，速度列与半径提示按几何重算。
+    ///
+    /// 给程序生成的线用（测试夹具、工具、赛车线优化后的重建）。左/右宽度
+    /// 是相对线的距离，和 `fast_lane.ai` 的 `side_left/right` 语义一致。
+    pub fn from_points(
+        positions: &[Vec3],
+        side_left_m: f32,
+        side_right_m: f32,
+    ) -> TrackResult<Self> {
+        if positions.len() < 2 {
+            return Err(format_error(
+                "AI spline needs at least two points".to_owned(),
+            ));
+        }
+        if positions.iter().any(|position| !position.is_finite()) {
+            return Err(format_error(
+                "AI spline contains a non-finite point".to_owned(),
+            ));
+        }
+        let left = if side_left_m.is_finite() {
+            side_left_m.max(0.0)
+        } else {
+            0.0
+        };
+        let right = if side_right_m.is_finite() {
+            side_right_m.max(0.0)
+        } else {
+            0.0
+        };
+
+        let mut points = Vec::with_capacity(positions.len());
+        for (id, position) in positions.iter().enumerate() {
+            points.push(AiPoint {
+                position: *position,
+                length_m: 0.0,
+                id: id as i32,
+            });
+        }
+        let cumulative_m = cumulative_lengths(&points);
+        for (index, point) in points.iter_mut().enumerate() {
+            point.length_m = cumulative_m[index];
+        }
+        let curvatures = point_curvatures(&points);
+        let extras = (0..points.len())
+            .map(|index| AiPointExtra {
+                speed_mps: 0.0,
+                throttle: 0.0,
+                brake: 0.0,
+                lateral_g: 0.0,
+                radius_m: hint_radius(curvatures[index]),
+                side_left_m: left,
+                side_right_m: right,
+                camber: 0.0,
+                direction: 0.0,
+                normal: Vec3::Y,
+                length_m: points[index].length_m,
+                forward: forward_at(&points, index),
+                tag: 0.0,
+                grade: 0.0,
+            })
+            .collect();
+
+        Ok(Self {
+            version: VERSION,
+            lap_time_ms: 0,
+            sample_count: points.len() as i32,
+            cumulative_m,
+            curvatures,
+            points,
+            extras,
+            has_grid: false,
+        })
+    }
+
+    /// 用新的点位置重建这条线：宽度、速度提示和前后向量一起更新，
+    /// 里程与曲率全部重算。
+    ///
+    /// 这是赛车线优化的落地口：线被横向移动后，AI 的投影、限速和宽度钳制
+    /// 都必须基于新几何，而不是原文件的缓存值。
+    pub fn with_geometry(
+        &self,
+        positions: &[Vec3],
+        side_left_m: &[f32],
+        side_right_m: &[f32],
+        speeds_mps: &[f32],
+    ) -> TrackResult<Self> {
+        let count = self.points.len();
+        if count == 0
+            || positions.len() != count
+            || side_left_m.len() != count
+            || side_right_m.len() != count
+            || speeds_mps.len() != count
+        {
+            return Err(format_error(
+                "AI spline geometry has the wrong number of samples".to_owned(),
+            ));
+        }
+        if positions.iter().any(|position| !position.is_finite())
+            || side_left_m.iter().any(|value| !value.is_finite())
+            || side_right_m.iter().any(|value| !value.is_finite())
+            || speeds_mps.iter().any(|value| !value.is_finite())
+        {
+            return Err(format_error(
+                "AI spline geometry contains a non-finite value".to_owned(),
+            ));
+        }
+
+        let mut points = Vec::with_capacity(count);
+        for (index, position) in positions.iter().enumerate() {
+            points.push(AiPoint {
+                position: *position,
+                length_m: 0.0,
+                id: self.points[index].id,
+            });
+        }
+        let cumulative_m = cumulative_lengths(&points);
+        for (index, point) in points.iter_mut().enumerate() {
+            point.length_m = cumulative_m[index];
+        }
+        let curvatures = point_curvatures(&points);
+
+        let mut extras = if self.extras.len() == count {
+            self.extras.clone()
+        } else {
+            vec![blank_extra(); count]
+        };
+        for (index, extra) in extras.iter_mut().enumerate() {
+            extra.side_left_m = side_left_m[index].max(0.0);
+            extra.side_right_m = side_right_m[index].max(0.0);
+            extra.speed_mps = speeds_mps[index].max(0.0);
+            extra.length_m = points[index].length_m;
+            extra.forward = forward_at(&points, index);
+            extra.radius_m = hint_radius(curvatures[index]);
+        }
+
+        Ok(Self {
+            version: self.version,
+            // 几何一变，作者标注的圈速不再对应这条线。
+            lap_time_ms: 0,
+            sample_count: self.sample_count,
+            cumulative_m,
+            curvatures,
+            points,
+            extras,
+            has_grid: self.has_grid,
+        })
+    }
+
     pub fn version(&self) -> i32 {
         self.version
     }
@@ -687,6 +835,53 @@ fn cumulative_lengths(points: &[AiPoint]) -> Vec<f32> {
 
 /// Clearance added by [`AiSpline::start_pose`], metres.
 pub const SPAWN_CLEARANCE_M: f32 = 0.05;
+
+fn blank_extra() -> AiPointExtra {
+    AiPointExtra {
+        speed_mps: 0.0,
+        throttle: 0.0,
+        brake: 0.0,
+        lateral_g: 0.0,
+        radius_m: 0.0,
+        side_left_m: 0.0,
+        side_right_m: 0.0,
+        camber: 0.0,
+        direction: 0.0,
+        normal: Vec3::Y,
+        length_m: 0.0,
+        forward: Vec3::NEG_Z,
+        tag: 0.0,
+        grade: 0.0,
+    }
+}
+
+fn hint_radius(curvature: f32) -> f32 {
+    if curvature.is_finite() && curvature.abs() > 1.0e-4 {
+        1.0 / curvature.abs()
+    } else {
+        0.0
+    }
+}
+
+/// 水平前向：前后点连线的水平投影；退化时退回单侧差分。
+fn forward_at(points: &[AiPoint], index: usize) -> Vec3 {
+    let count = points.len();
+    if count < 2 {
+        return Vec3::NEG_Z;
+    }
+    let previous = points[(index + count - 1) % count].position;
+    let next = points[(index + 1) % count].position;
+    let central = Vec3::new(next.x - previous.x, 0.0, next.z - previous.z);
+    if central.length_squared() > 1.0e-8 {
+        return central.normalize();
+    }
+    let current = points[index].position;
+    let single = Vec3::new(next.x - current.x, 0.0, next.z - current.z);
+    if single.length_squared() > 1.0e-8 {
+        return single.normalize();
+    }
+    Vec3::NEG_Z
+}
 
 fn format_error(message: String) -> TrackError {
     TrackError::Format(message)

@@ -1,6 +1,8 @@
 //! Assetto Corsa 车模音频发现 + FMOD Studio runtime 直达。
 //!
-//! 这个 crate **不解析 `.bank`**：bank 里的 FMOD 封装由 FMOD Engine 自己解码。
+//! 这个 crate **不解析音频**：bank 里的 FMOD 封装由 FMOD Engine 自己解码；只有
+//! FSB5 回退需要读一层元数据——[`bank`] 从 RIFF 里取 autopitch 根转速，让回退
+//! 的 pitch 和 FMOD 自己播时一致。
 //! Rust 侧只做三件事：
 //!
 //! 1. 读 `sfx/GUIDs.txt`，拿到事件名与 GUID（[`guids`]）；
@@ -23,6 +25,7 @@
 //! cargo build -p vettura-audio --features fmod   # 或 -p vettura-godot --features fmod
 //! ```
 
+pub mod bank;
 pub mod error;
 pub mod guids;
 pub mod manifest;

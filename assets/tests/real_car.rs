@@ -210,3 +210,50 @@ fn real_f1_car_maps_engine_curve_and_inline_comments() {
     // Static camber, negative as the car is authored.
     assert_eq!(front.static_camber_deg, -3.0);
 }
+
+fn porsche_992_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mods/trr_porsche_992_gt3r")
+}
+
+/// 真实 GT3 的硬点解算：主销/外倾/拖距都落在实车量级，且左右镜像一致。
+#[test]
+#[ignore]
+fn real_gt3_hardpoints_derive_plausible_suspension_geometry() {
+    let root = porsche_992_root();
+    if !root.is_dir() {
+        eprintln!("skipping: {} is not available", root.display());
+        return;
+    }
+    let spec = CarFolder::open(&root)
+        .expect("real car folder should open")
+        .vehicle_spec()
+        .expect("real car data should map");
+
+    let left = &spec.wheels[vettura_physics::Wheel::FrontLeft.index()].suspension;
+    let right = &spec.wheels[vettura_physics::Wheel::FrontRight.index()].suspension;
+    let geometry = left.geometry.as_ref().expect("front hard points derive");
+    let mirrored = right.geometry.as_ref().expect("right front derives");
+
+    // 这台车的实车数据：主销后倾约 10.7°，内倾约 14.2°。
+    assert!(
+        (5.0..20.0).contains(&geometry.caster_rad.to_degrees()),
+        "caster {}",
+        geometry.caster_rad.to_degrees()
+    );
+    assert!(
+        (5.0..20.0).contains(&geometry.kingpin_inclination_rad.to_degrees()),
+        "kpi {}",
+        geometry.kingpin_inclination_rad.to_degrees()
+    );
+    assert!(geometry.camber_gain_rad_per_m < 0.0);
+    assert!((0.02..0.10).contains(&geometry.caster_trail_m));
+    assert!(
+        (-0.15..0.30).contains(&geometry.roll_centre_height_m(0.34, 0.85).unwrap()),
+        "roll centre"
+    );
+    assert!((geometry.camber_gain_rad_per_m - mirrored.camber_gain_rad_per_m).abs() < 1e-3);
+    assert!((geometry.scrub_radius_m - mirrored.scrub_radius_m).abs() < 1e-3);
+    // 外倾曲线过静置点，压缩后更负。
+    assert!((left.camber_rad(0.0).to_degrees() + 3.0).abs() < 0.1);
+    assert!(left.camber_rad(0.03) < left.camber_rad(0.0));
+}

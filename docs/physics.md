@@ -277,9 +277,12 @@ E    使 3×峰值滑移处仍保留 FALLOFF_LEVEL 的抓地
   `roll_center_height × Fy`。现在每轴按 `roll_center_height_m` 用绕前轴的
   修正力矩补上这个差；默认 0.05 m，mod 可用 `ROLL_CENTER` 覆盖，设 0 则
   与之前完全一致。实测 0.12 m 的侧倾中心比 0 m 车身侧倾小 >10%。
-  > AC 的 `WBCAR_*` 硬点与 `TRACK` 不在同一个可信坐标系里（算出来的瞬心
-  > 落在车外 5.9 m），因此没有从硬点反推侧倾中心；默认值 + 显式覆盖是
-  > 更诚实的做法。
+  > 现在硬点会真的解算（`physics/src/suspension_geometry.rs`）。AC 的
+  > `WBCAR_*` / `WBTYRE_*` 是相对轮心、`+X` 向车内的一组点，和 `TRACK`
+  > 不共原点但可以正常投影。近似平行的摆臂会把前视瞬心推到车外几百米，
+  > 这是几何本身的结果，不是坐标系错误：真正要用的是「接触点—瞬心」连线
+  > 在中线处的高度。解出的高度以**地面**为基准，落在 [-0.15, 0.8] m 之外
+  > 或数据退化时退回默认值；显式 `ROLL_CENTER` 仍然优先。
 
 ### 转向轴几何（caster/kingpin）、软限速器、换挡断油、海拔
 
@@ -289,6 +292,9 @@ E    使 3×峰值滑移处仍保留 FALLOFF_LEVEL 的抓地
   （`steer_camber_gain` ≈ −KPI·sin δ），所以大转向角弯里不用等车身侧倾，
   外侧轮胎就已经倾斜了；caster 拖距 `caster_trail` 让垂直载荷在转向轴后
   产生额外的回正力矩（第二个自动回正项，随载荷而非侧向力增长）。
+  有硬点时 caster / KPI / 机械拖距 / 偏移距不再用默认值，而是由主销轴
+  （`WBTYRE_BOTTOM → WBTYRE_TOP`）与地面交点直接解出；显式 `CASTER` /
+  `KINGPIN` 仍然覆盖。
 - **软限速器（`LIMITER_HZ`）**：超过红线不是切断，而是按 60 Hz 断续断火，
   占空比随超速收窄 → 转速“弹”在红线上而不是撞墙。
 - **换挡断油（`AUTO_CUTOFF_TIME`）**：AC 写的是毫秒；检测到升挡后把油门清零
@@ -427,10 +433,17 @@ Jolt 只有一个对称阻尼（取压缩/回弹平均）。`DAMP_FAST_BUMP(THRE
 Jolt 不会因侧倾改变外倾角，而外倾正是把接触斑压平的那一环：
 
 ```
-camber(compression) = STATIC_CAMBER + camber_gain · compression
+camber(compression) = STATIC_CAMBER + gain · compression + curvature · compression²
 thrust              = camber_thrust_coeff · load · camber（沿该轮“向外”轴）
 grip               *= 1 − camber_grip_loss · |camber − 最优外倾| / 窗口
 ```
+
+有硬点时 `gain` / `curvature` 不是猜的：上摆臂绕自己的车身铰轴转，转角由
+「立柱上下球头距离恒定」解出；立柱绕主销剩下的自由度由转向拉杆长度定角，
+于是压缩时的外倾、toe（bump steer）都是解出来的。前轴和后轴都能解，后轴
+没有 toe link 时 bump steer 记 0（没有第二条约束链路，那个数只是姿态约定
+的产物）。解一次是微秒级，只在装车时做一次，结果缓存在
+`SuspensionSpec::geometry` 里。
 
 外倾推力朝轮胎倾斜的一侧，所以负外倾在两侧都指向车身内侧：静态左右抵消
 （停放侧向速度 <0.05 m/s），载荷转移到外侧轮时净推力指向弯心。推力作用在

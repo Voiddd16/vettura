@@ -7,12 +7,16 @@
 //! 为了几种数据类型而拖进整个物理世界。
 
 mod groove;
+pub mod racing_line;
 mod section;
 mod spline;
 mod surface;
 mod weather;
 
 pub use groove::{DEFAULT_GROOVE_CELL_M, GrooveDef, GrooveMap, GrooveSettings, parse_groove_ini};
+pub use racing_line::{
+    RacingLineConfig, SpeedModel, estimate_lap_time, optimize, optimize_if_faster,
+};
 pub use section::TrackSection;
 pub use spline::{
     AiPoint, AiPointExtra, AiProjection, AiSample, AiSpline, SPAWN_CLEARANCE_M, SPLINE_VERSION,

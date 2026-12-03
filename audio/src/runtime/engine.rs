@@ -90,6 +90,8 @@ struct LoopSample {
     channel: Channel,
     /// 采样录制时的转速，用来把车辆 rpm 映射成播放速率。
     reference_rpm: f32,
+    /// bank 里这个采样在 rpm 参数上的区间；区间外不该混进来。
+    rpm_range: Option<(f32, f32)>,
     view: SampleView,
     /// 车头 / 车尾麦克风位置。车外视角只选其中一侧，避免前后采样同时叠加
     /// 产生梳状滤波和尖锐感。
@@ -103,6 +105,7 @@ struct FsbSample {
     sound: Sound,
     view: SampleView,
     reference_rpm: Option<f32>,
+    rpm_range: Option<(f32, f32)>,
     /// 采样时长（毫秒）。分类时用它区分"循环层"和"一次性音效"，
     /// 避免把几十秒的 transmission/upsh 长循环当成换挡短音效。
     duration_ms: u32,
@@ -283,20 +286,36 @@ impl FallbackAudio {
     ///
     /// 车外视角优先车尾（排气侧）采样；同时有车头/车尾两套录音时，把车头
     /// 那条排除掉，避免两个麦克风位置的声音叠在一起。
-    fn usable_indices(layer: &[LoopSample], in_cockpit: bool) -> Vec<usize> {
+    fn usable_indices(layer: &[LoopSample], in_cockpit: bool, rpm: f32) -> Vec<usize> {
         let view_ok = |sample: &LoopSample| sample.view.matches(in_cockpit);
         let prefer_rear = !in_cockpit
             && layer
                 .iter()
                 .any(|sample| view_ok(sample) && sample.position == SamplePosition::Rear);
-        layer
+        let usable: Vec<usize> = layer
             .iter()
             .enumerate()
             .filter(|(_, sample)| {
                 view_ok(sample) && (!prefer_rear || sample.position != SamplePosition::Front)
             })
             .map(|(index, _)| index)
-            .collect()
+            .collect();
+        // 再按 bank 的 rpm 区间收窄：1000..7000 的采样不该在 8000 rpm 还在响。
+        // 区间全不匹配（数据不全/转速在红线外）时保持原选择，不要静音。
+        let in_range: Vec<usize> = usable
+            .iter()
+            .copied()
+            .filter(|index| {
+                layer[*index]
+                    .rpm_range
+                    .is_none_or(|(start, end)| rpm >= start && rpm <= end)
+            })
+            .collect();
+        if in_range.is_empty() {
+            usable
+        } else {
+            in_range
+        }
     }
 
     fn mix_engine_layer(
@@ -306,7 +325,7 @@ impl FallbackAudio {
         rpm: f32,
         volume: f32,
     ) -> Result<()> {
-        let usable = Self::usable_indices(layer, in_cockpit);
+        let usable = Self::usable_indices(layer, in_cockpit, rpm);
         let mut selection: Vec<(usize, f32)> = Vec::with_capacity(2);
         if let (Some(first), Some(last)) = (usable.first().copied(), usable.last().copied()) {
             match (
@@ -1012,6 +1031,7 @@ fn loop_sample(
         _sound: sample.sound,
         channel,
         reference_rpm: reference_rpm.max(1.0),
+        rpm_range: sample.rpm_range,
         view: sample.view,
         position: sample_position(&sample.name.to_ascii_lowercase()),
     })
@@ -1024,6 +1044,15 @@ fn loop_sample(
 fn collect_fsb_samples(core: &libfmod::System, bank_bytes: &[u8]) -> Result<CollectedSamples> {
     let mut containers = Vec::new();
     let mut samples = Vec::new();
+    // Studio bank 的 INST/PMLB 给出每个采样录制时的转速；比从采样名猜准。
+    let automation = crate::bank::automation_by_subsound(bank_bytes);
+    if !automation.is_empty() {
+        eprintln!(
+            "[vettura-audio] rpm automation from bank: {}",
+            automation.len()
+        );
+    }
+    let mut subsound_index = 0usize;
     for (index, chunk) in fsb_chunks(bank_bytes).into_iter().enumerate() {
         // libfmod 的 Core `create_sound` 只接受文件路径；FMOD 对 OPENMEMORY 的
         // FSB 容器要求 exinfo 显式给长度，写临时文件更稳。
@@ -1038,6 +1067,10 @@ fn collect_fsb_samples(core: &libfmod::System, bank_bytes: &[u8]) -> Result<Coll
         let count = container.get_num_sub_sounds().map_err(fmod_error)?;
         for sub_index in 0..count {
             let sound = container.get_sub_sound(sub_index).map_err(fmod_error)?;
+            // FSB 的子采样顺序就是 WAV 块里记的 index；先取走再判空名，
+            // 否则跳过的采样会让后面的 root 错位。
+            let info = automation.get(subsound_index);
+            subsound_index += 1;
             let name = sound.get_name(256).unwrap_or_default();
             if name.is_empty() {
                 continue;
@@ -1046,9 +1079,15 @@ fn collect_fsb_samples(core: &libfmod::System, bank_bytes: &[u8]) -> Result<Coll
             let duration_ms = sound
                 .get_length(libfmod::ffi::FMOD_TIMEUNIT_MS)
                 .unwrap_or(0);
+            let range = info.map(|entry| (entry.start_rpm, entry.end_rpm));
             samples.push(FsbSample {
                 view: sample_view(&lower),
-                reference_rpm: reference_rpm(&lower),
+                // autopitch 根 > 区间中点 > 名字里的转速，依次降级。
+                reference_rpm: info
+                    .and_then(|entry| entry.root_rpm)
+                    .or_else(|| range.map(|(start, end)| (start + end) * 0.5))
+                    .or_else(|| reference_rpm(&lower)),
+                rpm_range: range,
                 duration_ms,
                 name,
                 sound,

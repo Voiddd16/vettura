@@ -12,7 +12,7 @@ AC 兼容性的"胶水层"：打开车目录 → 选数据源 → 解析参数 �
 | --- | --- |
 | `car.rs` | `CarFolder` / `CarData` / `DataSource`：定位数据源（`data.acd` 或已解包的 `data/`）、按名读 INI/LUT、选主模型 `.kn5`（`lods.ini` → 最大文件） |
 | `track.rs` | `TrackModule`：`models*.ini` / `surfaces.ini` / `sections.ini` 解析、碰撞 KN5 → 物理帧三角网、`SurfaceMap` / 发车格 / AI 线组装，结果装进 `vettura_world::World` |
-| `physics_mapping.rs` | AC 参数 → `vettura_physics::VehicleSpec` 全字段映射（约 1300 行）：`car.ini` / `engine.ini` / `drivetrain.ini` / `suspensions.ini` / `tyres.ini` / `aero.ini` / `brakes.ini`，含 `power.lut` 扭矩曲线、惯量张量合理性校验 |
+| `physics_mapping.rs` | AC 参数 → `vettura_physics::VehicleSpec` 全字段映射（约 1400 行）：`car.ini` / `engine.ini` / `drivetrain.ini` / `suspensions.ini` / `tyres.ini` / `aero.ini` / `brakes.ini`，含 `power.lut` 扭矩曲线、惯量张量合理性校验；`WBCAR_*` / `WBTYRE_*` 硬点交给 `CornerGeometry` 派生 camber 曲线、caster/KPI、拖距与侧倾中心 |
 | `error.rs` | `AssetError`：缺文件、缺 key、数据不合理……带文件与字段定位；赛道侧另有 `TrackLoadError` |
 
 ## 关键入口

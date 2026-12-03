@@ -16,6 +16,7 @@ AC 参数映射住在 `vettura-assets`，物理核心可以用合成车测试，
 | `coords.rs` | AC ↔ Godot / Vettura 物理帧转换（`ac_to_godot`），原 `vettura-core` 合并而来（当时整 crate 实际只有它被调用） |
 | `units.rs` | SI 单位约定与 `GRAVITY`（全仓唯一来源） |
 | `tyre_model.rs` | `SlipCurve`：Magic Formula（Pac89，移植自 Project Chrono）滑移曲线拟合，按 AC 数据的峰值点/衰减点求 B/C/E |
+| `suspension_geometry.rs` | 3D 双叉臂硬点解算：上摆臂转角由立柱刚性约束求根、立柱绕主销由拉杆长度定角，输出 camber/steer/KPI/caster/trail/scrub/bump steer 与前视/侧视瞬心（`SuspensionGeometry` 缓存进 `SuspensionSpec`） |
 | `backends/simple.rs` | 力基线占位后端：端到端联调与无求解器环境用，常量均为占位值 |
 | `backends/chrono/` + `cpp/` | Chrono::Vehicle 适配（feature `chrono` 门控，**默认关闭**）：C ABI 桥（非 cxx）、spec → Chrono JSON；Chrono 缺席时 build.rs 自动 stub，任意机器可编译 |
 

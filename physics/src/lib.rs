@@ -15,6 +15,7 @@ pub mod coords;
 pub mod simulation;
 pub mod spec;
 pub mod state;
+pub mod suspension_geometry;
 pub mod tyre_model;
 pub mod units;
 
@@ -35,5 +36,8 @@ pub use spec::{
     VehicleSpec, Wheel, WheelSpec, WingSpec, series_spring_rate,
 };
 pub use state::{VehicleState, WheelState};
+pub use suspension_geometry::{
+    CornerGeometry, CornerPose, CornerSide, SuspensionGeometry, WishboneHardpoints,
+};
 pub use tyre_model::SlipCurve;
 pub use units::GRAVITY;

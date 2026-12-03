@@ -53,10 +53,13 @@ GDExtension 的 rpath 另外带 `@loader_path`、`@loader_path/../Frameworks`（
 
 ## Rust 侧集成
 
-`vettura-audio` 不解析 bank/FSB，只做两件事：
+`vettura-audio` **不解析音频**，只做三件事：
 
 1. `sfx/GUIDs.txt` → 事件名 / GUID（`vettura_audio::guids`）；
-2. `sfx/<car_id>.bank` → FMOD `load_bank_memory`（`vettura_audio::manifest` + `runtime::AudioEngine`）。
+2. `sfx/<car_id>.bank` → FMOD `load_bank_memory`（`vettura_audio::manifest` + `runtime::AudioEngine`）；
+3. FSB5 fallback 需要一层**只读元数据**：`vettura_audio::bank` 从 RIFF 的
+   `PRMB` / `PMLB` / `WAIB` / `WAV ` / `INST` 里取「子采样 → rpm 区间（+ Studio
+   的 autopitch 根）」。音频采样本身仍交给 FMOD 解码。
 
 链路：
 
@@ -74,7 +77,8 @@ AudioEngine::start()
   Studio::update()
 ```
 
-- bank 里的 FMOD 专有音频封装由 FMOD Engine 自己解码，Rust 侧不做 `.bank/.FSB` 解析；
+- bank 里的 FMOD 专有音频封装由 FMOD Engine 自己解码；Rust 侧只读 1 KB 级的
+  参数表（见上一节第 3 点），不碰采样数据；
 - 每帧在 Godot `_process` 里调用一次 `FmodSystem` 的 `_process`，它会转调 `studio.update()`；
 - 事件参数名在不同 mod 里不一致，运行时用候选名探测并跳过缺失项（`rpms` / `throttle` / `load` / `speed` / `view`）。
 
@@ -137,6 +141,15 @@ FMOD 会报 `Bus not found` / `assertion: 'busModel' failed`，事件实际**完
   `transmission_Nth` / `backfire` / `traction_control`；`upsh*` / `dwsh*` 是长
   循环，识别出来但不参与一次性播放；
 - `*_ext_*` / `*_int_*` 区分车外/车内，没有前缀的两种视角共用；
+- **先读 bank 自己的 rpm 参数表**（`audio/src/bank.rs`）：FMOD 的 `PRMB` 给出
+  参数名，`PMLB` 给出每个乐器在 `rpms` 上的区间，`WAIB`/`WAV ` 把它落到具体的
+  FSB 子采样序号。AC 常用的 FEV bank 没有 autopitch 根，但区间是完整的
+  （Porsche 992：怠速 `0..1200`、中段 `1000..7000`、高转 `5200..7400` /
+  `6800..9000` / `7200..9000`）；Studio bank 还带根转速，pitch 就是
+  `rpm / root`；
+- 有区间时只在区间内混那一条：`1000..7000` 的采样不会在 8000 rpm 还在响。
+  区间全不匹配（数据缺失或转速在红线外）时退回全集，不静音；FEV 没有根转速，
+  用区间中点作参考，再退回名字里的转速；
 - 名字里带录制转速（`6halfK`=6500、`12halfK`=12500、`14Kish`=14000）的采样按
   rpm 交叉淡化，其余按 `low/mid/high` 粗分或均分到怠速..9000 rpm；
 - **同一层最多只播相邻的两个采样**。以前把所有三角权重内的采样同时叠加，
@@ -165,6 +178,9 @@ FMOD 会报 `Bus not found` / `assertion: 'busModel' failed`，事件实际**完
 
 ```bash
 cargo test --manifest-path audio/Cargo.toml --lib runtime::roles
+cargo test --manifest-path audio/Cargo.toml --lib bank
+cargo run -q -p vettura-audio --example bank_roots -- mods/trr_porsche_992_gt3r/sfx/*.bank
+# 打印每层采样的 rpm 区间（真实 FEV bank：18 条引擎层）
 ```
 
 **关键坑（都踩过）**：Core API 的 `Channel::set_frequency` 单位是 **Hz**，不是

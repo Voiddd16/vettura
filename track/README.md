@@ -15,7 +15,8 @@ Jolt 世界。拆出来之后，这层数据可以被不跑物理的工具/分�
 | `surface.rs` | `SurfaceMap` / `SurfaceTable` / `MeshSurfaceIndex` / `ColliderTriangle`：矩形/圆 patch（覆盖优先）+ 逐三角形网格索引 → 每轮摩擦/滚阻查询 |
 | `groove.rs` | `GrooveMap`：位置驱动橡胶堆积（`groove.ini`）→ 行驶线随时间提升抓地 |
 | `weather.rs` | `Weather`：湿滑/积水/温度/风/空气密度对抓地、滚阻、气动的影响 |
-| `spline.rs` | `AiSpline`（`fast_lane.ai` / `pit_lane.ai` / `ideal_line.ai` v7）解析、投影、按里程采样、逐点曲率 |
+| `spline.rs` | `AiSpline`（`fast_lane.ai` / `pit_lane.ai` / `ideal_line.ai` v7）解析、投影、按里程采样、逐点曲率；`from_points` / `with_geometry` 用于程序生成与重建线 |
+| `racing_line.rs` | 赛道宽度内的赛车线重排：最小化离散曲率（坐标下降 + 超松弛），横向斜率/平滑钳制，用 `Σ ds·√κ` 简化圈速门禁决定是否采纳；`optimize_if_faster` 是调用入口 |
 | `section.rs` | `TrackSection`：`sections.ini` 的分段边界语义 |
 | `lib.rs` | `TrackError` / `TrackResult` 与公开重导出 |
 
@@ -33,10 +34,14 @@ Jolt 世界。拆出来之后，这层数据可以被不跑物理的工具/分�
 ```rust
 use vettura_track::{AiSpline, SurfaceKind, SurfaceMap, Weather};
 
+use vettura_track::racing_line::{RacingLineConfig, SpeedModel, optimize_if_faster};
+
 let map = SurfaceMap::all(SurfaceKind::Asphalt);
 let line = AiSpline::from_path("mods/daytona_2017/roadcourse/ai/fast_lane.ai")?;
 let wet = Weather::wet(0.6);
-# let _ = (map, line, wet);
+// 只有在简化圈速模型确认更快时才换线；原线更好就用原线。
+let faster = optimize_if_faster(&line, &RacingLineConfig::default(), &SpeedModel::default());
+# let _ = (map, line, wet, faster);
 # Ok::<(), vettura_track::TrackError>(())
 ```
 

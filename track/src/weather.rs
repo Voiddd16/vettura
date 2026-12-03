@@ -10,7 +10,7 @@
 
 use glam::Vec3;
 
-use crate::surface::SurfaceProperties;
+use crate::surface::{SurfaceKind, SurfaceProperties};
 
 /// Atmospheric and track conditions.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +151,29 @@ impl Weather {
     pub fn with_grip_scale(mut self, grip_scale: f32) -> Self {
         self.grip_scale = finite_clamp(grip_scale, 0.0, 4.0, 1.0);
         self
+    }
+
+    /// 沥青路面当前的抓地倍率，相对干燥：干湿插值再乘全局 `grip_scale`。
+    ///
+    /// AI 的规划器拿它当「路面还剩多少抓地」：干地 `1.0`、大雨约 `0.72`。
+    /// 用沥青而不是逐点表面，是因为 AI 的赛车线本来就在路面上；轮子压到
+    /// 草地/砾石时是恢复逻辑的事，不是规划包络的事。
+    pub fn road_grip_factor(&self) -> f32 {
+        let asphalt = SurfaceKind::Asphalt.properties();
+        let dry = asphalt.dry_grip.max(1.0e-3);
+        let wet = asphalt.wet_grip.max(0.0);
+        let wetness = if self.wetness.is_finite() {
+            self.wetness.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let surface = (dry + (wet - dry) * wetness) / dry;
+        let scale = if self.grip_scale.is_finite() {
+            self.grip_scale.clamp(0.0, 4.0)
+        } else {
+            1.0
+        };
+        (surface * scale).clamp(0.1, 2.0)
     }
 
     pub fn with_air_density(mut self, density_kg_m3: f32) -> Self {
@@ -379,5 +402,26 @@ mod tests {
         .clamped();
         assert!(broken.air_temperature_c > 0.0);
         assert!(broken.track_temperature_c > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod ai_grip_tests {
+    use super::*;
+
+    #[test]
+    fn road_grip_falls_with_wetness_and_follows_the_global_scale() {
+        assert!((Weather::dry().road_grip_factor() - 1.0).abs() < 1.0e-6);
+        let wet = Weather::wet(1.0).road_grip_factor();
+        assert!((0.65..0.80).contains(&wet), "full wet grip factor {wet}");
+        let scaled = Weather::dry().with_grip_scale(0.5).road_grip_factor();
+        assert!((scaled - 0.5).abs() < 1.0e-6);
+        // 脏数据不产生 0 或 NaN 包络。
+        let broken = Weather {
+            wetness: f32::NAN,
+            grip_scale: f32::NAN,
+            ..Weather::dry()
+        };
+        assert!(broken.road_grip_factor().is_finite());
     }
 }

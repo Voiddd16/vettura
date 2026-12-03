@@ -1,7 +1,8 @@
 # vettura-audio
 
 AC 车模音频发现 + **FMOD Studio runtime 直连**。Rust 侧不解码音频：bank 里的
-FMOD 封装由 FMOD Engine 解码。老 AC bank 缺 master bus、Studio 事件静音时，
+FMOD 封装由 FMOD Engine 解码；只读一层参数表，给 FSB5 回退提供「哪个采样在
+哪个 rpm 区间、根转速是多少」。老 AC bank 缺 master bus、Studio 事件静音时，
 会扫描 bank 内嵌的 FSB5 容器，把真实采样交给 Core API 播放（见 `docs/audio.md`）。
 
 ## 模块地图
@@ -9,11 +10,13 @@ FMOD 封装由 FMOD Engine 解码。老 AC bank 缺 master bus、Studio 事件�
 | 文件 | 职责 |
 | --- | --- |
 | `guids.rs` | 解析 `sfx/GUIDs.txt`：事件名 ↔ GUID 表（`SoundEvent`） |
+| `bank.rs` | 只读解析 bank 的 `PRMB` / `PMLB` / `WAIB` / `WAV ` / `INST`：子采样 → `rpms` 区间与（Studio）autopitch 根；FEV 没有根时只给区间 |
 | `manifest.rs` | `SoundManifest`：定位 `sfx/<car_id>.bank`，事件表落位 |
 | `runtime.rs` | `AudioEngine` 门面：`Studio::create` → `load_bank_memory` → `get_event` → `create_instance/start` → 每帧 `update`；3D 听者与车辆参数（rpm/load…）注入，候选参数名自适应不同 mod |
 | `runtime/roles.rs` | **统一采样解析器**：按通用 AC 命名 + 时长 + `ext/int` 视角给 FSB 采样分配角色；不含车型分支，带单元测试 |
 | `runtime/engine.rs` | `FmodEngine`：真正调用 libfmod 的实现（仅 `fmod_sdk_found` 时编译），含参数名探测、3D 属性转换与 FSB5 fallback 混音 |
 | `examples/fallback_probe.rs` | 诊断例程：加载真车 bank，按角色驱动 fallback 并写 WAV |
+| `examples/bank_roots.rs` | 不需要 SDK：打印真实 bank 的逐采样 rpm 区间 |
 | `runtime/plugins.rs` | bank 插件（FMOD Distance Filter）的搜索顺序与注册（仅 `fmod_sdk_found` 时编译） |
 | `error.rs` | `AudioError`（含 `NotLinked`） |
 
