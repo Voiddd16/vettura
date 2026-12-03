@@ -23,6 +23,9 @@
 //! [session.start]
 //! after_s = 900                     # 排位结束后至少 15 分钟
 //! at = "2026-12-05T14:00:00+08:00"  # 且不早于这个时刻
+//!
+//! [session.window]
+//! close = "2026-12-05T16:00:00+08:00"   # 到点必须结束（转播/日落）
 //! ```
 
 use std::fmt;
@@ -87,6 +90,9 @@ pub struct SessionPlan {
     /// 本节最早什么时候能开始。默认「上一节一结束就开」。
     #[serde(default, skip_serializing_if = "StartRule::is_empty")]
     pub start: StartRule,
+    /// 本节必须在什么窗口里跑完。默认「想跑多久跑多久」。
+    #[serde(default, skip_serializing_if = "WindowRule::is_empty")]
+    pub window: WindowRule,
 }
 
 /// 一段（一节里的一个子环节）。
@@ -171,6 +177,76 @@ impl StartRule {
             (Some(at), None) => Some(at),
             (None, delayed) => delayed,
         }
+    }
+}
+
+/// 一节的运行窗口（**上界**）。
+///
+/// [`StartRule`] 说的是「最早什么时候能开」，这里说「最晚什么时候必须结束」。
+/// 两个合起来才是完整的时刻表：
+///
+/// ```toml
+/// [session.start]
+/// at = "2026-12-05T14:00:00+08:00"      # 14:00 开赛
+///
+/// [session.window]
+/// close = "2026-12-05T16:00:00+08:00"   # 16:00 前必须结束
+/// ```
+///
+/// 到点由赛会挥格旗，按**当时**的名次结算——这也是真实赛事的做法（转播窗口
+/// 到了、天要黑了、赛道要关闭，比赛就提前结束）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowRule {
+    /// 必须在这个时刻之前结束，Unix 秒（UTC）。
+    ///
+    /// 写法同 [`StartRule::at`]：RFC3339 字符串（必须带时区）或整数。
+    pub close: Option<i64>,
+}
+
+impl WindowRule {
+    /// 没有上界。
+    pub fn open() -> Self {
+        Self::default()
+    }
+
+    /// 到这个时刻必须结束。
+    pub fn close_at(unix: i64) -> Self {
+        Self { close: Some(unix) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.close.is_none()
+    }
+
+    /// 窗口还剩多少秒（负数 = 已经过了）。
+    pub fn remaining(&self, now_unix: i64) -> Option<i64> {
+        self.close.map(|close| close - now_unix)
+    }
+}
+
+/// 序列化成 `{ close }`，`close` 写成 RFC3339。
+impl Serialize for WindowRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("WindowRule", 1)?;
+        if let Some(close) = self.close {
+            out.serialize_field("close", &format_rfc3339(close))?;
+        }
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            close: Option<AtTime>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        Ok(Self {
+            close: raw.close.map(|time| time.0),
+        })
     }
 }
 
@@ -452,6 +528,7 @@ impl WeekendPlan {
             // 开赛时机是语义字段：改开赛时间就是改赛程，双端必须一起变。
             hash.write(&session.start.after_s.to_le_bytes());
             hash.write(&session.start.at.unwrap_or(i64::MIN).to_le_bytes());
+            hash.write(&session.window.close.unwrap_or(i64::MIN).to_le_bytes());
             match &session.grid {
                 GridSource::Named(name) => {
                     hash.write(b"named");
@@ -568,6 +645,41 @@ fn check_start(at: &str, session: &SessionPlan) -> Vec<String> {
         issues.push(format!(
             "{at}.start: 分段会话的段是连着的，时间约束只能写在节上，不能卡在段之间"
         ));
+    }
+    issues.extend(check_window(at, session));
+    issues
+}
+
+/// 窗口上界：范围合理、不能比开赛还早、分段会话不能写。
+fn check_window(at: &str, session: &SessionPlan) -> Vec<String> {
+    let mut issues = Vec::new();
+    let close = session.window.close;
+    if let Some(close) = close {
+        if close < MIN_UNIX {
+            issues.push(format!(
+                "{at}.window.close: `{}` 早于 2000 年，像是把毫秒当成了秒",
+                format_rfc3339(close)
+            ));
+        } else if close > MAX_UNIX {
+            issues.push(format!(
+                "{at}.window.close: `{}` 晚于 2100 年，确信不是单位写错了？",
+                format_rfc3339(close)
+            ));
+        }
+        if let Some(open) = session.start.at
+            && open >= close
+        {
+            issues.push(format!(
+                "{at}.window: 窗口为空——开赛时刻 {} 不早于结束时刻 {}",
+                format_rfc3339(open),
+                format_rfc3339(close)
+            ));
+        }
+        if session.segments.len() > 1 {
+            issues.push(format!(
+                "{at}.window: 窗口是整节的，分段会话请写在节的上界上（段之间不重新计时）"
+            ));
+        }
     }
     issues
 }

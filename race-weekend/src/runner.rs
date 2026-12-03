@@ -67,6 +67,8 @@ pub struct RunnerStatus {
     ///
     /// 联机时这是**服务端**的值：客户端只拿它算倒计时，不自己推。
     pub opens_at: Option<i64>,
+    /// 窗口关闭时刻（Unix 秒）。`None` = 没有上界。到点该挥格旗。
+    pub closes_at: Option<i64>,
 }
 
 impl Runner {
@@ -267,15 +269,38 @@ impl Runner {
         if let Some(at) = self.opens_at_override {
             return Some(at);
         }
+        self.target_session()
+            .map_or(StartRule::default(), |plan| plan.start)
+            .opens_at(self.anchor_unix)
+    }
+
+    /// 窗口关闭时刻（Unix 秒）。`None` = 没有上界。语义同 [`Self::opens_at`]：
+    /// 结算后给的是**下一节**的窗口。
+    pub fn closes_at(&self) -> Option<i64> {
+        self.target_session().and_then(|plan| plan.window.close)
+    }
+
+    /// 距窗口关闭还有多少秒；负数 = 已经过了，`None` = 没有上界。
+    pub fn window_left(&self, now_unix: i64) -> Option<i64> {
+        self.closes_at().map(|close| close - now_unix)
+    }
+
+    /// 窗口是否已经关闭：到点该挥格旗了。
+    ///
+    /// 只回答「该不该结束」，不负责结束——`RaceControl` 在调用方手里。
+    pub fn window_closed(&self, now_unix: i64) -> bool {
+        self.closes_at().is_some_and(|close| now_unix >= close)
+    }
+
+    /// 接下来要跑的那一节：正在跑就是本节，结算后是下一节（段推进仍算本节）。
+    fn target_session(&self) -> Option<&SessionPlan> {
         match &self.progress {
-            // 分段会话的段是连着的，没有开赛时机。
-            Some(Progress::NextSegment { .. }) => None,
-            Some(Progress::NextSession { next, .. }) => next
-                .as_deref()
-                .and_then(|next| self.plan().session(next))
-                .map_or(StartRule::default(), |plan| plan.start)
-                .opens_at(self.anchor_unix),
-            None => self.start_rule().opens_at(self.anchor_unix),
+            // 段推进：还是本节。校验禁止分段会话写时间约束，所以这里拿到的是空规则。
+            Some(Progress::NextSegment { session, .. }) => self.plan().session(session),
+            Some(Progress::NextSession { next, .. }) => {
+                next.as_deref().and_then(|next| self.plan().session(next))
+            }
+            None => self.plan_session(),
         }
     }
 
@@ -339,6 +364,7 @@ impl Runner {
             next_segment,
             complete: self.progress.is_some() && self.weekend.is_complete(),
             opens_at: self.opens_at(),
+            closes_at: self.closes_at(),
         }
     }
 }

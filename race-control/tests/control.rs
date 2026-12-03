@@ -996,3 +996,81 @@ fn laps_and_time_are_whichever_comes_first() {
     }
     assert!(by_time.checkered(), "到点就该格旗，不管跑到第几圈");
 }
+
+// ---------------------------------------------------------------- 窗口上界
+
+/// 外部要求结束（转播窗口到点、赛道要关）：挥格旗、记事件、名次照常。
+#[test]
+fn force_checkered_ends_the_session_without_touching_the_classification() {
+    let mut control = control(SessionConfig::race(10));
+    let mut ego = car(0);
+    let mut rival = car(1);
+    for tick in 0..(HZ * 3) {
+        ego.speed_mps = 40.0;
+        ego.progress_m += 40.0 / f64::from(HZ);
+        rival.speed_mps = 35.0;
+        rival.progress_m += 35.0 / f64::from(HZ);
+        control.update(&frame(tick as u64, vec![ego.clone(), rival.clone()]));
+    }
+    assert!(!control.checkered());
+
+    let before = control.events().len();
+    let standings_before: Vec<u16> = control.view().cars.iter().map(|view| view.car).collect();
+
+    control.force_checkered();
+
+    assert!(control.checkered(), "格旗");
+    assert_eq!(control.phase(), SessionPhase::Chequered);
+    assert!(
+        control
+            .events()
+            .iter()
+            .skip(before)
+            .any(|event| matches!(event.kind, EventKind::Phase { phase } if phase == SessionPhase::Chequered)),
+        "挥格旗要进事件流"
+    );
+    // 名次不做任何调整：提前结束不等于「重新排名」。
+    let standings_after: Vec<u16> = control.view().cars.iter().map(|view| view.car).collect();
+    assert_eq!(standings_before, standings_after);
+
+    // 重复调用无害，不会记第二条格旗事件。
+    let count = control.events().len();
+    control.force_checkered();
+    assert_eq!(control.events().len(), count, "重复调用不该再记事件");
+}
+
+/// 编队圈里要求结束没有意义：还没开跑。
+#[test]
+fn force_checkered_is_ignored_before_the_start() {
+    let mut control = control(SessionConfig::race(10));
+    let mut ego = car(0);
+    ego.speed_mps = 0.0;
+    let mut f = frame(0, vec![ego]);
+    f.racing = false;
+    control.update(&f);
+
+    assert_eq!(control.phase(), SessionPhase::Formation);
+    control.force_checkered();
+    assert_eq!(control.phase(), SessionPhase::Formation, "编队圈不该被结束");
+    assert!(!control.checkered());
+}
+
+/// 格旗是终态：`resume()` 不能把比赛重新拉回进行中。
+#[test]
+fn a_checkered_session_cannot_be_resumed() {
+    let mut control = control(SessionConfig::race(10));
+    let mut ego = car(0);
+    for tick in 0..HZ {
+        ego.speed_mps = 40.0;
+        ego.progress_m += 40.0 / f64::from(HZ);
+        control.update(&frame(tick as u64, vec![ego.clone()]));
+    }
+
+    control.force_checkered();
+    control.resume();
+    assert_eq!(
+        control.phase(),
+        SessionPhase::Chequered,
+        "格旗之后不该被 resume 拉回 Racing"
+    );
+}

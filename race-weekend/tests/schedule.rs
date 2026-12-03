@@ -389,3 +389,120 @@ fn progress_reports_the_next_session_so_ui_can_prefetch_the_clock() {
     };
     assert_eq!(format_rfc3339(at), "2026-12-05T06:00:00Z");
 }
+
+// ------------------------------------------------------------ 窗口上界
+
+#[test]
+fn a_window_closes_the_session_at_a_fixed_moment() {
+    let close = parse_rfc3339("2026-12-05T16:00:00+08:00").expect("合法");
+    let mut run = Runner::new_at(
+        plan("[session.window]\nclose = \"2026-12-05T16:00:00+08:00\""),
+        vec![0, 1],
+        1_000,
+    )
+    .expect("开工");
+
+    // 窗口写在正赛上，第一节（排位）没有。
+    assert_eq!(run.closes_at(), None);
+    run_to_next(&mut run, &[0, 1], close - 3_600).expect("进正赛");
+
+    assert_eq!(run.closes_at(), Some(close));
+    assert_eq!(run.window_left(close - 90), Some(90));
+    assert!(!run.window_closed(close - 1), "差一秒还没关");
+    assert!(run.window_closed(close), "到点就关");
+    assert!(run.window_left(close + 30) == Some(-30), "负数表示已经过了");
+}
+
+#[test]
+fn a_session_without_a_window_never_closes() {
+    let run = Runner::new_at(plan(""), vec![0, 1], 1_000).expect("开工");
+    assert_eq!(run.closes_at(), None);
+    assert_eq!(run.window_left(9_999_999), None);
+    assert!(!run.window_closed(9_999_999), "没有上界就永远不关");
+}
+
+#[test]
+fn the_window_looks_at_the_next_session_once_this_one_is_done() {
+    let close = parse_rfc3339("2026-12-05T16:00:00+08:00").expect("合法");
+    let mut run = Runner::new_at(
+        plan("[session.window]\nclose = \"2026-12-05T16:00:00+08:00\""),
+        vec![0, 1],
+        1_000,
+    )
+    .expect("开工");
+
+    // 排位没写窗口；正赛 16:00 必须结束。
+    assert_eq!(run.closes_at(), None, "当前是排位，没有上界");
+    run.finish_view_at(&view(&[0, 1]), close - 3_600)
+        .expect("Q");
+    assert_eq!(run.closes_at(), Some(close), "结算后读到的是正赛的窗口");
+    assert!(run.window_closed(close));
+}
+
+#[test]
+fn a_window_that_closes_before_it_opens_is_rejected() {
+    let text = plan_text(
+        "[session.start]\nat = \"2026-12-05T16:00:00+08:00\"\n\n[session.window]\nclose = \"2026-12-05T14:00:00+08:00\"",
+    );
+    let error = WeekendPlan::from_toml(&text).expect_err("窗口为空必须拒绝");
+    assert!(error.to_string().contains("窗口为空"), "{error}");
+}
+
+#[test]
+fn segmented_sessions_cannot_carry_a_window() {
+    let text = r#"
+schema = 1
+id = "seg-window"
+revision = 1
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 300
+advance = 10
+
+[[session.segment]]
+duration_s = 300
+
+[session.window]
+close = "2026-12-05T16:00:00+08:00"
+"#;
+    let error = WeekendPlan::from_toml(text).expect_err("分段会话不该写窗口");
+    assert!(error.to_string().contains("分段会话"), "{error}");
+}
+
+#[test]
+fn the_window_is_part_of_the_digest() {
+    let a = plan("[session.window]\nclose = \"2026-12-05T16:00:00+08:00\"");
+    let b = plan("[session.window]\nclose = \"2026-12-05T17:00:00+08:00\"");
+    assert_ne!(a.digest(), b.digest(), "改窗口就是改赛程");
+    assert_ne!(a.digest(), plan("").digest());
+}
+
+#[test]
+fn the_window_survives_a_toml_round_trip() {
+    let original = plan("[session.window]\nclose = \"2026-12-05T16:00:00+08:00\"");
+    let text = original.to_toml().expect("能写回 TOML");
+    assert!(text.contains("[session.window]"), "{text}");
+    assert!(text.contains("2026-12-05T08:00:00Z"), "统一写 UTC：{text}");
+
+    let reparsed = WeekendPlan::from_toml(&text).expect("读得回");
+    assert_eq!(reparsed, original);
+    assert_eq!(reparsed.digest(), original.digest());
+}
+
+#[test]
+fn status_carries_the_window_for_the_hud() {
+    let close = parse_rfc3339("2026-12-05T16:00:00+08:00").expect("合法");
+    let mut run = Runner::new_at(
+        plan("[session.window]\nclose = \"2026-12-05T16:00:00+08:00\""),
+        vec![0, 1],
+        1_000,
+    )
+    .expect("开工");
+    run_to_next(&mut run, &[0, 1], close - 3_600).expect("进正赛");
+    assert_eq!(run.status().closes_at, Some(close));
+}

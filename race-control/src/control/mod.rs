@@ -432,6 +432,39 @@ impl RaceControl {
             .map(|duration| (duration - self.elapsed_s()).max(0.0))
     }
 
+    /// 外部要求结束本节：赛程窗口到点、赛道关闭、转播切走。
+    ///
+    /// 与「时间到」走同一条路径——挥格旗、记 `Phase` 事件、`checkered()` 从此为
+    /// `true`。已经是格旗时什么都不做，重复调用无害；编队圈里调用无效（还没开跑，
+    /// 结束没有意义）。
+    ///
+    /// 判罚不由这里做：本节的最终名次照常由 `view()` 给出，该罚的时已经记在
+    /// 罚单上了。
+    pub fn force_checkered(&mut self) {
+        if matches!(
+            self.phase.kind,
+            SessionPhase::Chequered | SessionPhase::Formation
+        ) {
+            return;
+        }
+        self.finish_session();
+    }
+
+    /// 挥格旗并记事件。
+    fn finish_session(&mut self) {
+        self.set_phase(SessionPhase::Chequered, 0, None);
+        self.phase.until = None;
+        self.phase.speed_limit_mps = None;
+        self.log(
+            EventKind::Phase {
+                phase: SessionPhase::Chequered,
+            },
+            None,
+            None,
+            None,
+        );
+    }
+
     /// 绿旗/红旗结束：由会话流程外部调用，不占用规则。
     pub fn resume(&mut self) {
         if matches!(
@@ -795,17 +828,7 @@ impl RaceControl {
         if remaining > 0.0 {
             return;
         }
-        self.set_phase(SessionPhase::Chequered, 0, None);
-        self.phase.until = None;
-        self.phase.speed_limit_mps = None;
-        self.log(
-            EventKind::Phase {
-                phase: SessionPhase::Chequered,
-            },
-            None,
-            None,
-            None,
-        );
+        self.finish_session();
     }
 
     // ---------------------------------------------------------------- 事故台账

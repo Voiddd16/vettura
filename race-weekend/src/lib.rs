@@ -61,7 +61,7 @@ mod weekend;
 pub use outcome::{OutcomeRow, SessionOutcome, reverse_grid};
 pub use plan::{
     GridRef, GridSource, ReversedGrid, SCHEMA_VERSION, SegmentPlan, SessionPlan, StartRule,
-    WeekendError, WeekendPlan, WeekendStamp,
+    WeekendError, WeekendPlan, WeekendStamp, WindowRule,
 };
 pub use presets::{PRESETS, Preset, preset, preset_ids, preset_toml};
 pub use runner::{Runner, RunnerStatus};
