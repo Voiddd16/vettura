@@ -4,11 +4,13 @@
 //! cargo run --example simulate                        # 内置 gt3，正赛
 //! cargo run --example simulate -- f1-2026             # 换内置预设
 //! cargo run --example simulate -- gt3 qualifying      # 同一份赛规跑排位赛
+//! cargo run --example simulate -- gt3 qualifying 8     # 8 秒排位，到点挥格旗
 //! cargo run --example simulate -- examples/rulesets/weekend-cup.toml   # 加载文件
 //! ```
 //!
-//! 第二个参数是会话类型（`practice` / `qualifying` / `race` / `sprint`，默认 `race`）。
-//! 换一下就能看到同一份赛规在排位赛里「只删圈、不罚时」。
+//! 第二个参数是会话类型（`practice` / `qualifying` / `race` / `sprint`，默认 `race`），
+//! 第三个是计时会话的时长（秒，省略 = 不限时）。换一下就能看到同一份赛规在排位赛里
+//! 「只删圈、不罚时」，以及计时会话到点自动结束。
 //!
 //! 这个例子同时是一道门：它只依赖本 crate 的公开 API 就能跑起来，
 //! 说明 `vettura-race-control` 真的不粘 Godot / Jolt。
@@ -53,12 +55,18 @@ fn main() {
     } else {
         0
     };
+    // 第三个参数是计时会话的时长（秒）；省略就是不限时，跑满 20 秒的模拟窗口。
+    let duration_s = std::env::args()
+        .nth(3)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|seconds| *seconds > 0.0);
 
     let mut control = RaceControl::new(
         rules,
         SessionConfig {
             kind,
             total_laps,
+            duration_s,
             standing_start: true,
         },
     )

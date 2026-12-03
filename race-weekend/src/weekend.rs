@@ -9,14 +9,14 @@
 //! 真正的判罚在 `vettura-race-control` 里。两边共享同一个 `SessionKind`，
 //! 所以「排位删圈、正赛罚时」这条规则不用在这里重复一遍。
 
-use vettura_race_control::{CarId, SessionConfig, SessionKind};
+use vettura_race_control::{CarId, RaceView, SessionConfig, SessionKind};
 
 use crate::outcome::{OutcomeRow, SessionOutcome, reverse_grid};
-use crate::plan::{GridRef, SegmentPlan, WeekendError, WeekendPlan};
+use crate::plan::{GridRef, SegmentPlan, SessionPlan, WeekendError, WeekendPlan};
 
-/// 一节的运行状态。
+/// 一节的运行状态。快照模块要读写它，所以是 `pub(crate)`。
 #[derive(Clone, Debug)]
-enum SessionState {
+pub(crate) enum SessionState {
     Pending,
     Running {
         /// 当前跑到第几段，0 起。
@@ -43,6 +43,23 @@ pub struct Weekend {
     cursor: usize,
 }
 
+impl Weekend {
+    /// 从拆开的零件拼一个实例：只给快照恢复用，跳过 `new` 的参赛名单推断。
+    pub(crate) fn assemble(
+        plan: WeekendPlan,
+        entries: Vec<CarId>,
+        states: Vec<SessionState>,
+        cursor: usize,
+    ) -> Self {
+        Self {
+            plan,
+            entries,
+            states,
+            cursor,
+        }
+    }
+}
+
 /// 调用方拿它去构造 `RaceControl`。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSetup {
@@ -63,7 +80,9 @@ pub struct SessionSetup {
 }
 
 impl SessionSetup {
-    /// 发车区是否要按这个顺序摆车。
+    /// 是否计时类会话（练习/排位）。
+    ///
+    /// 计时类没有「跑完 N 圈」，名次按最快圈；比赛类才谈罚时服刑和冲线顺序。
     pub fn is_timed(&self) -> bool {
         !self.kind.class().can_serve_penalty()
     }
@@ -86,6 +105,9 @@ impl Weekend {
     ///
     /// 参赛名单是**报名顺序**，也是第一节的默认发车格；之后就由各节的
     /// `grid` 决定。
+    ///
+    /// 分段里的 `advance` 是**上限**：4 台车跑一份写着「前 15 进 Q2」的 F1 清单
+    /// 时，所有人晋级，而不是直接报错——小场次不该被大场次的清单挡住。
     pub fn new(plan: WeekendPlan, entries: Vec<CarId>) -> Result<Self, WeekendError> {
         plan.validate()?;
         if entries.is_empty() {
@@ -99,23 +121,6 @@ impl Weekend {
                 return Err(WeekendError::Invalid {
                     issues: vec![format!("entries: 车号 {car} 重复")],
                 });
-            }
-        }
-        // 分段晋级人数不能超过总车数，否则「前 20 进下一段」在 10 台车的比赛里
-        // 会静默变成「全都进」，淘汰根本没发生。
-        for session in &plan.sessions {
-            for (index, segment) in session.segments.iter().enumerate() {
-                if let Some(advance) = segment.advance
-                    && advance as usize > entries.len()
-                {
-                    return Err(WeekendError::Invalid {
-                        issues: vec![format!(
-                            "session[{}].segment[{index}].advance: {advance} 超过了参赛车数 {}",
-                            session.id,
-                            entries.len()
-                        )],
-                    });
-                }
             }
         }
         Ok(Self {
@@ -132,6 +137,15 @@ impl Weekend {
         &self.plan
     }
 
+    /// 快照模块读它。外部想知道「跑到第几节」用 [`Self::position`]。
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub(crate) fn states(&self) -> &[SessionState] {
+        &self.states
+    }
+
     pub fn entries(&self) -> &[CarId] {
         &self.entries
     }
@@ -144,6 +158,36 @@ impl Weekend {
     /// 下一节（或当前节）的 id。
     pub fn current_id(&self) -> Option<&str> {
         self.plan.sessions.get(self.cursor).map(|s| s.id.as_str())
+    }
+
+    /// 当前节的清单项。
+    pub fn current(&self) -> Option<&SessionPlan> {
+        self.plan.sessions.get(self.cursor)
+    }
+
+    /// 当前是第几节（1 起）与总节数。HUD 的「第 3/5 节」用它，不必自己数。
+    pub fn position(&self) -> Option<(usize, usize)> {
+        (!self.is_complete()).then_some((self.cursor + 1, self.plan.sessions.len()))
+    }
+
+    /// 当前节的 `(id, 段号)`。还没 `begin()` 时段号按 0 算。
+    ///
+    /// 比「先 `begin()` 再读 `SessionSetup`」轻——给 `finish_view` 和 HUD 用。
+    pub fn current_session(&self) -> Option<(&str, u32)> {
+        let session = self.current()?;
+        let segment = match self.states.get(self.cursor) {
+            Some(SessionState::Running { segment, .. }) => *segment as u32,
+            _ => 0,
+        };
+        Some((session.id.as_str(), segment))
+    }
+
+    /// 当前节是否已经 `begin()` 过（还在跑，或刚跑完一段等下一段）。
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self.states.get(self.cursor),
+            Some(SessionState::Running { .. })
+        )
     }
 
     /// 开始当前节或当前段。
@@ -196,6 +240,12 @@ impl Weekend {
         };
 
         let total_laps = lane.laps.or(session.laps).unwrap_or(0);
+        // 时长只对计时类有意义：正赛写 `duration_s` 是耐力赛口径，圈数也照旧生效。
+        let duration_s = lane
+            .duration_s
+            .or(session.duration_s)
+            .filter(|seconds| *seconds > 0)
+            .map(f64::from);
 
         Ok(SessionSetup {
             session: session.id.clone(),
@@ -210,6 +260,7 @@ impl Weekend {
             config: SessionConfig {
                 kind: session.kind,
                 total_laps,
+                duration_s,
                 standing_start: session.standing_start,
             },
             grid,
@@ -281,6 +332,18 @@ impl Weekend {
             session: session.id.clone(),
             next: self.current_id().map(str::to_owned),
         })
+    }
+
+    /// 直接拿赛会视图交结果。
+    ///
+    /// 调用方（`ext/sim` / 服务端）不用自己拼 `SessionOutcome`：节 id 和段号都在
+    /// 这里，`RaceView` 的名次已经是最终口径。冲线那一刻调一次即可。
+    pub fn finish_view(&mut self, view: &RaceView) -> Result<Progress, WeekendError> {
+        let Some((session, segment)) = self.current_session() else {
+            return Err(WeekendError::AlreadyComplete);
+        };
+        let outcome = SessionOutcome::from_view_at(session.to_owned(), segment, view);
+        self.finish(outcome)
     }
 
     /// 某一节的最终结果（分段会话取最后一段）。
@@ -371,7 +434,7 @@ impl Weekend {
 /// 成绩占 11-15，Q1 淘汰的占 16-20。所以从最后一段往前扫，已经出现过的车跳过。
 ///
 /// 单段会话直接返回原结果——不复制一遍，避免 `position` 被无意义地重排。
-fn merge_segments(history: &[SessionOutcome]) -> SessionOutcome {
+pub(crate) fn merge_segments(history: &[SessionOutcome]) -> SessionOutcome {
     if history.len() == 1 {
         return history[0].clone();
     }

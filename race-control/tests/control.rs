@@ -5,7 +5,7 @@
 
 use vettura_race_control::{
     CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyKind, PenaltyStatus, RaceControl,
-    RaceEvent, RuleSet, SessionConfig, SessionKind, TickFrame,
+    RaceEvent, RuleSet, SessionConfig, SessionKind, SessionPhase, TickFrame,
 };
 
 const HZ: u32 = 120;
@@ -261,6 +261,7 @@ fn unserved_drive_through_turns_into_time_penalty() {
     let mut control = control(SessionConfig {
         kind: SessionKind::Race,
         total_laps: 10,
+        duration_s: None,
         standing_start: true,
     });
     let mut ego = car(0);
@@ -300,6 +301,7 @@ fn a_pit_visit_serves_the_drive_through() {
     let mut control = control(SessionConfig {
         kind: SessionKind::Race,
         total_laps: 10,
+        duration_s: None,
         standing_start: true,
     });
     let mut ego = car(0);
@@ -343,6 +345,7 @@ fn corrected_time_reorders_the_finish() {
     let mut control = control(SessionConfig {
         kind: SessionKind::Race,
         total_laps: 1,
+        duration_s: None,
         standing_start: true,
     });
     let mut penalised = car(0);
@@ -546,6 +549,7 @@ fn apply_at_finish_false_keeps_the_crossing_order() {
         SessionConfig {
             kind: SessionKind::Race,
             total_laps: 1,
+            duration_s: None,
             standing_start: true,
         },
     )
@@ -598,6 +602,7 @@ fn lap_times_are_tick_deltas() {
     let mut control = control(SessionConfig {
         kind: SessionKind::Race,
         total_laps: 5,
+        duration_s: None,
         standing_start: true,
     });
     let mut ego = car(0);
@@ -628,6 +633,7 @@ fn track_limits_delete_the_lap_in_qualifying_and_penalise_in_the_race() {
             SessionConfig {
                 kind,
                 total_laps: 0,
+                duration_s: None,
                 standing_start: true,
             },
         )
@@ -690,6 +696,7 @@ fn stages_out_of_scope_do_not_consume_their_slot() {
         SessionConfig {
             kind: SessionKind::Race,
             total_laps: 10,
+            duration_s: None,
             standing_start: true,
         },
     )
@@ -739,6 +746,7 @@ fn drive_through_becomes_time_when_the_session_cannot_serve_it() {
             SessionConfig {
                 kind,
                 total_laps: 0,
+                duration_s: None,
                 standing_start: true,
             },
         )
@@ -777,6 +785,7 @@ fn invalid_laps_keep_their_time_but_never_become_the_best_lap() {
         SessionConfig {
             kind: SessionKind::Qualifying,
             total_laps: 0,
+            duration_s: None,
             standing_start: true,
         },
     )
@@ -849,6 +858,7 @@ fn every_qualifying_like_session_uses_the_same_rules() {
             SessionConfig {
                 kind,
                 total_laps: 0,
+                duration_s: None,
                 standing_start: true,
             },
         )
@@ -901,4 +911,88 @@ fn every_qualifying_like_session_uses_the_same_rules() {
         !race_kinds.is_empty(),
         "冲刺赛属于比赛口径，出界得利要罚；实际 {race_kinds:?}"
     );
+}
+
+#[test]
+fn timed_session_ends_when_the_clock_runs_out() {
+    let mut control = control(SessionConfig::timed(SessionKind::Qualifying, 2.0));
+    let mut ego = car(0);
+    ego.speed_mps = 40.0;
+    let mut tick = 0u64;
+
+    // 编队圈不走进度也不能开始计时：绿旗之前 `elapsed_s` 必须是 0。
+    for _ in 0..(HZ / 2) {
+        let mut f = frame(tick, vec![ego.clone()]);
+        f.racing = false;
+        control.update(&f);
+        tick += 1;
+    }
+    assert_eq!(control.elapsed_s(), 0.0, "编队圈不该消耗会话时间");
+    assert_eq!(control.remaining_s(), Some(2.0), "还没发车，剩余就是全额");
+    assert!(!control.checkered());
+
+    // 绿旗：计时从这一 tick 起算。跑满 2 秒还差一 tick。
+    for _ in 0..(HZ * 2) {
+        ego.progress_m += 40.0 / f64::from(HZ);
+        control.update(&frame(tick, vec![ego.clone()]));
+        tick += 1;
+    }
+    assert!(!control.checkered(), "差一 tick 时不该挥格旗");
+    assert!(
+        control.remaining_s().is_some_and(|left| left > 0.0),
+        "剩余时间应大于 0"
+    );
+
+    let before = control.events().len();
+    ego.progress_m += 40.0 / f64::from(HZ);
+    control.update(&frame(tick, vec![ego.clone()]));
+
+    assert!(control.checkered(), "到点必须挥格旗");
+    assert_eq!(control.phase(), SessionPhase::Chequered);
+    assert_eq!(control.remaining_s(), Some(0.0));
+    assert!(
+        control
+            .events()
+            .iter()
+            .skip(before)
+            .any(|event| matches!(event.kind, EventKind::Phase { phase } if phase == SessionPhase::Chequered)),
+        "挥格旗要进事件流，HUD 才知道"
+    );
+
+    // 视图里也要能读到，HUD 不自己算倒计时。
+    let view = control.view();
+    assert_eq!(view.session.duration_s, Some(2.0));
+    assert!(view.session.elapsed_s >= 2.0);
+    assert_eq!(view.session.remaining_s, Some(0.0));
+}
+
+#[test]
+fn laps_and_time_are_whichever_comes_first() {
+    // 圈数先到：格旗由圈数触发，计时器还剩很多。
+    let mut by_laps = control(SessionConfig {
+        kind: SessionKind::Race,
+        total_laps: 1,
+        duration_s: Some(600.0),
+        standing_start: true,
+    });
+    let mut ego = car(0);
+    ego.lap = 1;
+    ego.progress_m = 40.0;
+    by_laps.update(&frame(0, vec![ego.clone()]));
+    assert!(by_laps.checkered(), "跑满圈数就该格旗，不用等时间");
+    assert!(by_laps.remaining_s().is_some_and(|left| left > 0.0));
+
+    // 时间先到：圈数没跑完也结束。
+    let mut by_time = control(SessionConfig {
+        kind: SessionKind::Race,
+        total_laps: 100,
+        duration_s: Some(1.0),
+        standing_start: true,
+    });
+    let mut ego = car(0);
+    for tick in 0..=HZ {
+        ego.progress_m += 30.0 / f64::from(HZ);
+        by_time.update(&frame(tick as u64, vec![ego.clone()]));
+    }
+    assert!(by_time.checkered(), "到点就该格旗，不管跑到第几圈");
 }

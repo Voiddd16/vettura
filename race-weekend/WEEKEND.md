@@ -118,10 +118,14 @@ advance = 10           # 前 10 进 Q3
 duration_s = 720       # Q3
 ```
 
+`advance` 是**上限**，不是硬性要求：4 台车跑这份清单时，15 进 Q2 等于「全都进」，
+程序不会报错——本地单机最多 6 台车，用大场次的清单不该被挡住。真正需要拦住的是
+「中间段没写 `advance`」「`advance` 没有逐段递减」这类配置错误（见 §6）。
+
 运行时分三步：
 
 1. `begin()` → 第 1 段，参赛 20 台；
-2. `finish(结果)` → `NextSegment`，下一段参赛收窄到前 15；
+2. `finish(结果)` → `NextSegment`，下一段参赛收窄到 `min(advance, 车数)`；
 3. 最后一段 `finish` → `NextSession`，**合并成完整榜单**。
 
 合并顺序是「后面一段排前面」：Q3 的 10 台占 1-10，Q2 淘汰的 5 台按 Q2 成绩占 11-15，
@@ -176,6 +180,31 @@ Weekend::finish             登记结果、收窄、推进
 边界很硬：本 crate **不判罚、不算圈速、不碰物理**。`SessionOutcome` 里的名次直接
 抄 `RaceView` 的 `position`——HUD 和编排不再各算一遍。
 
+### 8.1 客户端接的是 `Runner`，不是 `Weekend`
+
+`Weekend` 是纯状态机，它不记得「正在跑的是哪一节」。`Runner` 补上这一层，
+把「开工 → 跑 → 交结果 → 推进」收成四个方法：
+
+```rust
+let mut run = Runner::from_preset("f1-standard", entries)?;
+let setup = run.setup().clone();          // 这一节的 SessionConfig / 发车格
+
+let mut control = RaceControl::new(RuleSet::preset(&setup.ruleset)?, setup.config)?;
+// …每个 tick 喂 TickFrame…
+
+run.finish_view(&control.view())?;        // 冲线：登记结果，节 id / 段号自动带上
+match run.advance()? {                    // 下一段 / 下一节 / None = 周末结束
+    Some(next) => control = RaceControl::new(rule(next.ruleset)?, next.config)?,
+    None => {}
+}
+```
+
+`finish_view` 只认 `RaceView`，不认「名次表」——少一层转换就少一处对不上的可能。
+重复结算、没结算就推进都会报错（不是静默推进两次）。
+
+`Runner::status()` 是给 UI / 联机广播的结构化进度：第几节 / 共几节、第几段、
+下一节是谁、`ready` / `complete`。**文案不在这里**，客户端自己拼。
+
 ## 9. 联机
 
 - 两端加载同一份清单 + 同一份赛规 → 两个摘要必然一致；
@@ -183,6 +212,28 @@ Weekend::finish             登记结果、收窄、推进
 - 服务端权威：客户端只报结果，权威按同一份清单推进，再把「下一节 / 下一段」广播；
 - `begin()` 是**幂等**的：重连、重试、同一段多调一次，返回同一份配置，不会把流程
   推进两次。
+
+### 9.1 断线重连：快照
+
+服务端推进到一半掉线时，把 `Weekend::snapshot()` 落库，重连时
+`Weekend::restore(plan, snapshot)` 恢复：
+
+```rust
+let saved = weekend.snapshot();            // serde，可直接 JSON / 数据库
+// …重启 / 换机…
+let mut weekend = Weekend::restore(plan, saved)?;
+```
+
+快照只存**编排状态**（cursor、每节的段号/晋级名单/各段结果），不存比赛中的圈速。
+`restore` 会核对三件事，任一条不满足就拒绝：
+
+| 检查 | 不通过说明 |
+| --- | --- |
+| `digest` == `plan.digest()` | 不是同一份赛程（改过圈数/赛制/发车格） |
+| 节数与 id 逐个对齐 | 清单被换过 |
+| `history.len() == segment`、`cursor` 与状态一致 | 快照本身坏了 |
+
+半个周末比没有周末更难查，所以宁可拒绝恢复。
 
 ## 10. 内置清单
 
@@ -194,4 +245,8 @@ Weekend::finish             登记结果、收窄、推进
 | `kart-club` | 练习 → 计时排位 → 预赛 → 半决赛前一轮 → 决赛 | `heat` / `pre_final` / `final` |
 
 四份都用 `include_str!` 编进二进制——`.toml` 不会进 APK，而且同 commit 的双端摘要
-必然一致。自定义清单从 `user://weekends/` 显式加载。
+必然一致。
+
+自定义清单放 `user://weekends/<id>.toml`：`WorldBody.weekend_plans()` 会把内置和
+自定义一起列出来，`set_weekend(id)` 先查内置再查目录。id 只允许字母/数字/`-`/`_`，
+避免路径穿越；「内置优先」保证同一个 id 不会被用户文件顶掉。

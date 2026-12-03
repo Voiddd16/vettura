@@ -199,6 +199,7 @@ name = "vettura-race-weekend"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
  "vettura-race-control",

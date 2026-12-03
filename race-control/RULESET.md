@@ -480,7 +480,12 @@ HUD **不应该**再按进度自己排一遍——那是两套真相，必然对
 不属于赛规文件：
 
 ```rust
-SessionConfig { kind: SessionKind, total_laps: u32, standing_start: bool }
+SessionConfig {
+    kind: SessionKind,
+    total_laps: u32,          // 0 = 不限
+    duration_s: Option<f64>,  // None = 不限；计时赛到点挥格旗
+    standing_start: bool,
+}
 ```
 
 | `kind` | 名次依据（`mode = "auto"`） | 服刑 | 典型判罚 |
@@ -543,7 +548,7 @@ HUD 要能显示「1:23.456（已删除）」，而不是把这一圈藏起来�
 
 | 差别 | 该放哪 |
 | --- | --- |
-| 时长（Q 18 min / SQ 12 min / Hyperpole 10 min） | `SessionConfig.duration_s`（待加） |
+| 时长（Q 18 min / SQ 12 min / Hyperpole 10 min） | `SessionConfig.duration_s` |
 | 圈数或距离（Sprint 100 km、耐力赛 6h） | `SessionConfig.total_laps` |
 | 发车方式（静止 / 滚动） | `SessionConfig.standing_start` |
 | 强制进站 | 赛规 `[pit]` 或 `SessionConfig`（待加） |
@@ -603,3 +608,16 @@ kind = ["hyperpole"]
 所有预设的 `scope` 都是成对写的。保留两个值只是为了配置上能区分（`scope.session =
 ["race"]` 不含冲刺），并为将来「冲刺赛无强制进站」留钩子。同理 `practice` 与
 `qualifying` 只差在配置怎么写，代码路径一致。
+
+### 14.6 计时会话怎么结束
+
+`duration_s` 只做三件事，多一件都不做：
+
+1. **绿旗起算**——`Formation` 的帧不进时钟，编队圈不吃练习赛的时间；
+2. **到点挥格旗**——`phase` 变 `Chequered`，事件流里记一条 `Phase`，`checkered()`
+   从此为 `true`；红旗期间时钟照走（真赛事的计时器不会因为红旗停表）；
+3. **先到先算**——同时写了 `total_laps` 和 `duration_s` 时，谁先到谁结束
+   （耐力赛 6 小时或 200 圈）。
+
+`SessionView` 同时给出 `elapsed_s` / `duration_s` / `remaining_s`，HUD 的倒计时
+**不需要**自己按 `dt` 累加——那会和判罚用的时钟对不上。

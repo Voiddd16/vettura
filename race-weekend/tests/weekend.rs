@@ -5,7 +5,8 @@
 
 use vettura_race_control::{CarId, SessionKind};
 use vettura_race_weekend::{
-    OutcomeRow, Progress, SessionOutcome, Weekend, WeekendPlan, preset, preset_ids, reverse_grid,
+    OutcomeRow, Progress, Runner, SessionOutcome, SessionSetup, SessionStatus, Weekend,
+    WeekendPlan, WeekendSnapshot, preset, preset_ids, reverse_grid,
 };
 
 fn entries(count: u16) -> Vec<CarId> {
@@ -317,4 +318,411 @@ fn season_order(weekend: &Weekend) -> Vec<String> {
         .iter()
         .map(|session| session.id.clone())
         .collect()
+}
+
+// ---------------------------------------------------------------- 计时与接入
+
+/// 清单里写的时长必须原样落到 `SessionConfig`，否则练习赛永远不结束。
+#[test]
+fn segment_durations_reach_the_session_config() {
+    let plan = preset("f1-standard").expect("f1-standard");
+    let mut weekend = Weekend::new(plan, entries(20)).expect("可以开工");
+
+    for id in ["fp1", "fp2", "fp3"] {
+        let setup = weekend.begin().expect("begin");
+        assert_eq!(setup.session, id);
+        assert_eq!(setup.config.duration_s, Some(3600.0), "{id} 一小时");
+        assert_eq!(setup.config.total_laps, 0, "计时会话不看圈数");
+        assert!(setup.config.is_timed());
+        assert!(setup.is_timed(), "练习赛按最快圈排名");
+        weekend
+            .finish(outcome(id, 0, &entries(20)))
+            .expect("finish");
+    }
+
+    // 排位三段：时长逐段收短。
+    for (segment, seconds) in [(0u32, 1080.0), (1, 900.0), (2, 720.0)] {
+        let setup = weekend.begin().expect("begin");
+        assert_eq!(setup.session, "qualifying");
+        assert_eq!(setup.segment, segment);
+        assert_eq!(setup.segments, 3);
+        assert_eq!(setup.config.duration_s, Some(seconds), "Q{}", segment + 1);
+        weekend
+            .finish(outcome("qualifying", segment, &entries(20)))
+            .expect("finish");
+    }
+
+    let race = weekend.begin().expect("正赛");
+    assert_eq!(race.config.total_laps, 57);
+    assert_eq!(race.config.duration_s, None, "圈赛不该带时长");
+    assert!(!race.config.is_timed());
+}
+
+/// `finish_view` 直接从赛会视图取结果：调用方不用自己拼 `SessionOutcome`。
+#[test]
+fn finish_view_takes_the_classification_from_race_control() {
+    use vettura_race_control::{CarFrame, RaceControl, RuleSet, TickFrame};
+
+    let plan = preset("gt3-double").expect("gt3-double");
+    let mut weekend = Weekend::new(plan, entries(4)).expect("可以开工");
+    // 连续跳到排位那一节，前面几节用合成结果。
+    for id in ["fp1", "fp2"] {
+        weekend.begin().expect("begin");
+        weekend.finish(outcome(id, 0, &entries(4))).expect("finish");
+    }
+    let setup = weekend.begin().expect("排位");
+    assert_eq!(setup.session, "qualifying");
+
+    let rules = RuleSet::preset("gt3").expect("gt3");
+    let mut control = RaceControl::new(rules, setup.config).expect("规则集合法");
+    // 车 3 领先、车 1 最后：名次由赛会算，周末只照抄。
+    let order = [(3u16, 120.0), (2, 90.0), (4, 60.0), (1, 30.0)];
+    let cars = order
+        .iter()
+        .map(|(car, progress)| CarFrame {
+            car: *car,
+            progress_m: *progress,
+            speed_mps: 40.0,
+            half_width_m: 1.0,
+            ..CarFrame::default()
+        })
+        .collect();
+    control.update(&TickFrame {
+        tick: 1,
+        racing: true,
+        cars,
+        contacts: Vec::new(),
+    });
+
+    let progress = weekend
+        .finish_view(&control.view())
+        .expect("排位结果应被接收");
+    assert_eq!(
+        progress,
+        Progress::NextSession {
+            session: "qualifying".to_owned(),
+            next: Some("race-1".to_owned()),
+        }
+    );
+    let outcome = weekend.outcome("qualifying").expect("排位结果");
+    assert_eq!(outcome.kind, SessionKind::Qualifying);
+    assert_eq!(outcome.order(), vec![3, 2, 4, 1], "名次照抄赛会视图");
+
+    // 正赛发车格 = 排位名次。
+    let race = weekend.begin().expect("race-1");
+    assert_eq!(race.grid, vec![3, 2, 4, 1]);
+}
+
+// ---------------------------------------------------------------- 快照
+
+/// 快照要能把「跑到一半」原样搬到另一台机器，接着跑出来的结果必须一致。
+#[test]
+fn snapshot_restores_the_weekend_and_finishes_identically() {
+    let plan = preset("kart-club").expect("kart-club");
+    let mut left = Weekend::new(plan.clone(), entries(6)).expect("可以开工");
+    let ids = season_order(&left);
+
+    // 先跑两节。
+    for id in ids.iter().take(2) {
+        let setup = left.begin().expect("begin");
+        left.finish(outcome(id, setup.segment, &entries(6)))
+            .expect("finish");
+    }
+    let snapshot = left.snapshot();
+    assert_eq!(snapshot.plan, "kart-club");
+    assert_eq!(snapshot.cursor, 2);
+    assert_eq!(snapshot.sessions[0].status, SessionStatus::Done);
+    assert_eq!(snapshot.sessions[2].status, SessionStatus::Pending);
+
+    // 走一遍线上格式：能序列化才算「能落库」。
+    let wire = serde_json::to_string(&snapshot).expect("快照要能进 JSON");
+    let decoded: WeekendSnapshot = serde_json::from_str(&wire).expect("再读回来");
+
+    let mut right = Weekend::restore(plan, decoded).expect("同一份清单应恢复");
+    assert_eq!(right.position(), left.position());
+    assert_eq!(right.current_session(), left.current_session());
+
+    // 两边各自跑完，最终结果逐节一致。
+    for id in ids.iter().skip(2) {
+        let a = left.begin().expect("left begin");
+        let b = right.begin().expect("right begin");
+        assert_eq!(a, b, "恢复出来的配置必须一致");
+        let order: Vec<CarId> = a.grid.clone();
+        left.finish(outcome(id, a.segment, &order)).expect("left");
+        right.finish(outcome(id, b.segment, &order)).expect("right");
+    }
+    assert!(left.is_complete() && right.is_complete());
+    assert_eq!(left.results(), right.results());
+}
+
+/// 清单不一样就拒绝：规则一致但赛程不一致，是最难查的联机故障。
+#[test]
+fn snapshot_refuses_a_different_plan() {
+    let plan = preset("kart-club").expect("kart-club");
+    let mut weekend = Weekend::new(plan, entries(6)).expect("可以开工");
+    weekend.begin().expect("begin");
+    let snapshot = weekend.snapshot();
+
+    let other = preset("gt3-double").expect("gt3-double");
+    let error = Weekend::restore(other, snapshot).expect_err("换清单必须拒绝");
+    let text = error.to_string();
+    assert!(text.contains("快照"), "{text}");
+    assert!(text.contains("kart-club"), "{text}");
+}
+
+/// 状态自相矛盾（cursor 说跑完了、状态却还在跑）也要拒绝，不能带病恢复。
+#[test]
+fn snapshot_rejects_inconsistent_state() {
+    let plan = preset("kart-club").expect("kart-club");
+    let mut weekend = Weekend::new(plan.clone(), entries(6)).expect("可以开工");
+    weekend.begin().expect("begin");
+    // 跑完第一节，cursor 前进到第二节。
+    let first = weekend.current_id().expect("第一节").to_owned();
+    weekend
+        .finish(outcome(&first, 0, &entries(6)))
+        .expect("finish");
+
+    let mut snapshot = weekend.snapshot();
+    snapshot.sessions[0].status = SessionStatus::Running;
+    assert!(
+        Weekend::restore(plan.clone(), snapshot).is_err(),
+        "cursor 已越过，却写成还在跑"
+    );
+
+    let mut snapshot = weekend.snapshot();
+    snapshot.cursor = 0;
+    assert!(
+        Weekend::restore(plan.clone(), snapshot).is_err(),
+        "cursor 退回去，但状态是已完成"
+    );
+
+    let mut snapshot = weekend.snapshot();
+    snapshot.sessions[0].status = SessionStatus::Running;
+    snapshot.sessions[0].segment = 1;
+    snapshot.sessions[0].entrants = entries(6);
+    snapshot.sessions[0].history = vec![outcome("别的节", 0, &entries(6))];
+    assert!(
+        Weekend::restore(plan, snapshot).is_err(),
+        "历史里混了别的节"
+    );
+}
+
+// ---------------------------------------------------------------- Runner
+
+const RUNNER_PLAN: &str = r#"
+schema = 1
+id = "runner-test"
+revision = 1
+name = "集成测试周末"
+ruleset = "gt3"
+
+[[session]]
+id = "fp"
+kind = "practice"
+duration_s = 2
+
+[[session]]
+id = "q"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 2
+advance = 2
+
+[[session.segment]]
+duration_s = 2
+
+[[session]]
+id = "race"
+kind = "race"
+laps = 2
+grid = "q"
+"#;
+
+/// 用真的 `RaceControl` 跑一节，直到格旗；返回最终视图。
+///
+/// 帧是合成的，但走的是和游戏里完全一样的入口（`TickFrame` → `RaceControl`），
+/// 所以「时长到点结束」「圈数到点结束」这两条都在真代码上验证。
+fn drive_session(setup: &SessionSetup) -> vettura_race_control::RaceView {
+    use vettura_race_control::{CarFrame, RaceControl, RuleSet, TickFrame};
+
+    let rules = RuleSet::preset(&setup.ruleset).expect("赛规存在");
+    let mut control = RaceControl::new(rules, setup.config).expect("会话配置合法");
+    let mut tick = 0u64;
+    loop {
+        tick += 1;
+        let cars: Vec<CarFrame> = setup
+            .grid
+            .iter()
+            .map(|car| {
+                // 圈赛：每 120 tick 报一圈（模拟 1 秒一圈的短赛道）。
+                let lap = if setup.config.total_laps > 0 {
+                    (tick / 120) as u32 + 1
+                } else {
+                    0
+                };
+                CarFrame {
+                    car: *car,
+                    lap,
+                    progress_m: tick as f64 * 30.0 + f64::from(*car) * 5.0,
+                    speed_mps: 40.0,
+                    half_width_m: 1.0,
+                    ..CarFrame::default()
+                }
+            })
+            .collect();
+        control.update(&TickFrame {
+            tick,
+            racing: true,
+            cars,
+            contacts: Vec::new(),
+        });
+        if control.checkered() {
+            return control.view();
+        }
+        assert!(tick < 5_000, "{}: 会话应该在有限帧内结束", setup.session);
+    }
+}
+
+#[test]
+fn runner_walks_practice_qualifying_and_race() {
+    let plan = WeekendPlan::from_toml(RUNNER_PLAN).expect("清单合法");
+    let mut run = Runner::new(plan, vec![0, 1, 2, 3]).expect("开工");
+
+    let mut seen = Vec::new();
+    let mut grids = Vec::new();
+    loop {
+        let setup = run.setup().clone();
+        seen.push((setup.session.clone(), setup.segment));
+        grids.push((setup.session.clone(), setup.grid.clone()));
+
+        let status = run.status();
+        // 段不算节：fp / q（两段）/ race，共 3 节。
+        assert_eq!(status.total, 3);
+        assert_eq!(
+            status.index,
+            [1, 2, 2, 3][seen.len() - 1],
+            "第几节要跟着走（排位两段算同一节）"
+        );
+        assert!(!status.ready, "还没跑完不该标记 ready");
+
+        let view = drive_session(&setup);
+        run.finish_view(&view).expect("登记结果");
+        assert!(run.is_ready());
+        let status = run.status();
+        assert!(status.ready);
+        assert_eq!(status.session, setup.session);
+
+        // 重复结算要报错：不然一次刷新就把周末推过去两节。
+        assert!(run.finish_view(&view).is_err(), "重复结算应被拒绝");
+
+        match run.advance().expect("推进") {
+            Some(next) => {
+                // 分段会话：第二节的参赛车只剩晋级的 2 台。
+                if setup.session == "q" && setup.segment == 0 {
+                    assert_eq!(next.segment, 1);
+                    assert_eq!(next.grid.len(), 2, "Q1 只放行前 2 台");
+                }
+            }
+            None => break,
+        }
+    }
+
+    assert_eq!(
+        seen,
+        vec![
+            ("fp".to_owned(), 0),
+            ("q".to_owned(), 0),
+            ("q".to_owned(), 1),
+            ("race".to_owned(), 0),
+        ],
+        "练习 → 排位两段 → 正赛"
+    );
+    assert!(run.is_complete(), "跑完要能判定结束");
+
+    // 正赛发车格 = 排位合并结果（Q2 的 2 台 + Q1 被淘汰的 2 台），不是只有 2 台。
+    let race_grid = grids
+        .iter()
+        .find(|(id, _)| id == "race")
+        .map(|(_, grid)| grid.clone())
+        .expect("有正赛");
+    assert_eq!(race_grid.len(), 4, "被淘汰的车也得能发车");
+}
+
+#[test]
+fn runner_refuses_to_advance_before_the_result() {
+    let plan = WeekendPlan::from_toml(RUNNER_PLAN).expect("清单合法");
+    let mut run = Runner::new(plan, vec![0, 1]).expect("开工");
+    assert!(run.advance().is_err(), "没结算就推进应报错");
+    assert!(run.advance().is_err(), "报错不能把状态吃掉");
+    assert_eq!(run.setup().session, "fp");
+}
+
+/// 小场次跑大清单：`advance` 是上限，不是硬性要求。
+///
+/// 4 台车跑一份「前 15 进 Q2」的清单不该被挡住——否则 F1 清单只能在 20 台车时用，
+/// 而本地单机最多 6 台。所有人都晋级就等于这段没有淘汰，公式本身是自洽的。
+#[test]
+fn a_small_grid_advances_everyone_instead_of_failing() {
+    let plan = WeekendPlan::from_toml(
+        r#"
+schema = 1
+id = "small-grid"
+revision = 1
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+
+[[session.segment]]
+duration_s = 60
+advance = 15
+
+[[session.segment]]
+duration_s = 60
+
+[[session]]
+id = "race"
+kind = "race"
+laps = 3
+grid = "q"
+"#,
+    )
+    .expect("清单本身合法");
+
+    let mut weekend = Weekend::new(plan, vec![0, 1, 2, 3]).expect("小场次也要能开工");
+    weekend.begin().expect("begin");
+    weekend
+        .finish(outcome("q", 0, &[2, 0, 3, 1]))
+        .expect("Q1 结果");
+
+    let q2 = weekend.begin().expect("Q2");
+    assert_eq!(q2.segment, 1);
+    assert_eq!(q2.grid.len(), 4, "4 台车全进 Q2");
+    assert_eq!(q2.grid, vec![2, 0, 3, 1], "顺序照抄 Q1 名次");
+
+    weekend
+        .finish(outcome("q", 1, &[0, 2, 1, 3]))
+        .expect("Q2 结果");
+    let race = weekend.begin().expect("正赛");
+    assert_eq!(race.grid, vec![0, 2, 1, 3], "正赛格来自合并后的排位");
+}
+
+/// 还没发车就跳过：一帧都没有时按发车格顺序记结果，不能崩。
+#[test]
+fn runner_can_skip_a_session_that_never_started() {
+    let plan = WeekendPlan::from_toml(RUNNER_PLAN).expect("清单合法");
+    let mut run = Runner::new(plan, vec![0, 1, 2, 3]).expect("开工");
+
+    let progress = run.skip().expect("未发车也能跳过");
+    assert!(matches!(progress, Progress::NextSession { .. }));
+    assert!(run.is_ready());
+    assert!(run.skip().is_err(), "跳过也要防重复");
+
+    let next = run.advance().expect("推进").expect("还有下一节");
+    assert_eq!(next.session, "q");
+    let status = run.status();
+    assert_eq!(status.index, 2);
+    assert_eq!(status.session, "q");
 }

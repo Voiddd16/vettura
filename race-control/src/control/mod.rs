@@ -47,6 +47,11 @@ pub struct SessionConfig {
     pub kind: SessionKind,
     /// 总圈数。`0` = 不限（练习/测试）。
     pub total_laps: u32,
+    /// 时长上限，秒。`None` = 不限。
+    ///
+    /// 计时类会话（练习/排位）用它结束：绿旗起算，到点挥格旗。圈数和时长同时
+    /// 写就是「先到先算」——耐力赛 6 小时或 200 圈，哪个先到都算跑完。
+    pub duration_s: Option<f64>,
     /// 静止发车。滚动发车不判抢跑。
     pub standing_start: bool,
 }
@@ -56,8 +61,41 @@ impl Default for SessionConfig {
         Self {
             kind: SessionKind::Race,
             total_laps: 0,
+            duration_s: None,
             standing_start: true,
         }
+    }
+}
+
+impl SessionConfig {
+    /// 正赛：跑完 `laps` 圈。
+    pub fn race(laps: u32) -> Self {
+        Self {
+            kind: SessionKind::Race,
+            total_laps: laps,
+            ..Self::default()
+        }
+    }
+
+    /// 计时会话：到点挥格旗。练习/排位/自由练习都用它。
+    pub fn timed(kind: SessionKind, duration_s: f64) -> Self {
+        Self {
+            kind,
+            total_laps: 0,
+            duration_s: (duration_s > 0.0).then_some(duration_s),
+            standing_start: true,
+        }
+    }
+
+    /// 改成滚动发车（不判抢跑）。
+    pub fn rolling(mut self) -> Self {
+        self.standing_start = false;
+        self
+    }
+
+    /// 是否按时间结束。
+    pub fn is_timed(&self) -> bool {
+        self.duration_s.is_some_and(|seconds| seconds > 0.0)
     }
 }
 
@@ -288,6 +326,8 @@ pub struct RaceControl {
     events: VecDeque<RaceEvent>,
     stop_thresholds: Vec<f64>,
     finish_count: u32,
+    /// 绿旗那一刻的 tick，计时会话的时钟从这里起算。`None` = 还没发车。
+    green_tick: Option<u64>,
 }
 
 impl RaceControl {
@@ -322,6 +362,7 @@ impl RaceControl {
             events: VecDeque::new(),
             stop_thresholds: thresholds,
             finish_count: 0,
+            green_tick: None,
         })
     }
 
@@ -373,6 +414,24 @@ impl RaceControl {
         self.tick as f64 / f64::from(self.hz)
     }
 
+    /// 绿旗至今的秒数。还没发车（`Formation`）时为 `0`。
+    ///
+    /// 与 [`Self::time_s`] 的区别：后者是「引擎跑了多久」，前者是「比赛跑了多久」。
+    /// 计时会话的倒计时必须用这个，否则编队圈会把练习赛的时间吃掉。
+    pub fn elapsed_s(&self) -> f64 {
+        self.green_tick.map_or(0.0, |green| {
+            self.tick.saturating_sub(green) as f64 / f64::from(self.hz)
+        })
+    }
+
+    /// 计时会话的剩余秒数。不限时或还没发车时为 `None`。
+    pub fn remaining_s(&self) -> Option<f64> {
+        self.session
+            .duration_s
+            .filter(|seconds| *seconds > 0.0)
+            .map(|duration| (duration - self.elapsed_s()).max(0.0))
+    }
+
     /// 绿旗/红旗结束：由会话流程外部调用，不占用规则。
     pub fn resume(&mut self) {
         if matches!(
@@ -380,6 +439,7 @@ impl RaceControl {
             SessionPhase::Red | SessionPhase::Vsc | SessionPhase::VscEnding
         ) {
             self.set_phase(SessionPhase::Racing, 0, None);
+            self.green_tick.get_or_insert(self.tick);
             self.phase.last_end = Some(self.tick);
             self.phase.speed_limit_mps = None;
             let phase = self.phase.kind;
@@ -398,6 +458,8 @@ impl RaceControl {
         // 发车信号：`Formation` 只由外部事实推进，不由任何规则推进。
         if frame.racing && self.phase.kind == SessionPhase::Formation {
             self.set_phase(SessionPhase::Racing, 0, None);
+            // 计时会话的时钟从绿旗起算，编队圈不算时间。
+            self.green_tick = Some(self.tick);
             let phase = self.phase.kind;
             self.log(EventKind::Phase { phase }, None, None, None);
         }
@@ -416,6 +478,8 @@ impl RaceControl {
         self.reconcile(hits);
         self.fire_stages();
         self.sync_speed_limit();
+        // 计时会话到点挥格旗。放在最后：最后一 tick 的违规照样算数。
+        self.check_time_limit();
     }
 
     fn ticks(&self, seconds: f64) -> u64 {
@@ -711,6 +775,37 @@ impl RaceControl {
         if !self.phase.kind.limits_speed() {
             self.phase.speed_limit_mps = None;
         }
+    }
+
+    /// 计时会话到点：挥格旗。
+    ///
+    /// 红旗期间时钟照走——真赛事的计时器不会因为出红旗就停（重新起跑后的剩余
+    /// 时间仍然按原计划）。这里刻意不实现「红旗停表」，因为那需要一份独立的
+    /// 暂停累计，而它属于赛程而不是判罚。
+    fn check_time_limit(&mut self) {
+        if matches!(
+            self.phase.kind,
+            SessionPhase::Red | SessionPhase::Chequered | SessionPhase::Formation
+        ) {
+            return;
+        }
+        let Some(remaining) = self.remaining_s() else {
+            return;
+        };
+        if remaining > 0.0 {
+            return;
+        }
+        self.set_phase(SessionPhase::Chequered, 0, None);
+        self.phase.until = None;
+        self.phase.speed_limit_mps = None;
+        self.log(
+            EventKind::Phase {
+                phase: SessionPhase::Chequered,
+            },
+            None,
+            None,
+            None,
+        );
     }
 
     // ---------------------------------------------------------------- 事故台账
@@ -1076,6 +1171,9 @@ impl RaceControl {
                     .phase
                     .speed_limit_mps
                     .or_else(|| self.flags.speed_limit()),
+                elapsed_s: self.elapsed_s(),
+                duration_s: self.session.duration_s.filter(|seconds| *seconds > 0.0),
+                remaining_s: self.remaining_s(),
             },
             cars,
         }

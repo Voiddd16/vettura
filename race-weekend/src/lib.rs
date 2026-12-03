@@ -53,6 +53,8 @@
 mod outcome;
 mod plan;
 mod presets;
+mod runner;
+mod snapshot;
 mod weekend;
 
 pub use outcome::{OutcomeRow, SessionOutcome, reverse_grid};
@@ -61,4 +63,6 @@ pub use plan::{
     WeekendPlan, WeekendStamp,
 };
 pub use presets::{PRESETS, Preset, preset, preset_ids};
+pub use runner::{Runner, RunnerStatus};
+pub use snapshot::{SessionSnapshot, SessionStatus, WeekendSnapshot};
 pub use weekend::{Progress, SessionSetup, Weekend};

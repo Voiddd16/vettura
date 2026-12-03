@@ -51,6 +51,15 @@ pub struct SessionView {
     /// 全场限速，m/s。`None` = 不限。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed_limit_mps: Option<f64>,
+    /// 绿旗至今的秒数（编队圈不计）。HUD 的计时器用它，不用 tick。
+    #[serde(default)]
+    pub elapsed_s: f64,
+    /// 计时会话的总时长，秒。`None` = 不限时（圈赛）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
+    /// 计时会话剩余秒数。`None` = 不限时或还没发车。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_s: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

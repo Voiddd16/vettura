@@ -41,7 +41,8 @@ let mut control = RaceControl::new(
     rules,
     SessionConfig {
         kind: SessionKind::Race,   // 排位赛换成 Qualifying：出界只删圈时
-        total_laps: 20,
+        total_laps: 20,            // 圈赛用；计时赛给 0
+        duration_s: None,          // 或 Some(1080.0)：到点自动挥格旗
         standing_start: true,
     },
 )?;

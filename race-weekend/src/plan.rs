@@ -414,6 +414,8 @@ pub enum WeekendError {
     UnknownPlan { id: String, available: String },
     #[error("周末已经跑完了，没有下一节")]
     AlreadyComplete,
+    #[error("快照与清单不匹配：{message}")]
+    SnapshotMismatch { message: String },
     #[error("当前不是「{expected}」，实际是「{actual}」")]
     OutOfOrder { expected: String, actual: String },
 }
