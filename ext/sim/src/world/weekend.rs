@@ -6,6 +6,7 @@
 //! 一旦这里开始出现「谁该晋级」「下一格给谁」这类判断，就是放错层了。
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use godot::prelude::*;
 use vettura_godot_common::paths::native_path;
@@ -152,6 +153,16 @@ pub(super) fn load_plan(id: &str) -> Result<WeekendPlan, String> {
     WeekendPlan::from_toml(&text).map_err(|error| error.to_string())
 }
 
+/// 系统时钟（Unix 秒）。
+///
+/// 只用来推「现在几点」——固定间隔和预约开赛都靠它。联机时开赛时刻由服务端
+/// 经 [`WeekendRun::set_opens_at`] 覆盖，本地时钟偏几秒也只影响倒计时显示。
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
 /// 一次周末运行。`WorldBody` 持有它，直到周末跑完或被 `stop_race` 丢掉。
 pub(super) struct WeekendRun {
     runner: Runner,
@@ -161,7 +172,8 @@ impl WeekendRun {
     /// 按清单 id 开工（内置或 `user://weekends`）。`entries` 是报名顺序。
     pub(super) fn new(plan_id: &str, entries: Vec<CarId>) -> Result<Self, String> {
         let plan = load_plan(plan_id)?;
-        Runner::new(plan, entries)
+        // 记下开始时刻：第一节的 `after_s` 以它为基准。
+        Runner::new_at(plan, entries, now_unix())
             .map(|runner| Self { runner })
             .map_err(|error| error.to_string())
     }
@@ -179,19 +191,38 @@ impl WeekendRun {
     }
 
     /// 本节结果登记；重复调用会报错，不会推进两次。
+    ///
+    /// 顺带记下结算时刻——下一节的固定间隔从这里起算。
     pub(super) fn finish(&mut self, view: &RaceView) -> Result<Progress, String> {
         self.runner
-            .finish_view(view)
+            .finish_view_at(view, now_unix())
             .map_err(|error| error.to_string())
     }
 
     /// 跳过本节：还没发车时按发车格顺序记一份结果。
     pub(super) fn skip(&mut self) -> Result<Progress, String> {
-        self.runner.skip().map_err(|error| error.to_string())
+        self.runner
+            .skip_at(Some(now_unix()))
+            .map_err(|error| error.to_string())
+    }
+
+    /// 本节距离可以开赛还有多少秒；`None` = 没有时间约束。
+    pub(super) fn opens_in(&self) -> Option<i64> {
+        self.runner.opens_in(now_unix())
+    }
+
+    /// 服务端权威地指定本节开赛时刻；`None` = 回到清单里的规则。
+    pub(super) fn set_opens_at(&mut self, at: Option<i64>) {
+        self.runner.set_opens_at(at);
     }
 
     /// 进入下一节/下一段。`Ok(None)` = 整个周末跑完了。
+    ///
+    /// 没到开赛时刻就拒绝——调用方忘了看表也不会提前发车。
     pub(super) fn advance(&mut self) -> Result<Option<SessionSetup>, String> {
+        if let Some(left) = self.opens_in().filter(|left| *left > 0) {
+            return Err(format!("还没到开赛时刻，还要等 {left} 秒"));
+        }
         self.runner.advance().map_err(|error| error.to_string())
     }
 
@@ -219,6 +250,10 @@ impl WeekendRun {
         if let Some(segment) = status.next_segment {
             info.set("next_segment", i64::from(segment));
         }
+        // 开赛时机：`opens_at` 是绝对时刻（0 = 无约束），`opens_in` 是相对现在
+        // 的秒数（-1 = 无约束）。HUD 只读 `opens_in`，不用自己算时区。
+        info.set("opens_at", status.opens_at.unwrap_or(0));
+        info.set("opens_in", self.opens_in().map_or(-1.0, |left| left as f64));
         info
     }
 }

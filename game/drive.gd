@@ -56,7 +56,8 @@ var _race_pending := false
 ## 周末换节：倒计时结束后只 arm，不重建赛会。
 var _weekend_arm_pending := false
 ## 周末一节跑完后的间场倒计时（秒），到点自动进下一节。
-var _weekend_cooldown := 0.0
+## 负数 = 还没进间场（刚结算），非负 = 正在等。用它区分「刚结算」和「等完了」。
+var _weekend_cooldown := -1.0
 ## 提示条被临时占用时的序号，避免过期计时器把新提示擦掉。
 var _hint_serial := 0
 
@@ -264,7 +265,8 @@ func _sync_local_race() -> void:
 		return
 	# 周末换节：赛会已经建好但没 arm，倒计时一结束就放行。
 	if _weekend_arm_pending:
-		if _countdown_active():
+		# 倒计时没走完、或者预约的开赛时刻还没到，都继续等。
+		if _countdown_active() or _world.weekend_opens_in() > 0.0:
 			return
 		_weekend_arm_pending = false
 		_world.arm_race()
@@ -280,6 +282,13 @@ func _sync_local_race() -> void:
 	if not weekend.is_empty():
 		_world.set_weekend(weekend)
 		if _world.start_weekend():
+			var opens_in := _world.weekend_opens_in()
+			if opens_in > 0.0:
+				# 第一节预约开赛：车已摆在格上，到点由 `_sync_local_race` 放行。
+				_weekend_arm_pending = true
+				_flash_hint(I18n.t("周末：%s · 距第 1 节 %d 分钟", [
+						_world.weekend_info().get("name", weekend), int(opens_in / 60.0)]), 6.0)
+				return
 			# 第一节没有单独的倒计时，直接放行。
 			_world.arm_race()
 			_flash_hint(I18n.t("周末：%s · 第 1 节", [_world.weekend_info().get("name", weekend)]), 5.0)
@@ -301,27 +310,40 @@ func _sync_local_race() -> void:
 ##
 ## 状态全在 native 侧（`weekend_ready` / `weekend_advance`），这里只管节奏和提示。
 func _tick_weekend(delta: float) -> void:
-	if _world == null:
+	if _world == null or not _world.weekend_active():
 		return
-	if _weekend_cooldown > 0.0:
-		_weekend_cooldown = maxf(0.0, _weekend_cooldown - delta)
-		if _weekend_cooldown <= 0.0:
-			_advance_weekend()
+	if not _world.weekend_ready():
 		return
-	if _world.weekend_ready():
-		var info: Dictionary = _world.weekend_info()
+	if _weekend_cooldown < 0.0:
+		# 刚结算：进间场，提示一次。之后每帧只递减冷却，不再刷提示条。
 		_weekend_cooldown = WEEKEND_INTERMISSION_S
+		var info: Dictionary = _world.weekend_info()
+		# 预约开赛比间场久：直接把冷却拉到开赛时刻，别让「下一节」白闪一下就没了。
+		var opens_in := _world.weekend_opens_in()
+		if opens_in > _weekend_cooldown:
+			_weekend_cooldown = opens_in
 		var next := String(info.get("next", ""))
 		if next.is_empty():
 			_flash_hint(I18n.t("周末结束：%s", [info.get("name", "")]), WEEKEND_INTERMISSION_S)
+		elif opens_in > 0.0:
+			_flash_hint(I18n.t("下一节 %s · 距开赛 %d 分钟", [next, int(opens_in / 60.0)]), 6.0)
 		else:
 			_flash_hint(I18n.t("本节结束 · 下一节 %s", [next]), WEEKEND_INTERMISSION_S)
+		return
+	_weekend_cooldown = maxf(0.0, _weekend_cooldown - delta)
+	# 预约开赛还没到点（服务端也可以中途改）：停在间场，HUD 标题带倒计时。
+	if _world.weekend_opens_in() > 0.0:
+		return
+	if _weekend_cooldown <= 0.0:
+		_advance_weekend()
 
 
 func _advance_weekend() -> void:
-	_weekend_cooldown = 0.0
+	# 回到「还没进间场」：下一节结算时重新开始等。
+	_weekend_cooldown = -1.0
 	if not _world.weekend_advance():
-		print("[drive] 周末跑完了")
+		if not _world.weekend_active():
+			print("[drive] 周末跑完了")
 		return
 	_camera_snap = true
 	_start_countdown(3.0)
@@ -698,7 +720,7 @@ func _on_reset_pressed() -> void:
 	if _world.weekend_active():
 		if _world.weekend_ready():
 			return
-		_weekend_cooldown = 0.0
+		_weekend_cooldown = -1.0
 		if _world.restart_weekend_session():
 			_camera_snap = true
 			_start_countdown(3.0)

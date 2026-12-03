@@ -700,6 +700,29 @@ impl WorldBody {
         self.weekend.as_ref().is_some_and(WeekendRun::is_ready)
     }
 
+    /// 本节距离可以开赛还有多少秒；`-1` = 没有时间约束（或没有周末）。
+    ///
+    /// 只读这个，别在 GDScript 里自己减时间——清单里的时刻是绝对时间，
+    /// 联机时会被服务端改写。
+    #[func]
+    pub fn weekend_opens_in(&self) -> f64 {
+        self.weekend
+            .as_ref()
+            .and_then(WeekendRun::opens_in)
+            .map_or(-1.0, |left| left as f64)
+    }
+
+    /// 服务端权威地指定本节开赛时刻（Unix 秒）；`0` = 回到清单里的规则。
+    ///
+    /// 联机时服务端算一次「几点开」，广播给所有客户端，各自调这个覆盖本地推算
+    /// ——不然每台机器的「上一节结束时刻」都不同，就没人同时发车。
+    #[func]
+    pub fn set_weekend_opens_at(&mut self, unix: i64) {
+        if let Some(run) = self.weekend.as_mut() {
+            run.set_opens_at((unix > 0).then_some(unix));
+        }
+    }
+
     /// 周末进度字典，`race_info.weekend` 就是它。没有周末时返回 `{"active": false}`。
     #[func]
     pub fn weekend_info(&self) -> Dictionary<Variant, Variant> {
@@ -781,7 +804,8 @@ impl WorldBody {
                 false
             }
             Err(error) => {
-                godot_error!("WorldBody.weekend_advance: {error}");
+                // 「还没到开赛时刻」是正常状态，不是错误。
+                godot_warn!("WorldBody.weekend_advance: {error}");
                 false
             }
         }

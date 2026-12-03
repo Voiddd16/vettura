@@ -144,6 +144,7 @@ func _step_advance(world, drive) -> void:
 	print("[weekend] steps=%d segments=%d" % [steps, segments_seen])
 
 	_check_distribution(world)
+	await _check_schedule(world)
 	_finish()
 
 
@@ -213,6 +214,99 @@ grid = "q"
 	_expect(world.delete_weekend("probe-cup"), "删除自定义清单失败")
 	_expect(not world.delete_weekend("f1-standard"), "内置清单不能删")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
+
+
+## 开赛时机：固定间隔要真的挡，预约时刻/服务端覆盖要能改写它。
+func _check_schedule(world) -> void:
+	var toml := """
+schema = 1
+id = "probe-schedule"
+revision = 1
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+duration_s = 30
+
+[[session]]
+id = "r"
+kind = "race"
+laps = 2
+grid = "q"
+
+[session.start]
+after_s = 4
+"""
+	if not world.install_weekend_toml(toml, ""):
+		_fail("安装含开赛时机的清单失败")
+		return
+	if not world.set_weekend("probe-schedule"):
+		_fail("选含开赛时机的清单失败")
+		return
+	if not world.start_weekend():
+		_fail("起含开赛时机的周末失败")
+		world.stop_race()
+		return
+	# 第一节没写时间约束：立刻可开。
+	_expect(world.weekend_opens_in() <= 0.0, "第一节不该被时间拦住：%s" % world.weekend_opens_in())
+
+	if not world.skip_weekend_session():
+		_fail("跳过第一节失败")
+		world.stop_race()
+		return
+	var info: Dictionary = world.weekend_info()
+	_expect(info.has("opens_at") and info.has("opens_in"), "info 应带开赛时机：%s" % info)
+	var left := float(info.get("opens_in", -1.0))
+	_expect(left > 0.0 and left <= 4.0, "正赛还要等约 4 秒，实际 %s" % left)
+	_expect(int(info.get("opens_at", 0)) > 0, "opens_at 应是绝对时刻：%s" % info)
+
+	# 没到点不许推进，而且要停在原节上。
+	_expect(not world.weekend_advance(), "没到点不该推进")
+	_expect(String(world.weekend_info().get("session", "")) == "q", "没到点应该还停在排位")
+
+	# 服务端权威覆盖到「已经过去」→ 立刻放行（联机时服务端就是这么统一全场的）。
+	world.set_weekend_opens_at(1)
+	_expect(world.weekend_opens_in() <= 0.0, "覆盖到过去后应该立刻可开")
+	# 撤销覆盖 → 回到清单里的规则，闸门重新关上。
+	world.set_weekend_opens_at(0)
+	_expect(world.weekend_opens_in() > 0.0, "撤销覆盖后应该回到还没到点的状态：%s" % world.weekend_opens_in())
+
+	# 时间真的会走：等过去之后闸门自己打开，不靠服务端覆盖。
+	await get_tree().create_timer(4.2, true).timeout
+	_expect(world.weekend_opens_in() <= 0.0, "4 秒后应该到点：%s" % world.weekend_opens_in())
+	_expect(world.weekend_advance(), "到点应该能推进")
+	_expect(String(world.weekend_info().get("session", "")) == "r", "应该进了正赛")
+	world.stop_race()
+	_expect(world.delete_weekend("probe-schedule"), "删除探针清单失败")
+
+	# 预约绝对时刻：`at` 解析要落到 native 侧，`opens_in` 是个正数。
+	var at_toml := toml.replace(
+			"[session.start]\nafter_s = 4",
+			"[session.start]\nat = \"2035-01-01T00:00:00Z\""
+	).replace("probe-schedule", "probe-clock")
+	if not world.install_weekend_toml(at_toml, ""):
+		_fail("安装预约时刻清单失败")
+		return
+	if not world.set_weekend("probe-clock"):
+		_fail("选预约时刻清单失败")
+		return
+	if not world.start_weekend():
+		_fail("起预约周末失败")
+		world.stop_race()
+		return
+	if not world.skip_weekend_session():
+		_fail("跳过第一节失败")
+		world.stop_race()
+		return
+	var opens_at := int(world.weekend_info().get("opens_at", 0))
+	# 用 Godot 自己的 UTC 换算核对，免得探针里再手算一遍历法。
+	var expected := int(Time.get_unix_time_from_datetime_string("2035-01-01T00:00:00"))
+	_expect(opens_at == expected, "预约时刻解析成了 %s，应为 %s" % [opens_at, expected])
+	_expect(world.weekend_opens_in() > 0.0, "2035 年还没到，应该还在等")
+	_expect(not world.weekend_advance(), "没到预约时刻不该推进")
+	world.stop_race()
+	world.delete_weekend("probe-clock")
 
 
 func _positions(drive) -> Array:

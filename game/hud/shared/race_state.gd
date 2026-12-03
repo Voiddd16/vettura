@@ -34,6 +34,8 @@ var timing_event_until := 0.0
 var race: Dictionary = {}
 ## 周末进度（`race.weekend`）。空字典 = 单节模式。
 var weekend: Dictionary = {}
+## 本节距开赛还有多少秒；-1 = 没有时间约束（预约开赛/固定间隔都没写）。
+var weekend_opens_in := -1.0
 ## 会话字段：赛制 id、阶段、时钟、限时剩余、是否已放行。
 var session_kind := ""
 var session_phase := ""
@@ -205,6 +207,7 @@ func _pull_race(delta: float) -> void:
 		session_armed = bool(race.get("armed", true))
 		var progress: Variant = race.get("weekend", {})
 		weekend = progress if progress is Dictionary else {}
+		weekend_opens_in = float(weekend.get("opens_in", -1.0)) if not weekend.is_empty() else -1.0
 
 
 ## 顶部标题用的一句话：周末时是「WEEKEND 3/5 race」。
@@ -216,9 +219,13 @@ func session_label() -> String:
 	var total := int(weekend.get("total", 1))
 	var segment := int(weekend.get("segment", 0)) + 1
 	var segments := int(weekend.get("segments", 1))
+	var label := "%s %d/%d" % [name, index, total]
 	if segments > 1:
-		return "%s %d/%d  S%d/%d" % [name, index, total, segment, segments]
-	return "%s %d/%d" % [name, index, total]
+		label = "%s %d/%d  S%d/%d" % [name, index, total, segment, segments]
+	# 预约开赛/固定间隔还没到点：标题后面挂倒计时，省得玩家以为卡住了。
+	if weekend_opens_in > 0.0:
+		label += "  ·  " + format_clock(weekend_opens_in)
+	return label
 
 
 ## 计时会话的倒计时文本（`-12:30`）；圈赛返回空串。
