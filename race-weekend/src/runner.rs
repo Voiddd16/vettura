@@ -21,7 +21,7 @@
 use vettura_race_control::{CarId, RaceView};
 
 use crate::outcome::SessionOutcome;
-use crate::plan::{SessionPlan, WeekendError, WeekendPlan};
+use crate::plan::{SessionPlan, StartRule, WeekendError, WeekendPlan};
 use crate::weekend::{Progress, SessionSetup, Weekend};
 
 /// 周末运行器。
@@ -32,6 +32,13 @@ pub struct Runner {
     index: usize,
     total: usize,
     progress: Option<Progress>,
+    /// 上一个时间基准：上一节**整节**结算的时刻，或周末开始的时刻。
+    ///
+    /// 分段会话里段与段之间不更新它——Q1 到 Q2 是同一节的内部事务，
+    /// 节上的 `after_s` 说的是「离上一节结束多久」，不是「离上一段」。
+    anchor_unix: Option<i64>,
+    /// 服务端权威覆盖：本节最早开始时刻。`advance()` 时清空。
+    opens_at_override: Option<i64>,
 }
 
 /// 给 UI / 联机广播的进度快照。字段是结构化的，文案由客户端拼。
@@ -56,10 +63,17 @@ pub struct RunnerStatus {
     pub next_segment: Option<u32>,
     /// 周末整体跑完（最后一节也结算了）。
     pub complete: bool,
+    /// 本节最早开始时刻（Unix 秒）。`None` = 没有时间约束，随时可以开。
+    ///
+    /// 联机时这是**服务端**的值：客户端只拿它算倒计时，不自己推。
+    pub opens_at: Option<i64>,
 }
 
 impl Runner {
     /// 用一份清单开工，`entries` 是报名顺序。
+    ///
+    /// 不记录开始时刻：清单里写 `after_s` 的节会因此拿不到基准，`opens_at()`
+    /// 返回 `None`。需要按时开赛就用 [`Runner::new_at`]。
     pub fn new(plan: WeekendPlan, entries: Vec<CarId>) -> Result<Self, WeekendError> {
         let total = plan.sessions.len();
         let mut weekend = Weekend::new(plan, entries)?;
@@ -70,12 +84,36 @@ impl Runner {
             index: 1,
             total,
             progress: None,
+            anchor_unix: None,
+            opens_at_override: None,
         })
+    }
+
+    /// 同上，但记下周末开始的时刻（Unix 秒）。
+    ///
+    /// 第一节的 `after_s` 以它为基准：「整点开工，留十分钟热身」。
+    pub fn new_at(
+        plan: WeekendPlan,
+        entries: Vec<CarId>,
+        started_unix: i64,
+    ) -> Result<Self, WeekendError> {
+        let mut runner = Self::new(plan, entries)?;
+        runner.anchor_unix = Some(started_unix);
+        Ok(runner)
     }
 
     /// 用内置清单 id 开工。
     pub fn from_preset(id: &str, entries: Vec<CarId>) -> Result<Self, WeekendError> {
         Self::new(crate::preset(id)?, entries)
+    }
+
+    /// 用内置清单 id 开工，并记下开始时刻。
+    pub fn from_preset_at(
+        id: &str,
+        entries: Vec<CarId>,
+        started_unix: i64,
+    ) -> Result<Self, WeekendError> {
+        Self::new_at(crate::preset(id)?, entries, started_unix)
     }
 
     pub fn plan(&self) -> &WeekendPlan {
@@ -98,18 +136,35 @@ impl Runner {
     }
 
     /// 登记本节结果。重复调用返回错误，不会推进两次。
+    ///
+    /// 不记录结算时刻——清单里写 `after_s` 的下一节会因此拿不到基准。要按时
+    /// 接续就用 [`Runner::finish_view_at`]。
     pub fn finish_view(&mut self, view: &RaceView) -> Result<Progress, WeekendError> {
+        self.record_view(view, None)
+    }
+
+    /// 登记本节结果，并记下结算时刻（Unix 秒）。
+    ///
+    /// 这是「排位结束 → 正赛 15 分钟后」这类固定间隔的起点。多人联机时用
+    /// 服务端的时刻，别用各自主机的——差 30 秒就是两台机器不同时开赛。
+    pub fn finish_view_at(
+        &mut self,
+        view: &RaceView,
+        now_unix: i64,
+    ) -> Result<Progress, WeekendError> {
+        self.record_view(view, Some(now_unix))
+    }
+
+    fn record_view(
+        &mut self,
+        view: &RaceView,
+        now_unix: Option<i64>,
+    ) -> Result<Progress, WeekendError> {
         if self.progress.is_some() {
-            return Err(WeekendError::Invalid {
-                issues: vec![format!(
-                    "session[{}]: 本节已经结算过了，等 advance()",
-                    self.setup.session
-                )],
-            });
+            return Err(self.already_done());
         }
         let progress = self.weekend.finish_view(view)?;
-        self.progress = Some(progress.clone());
-        Ok(progress)
+        Ok(self.mark_done(progress, now_unix))
     }
 
     /// 跳过本节：按当前发车格顺序记一份结果，不跑。
@@ -118,13 +173,13 @@ impl Runner {
     /// 练习赛」按钮通常就按在这个时刻。已经开跑的话调用方应该用 `finish_view`，
     /// 让名次来自真实成绩。
     pub fn skip(&mut self) -> Result<Progress, WeekendError> {
+        self.skip_at(None)
+    }
+
+    /// 跳过本节，并记下结算时刻。UI 的「跳过练习」一般走这个。
+    pub fn skip_at(&mut self, now_unix: Option<i64>) -> Result<Progress, WeekendError> {
         if self.progress.is_some() {
-            return Err(WeekendError::Invalid {
-                issues: vec![format!(
-                    "session[{}]: 本节已经结算过了，等 advance()",
-                    self.setup.session
-                )],
-            });
+            return Err(self.already_done());
         }
         let rows = self
             .setup
@@ -146,8 +201,27 @@ impl Runner {
             rows,
         };
         let progress = self.weekend.finish(outcome)?;
+        Ok(self.mark_done(progress, now_unix))
+    }
+
+    fn already_done(&self) -> WeekendError {
+        WeekendError::Invalid {
+            issues: vec![format!(
+                "session[{}]: 本节已经结算过了，等 advance()",
+                self.setup.session
+            )],
+        }
+    }
+
+    /// 记下结算结果；**整节**跑完时顺带推进时间基准。
+    ///
+    /// 段推进（Q1 → Q2）不改基准：节上的 `after_s` 说的是「离上一节结束多久」。
+    fn mark_done(&mut self, progress: Progress, now_unix: Option<i64>) -> Progress {
+        if let (Some(now), Progress::NextSession { .. }) = (now_unix, &progress) {
+            self.anchor_unix = Some(now);
+        }
         self.progress = Some(progress.clone());
-        Ok(progress)
+        progress
     }
 
     /// 推进到下一节/下一段。`Ok(None)` = 整个周末跑完了。
@@ -169,7 +243,66 @@ impl Runner {
             .position()
             .map_or(self.total, |(index, _)| index);
         self.setup = setup.clone();
+        // 新的一节：上一节的服务端覆盖值作废，让服务端重新给。
+        self.opens_at_override = None;
         Ok(Some(setup))
+    }
+
+    // ------------------------------------------------------------ 开赛时机
+
+    /// 当前这一节在清单里的开赛时机规则。
+    pub fn start_rule(&self) -> StartRule {
+        self.plan_session()
+            .map_or(StartRule::default(), |plan| plan.start)
+    }
+
+    /// 下一个待开赛的节最早什么时候能开（Unix 秒）。`None` = 没有约束。
+    ///
+    /// **注意这是「接下来那一节」，不是「正在跑的这一节」**：本节已经结算时，
+    /// 界面问的是「正赛还要等多久」，答案必须是正赛的时间。正在跑的时候才回到
+    /// 本节自己的规则（用来显示「比原定晚了 N 分钟」）。
+    ///
+    /// 取值顺序：服务端覆盖值 → `at` 与「基准 + `after_s`」里较晚的那个。
+    pub fn opens_at(&self) -> Option<i64> {
+        if let Some(at) = self.opens_at_override {
+            return Some(at);
+        }
+        match &self.progress {
+            // 分段会话的段是连着的，没有开赛时机。
+            Some(Progress::NextSegment { .. }) => None,
+            Some(Progress::NextSession { next, .. }) => next
+                .as_deref()
+                .and_then(|next| self.plan().session(next))
+                .map_or(StartRule::default(), |plan| plan.start)
+                .opens_at(self.anchor_unix),
+            None => self.start_rule().opens_at(self.anchor_unix),
+        }
+    }
+
+    /// 距离开赛还有多少秒；负数表示已经过了（或没有约束时为 `None`）。
+    pub fn opens_in(&self, now_unix: i64) -> Option<i64> {
+        self.opens_at().map(|at| at - now_unix)
+    }
+
+    /// 现在能不能开这一节。
+    ///
+    /// 没有时间约束时恒为 `true`。
+    pub fn is_open(&self, now_unix: i64) -> bool {
+        self.opens_at().is_none_or(|at| now_unix >= at)
+    }
+
+    /// 服务端权威地指定本节开赛时刻；`None` = 回到清单里的规则。
+    ///
+    /// 多人联机必须走这个：`after_s` 的基准是「上一节结束」，而每台机器看到
+    /// 的结束时刻差几百毫秒到几十秒，不统一就会出现「有人已经发车、有人还在
+    /// 倒计时」。服务端算一次，广播出去。
+    pub fn set_opens_at(&mut self, at: Option<i64>) {
+        self.opens_at_override = at;
+    }
+
+    /// 上一个时间基准（上一节结算时刻 / 周末开始时刻）。
+    pub fn anchor_unix(&self) -> Option<i64> {
+        self.anchor_unix
     }
 
     /// 当前节在清单里的定义（展示名等）。
@@ -205,6 +338,7 @@ impl Runner {
             next,
             next_segment,
             complete: self.progress.is_some() && self.weekend.is_complete(),
+            opens_at: self.opens_at(),
         }
     }
 }

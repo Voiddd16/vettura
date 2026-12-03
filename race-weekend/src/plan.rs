@@ -19,11 +19,21 @@
 //! kind = "race"
 //! laps = 57
 //! grid = "qualifying"
+//!
+//! [session.start]
+//! after_s = 900                     # 排位结束后至少 15 分钟
+//! at = "2026-12-05T14:00:00+08:00"  # 且不早于这个时刻
 //! ```
 
+use std::fmt;
+
+use serde::de::{self, Deserializer, Visitor};
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use vettura_race_control::{SessionKind, preset_ids};
+
+use crate::time::{MAX_UNIX, MIN_UNIX, format_rfc3339, parse_rfc3339};
 
 /// 清单结构版本。加字段不升，改语义才升——规则与 `race-control` 的 `SCHEMA_VERSION` 相同。
 pub const SCHEMA_VERSION: u32 = 1;
@@ -74,6 +84,9 @@ pub struct SessionPlan {
     /// 是否静止发车。滚动发车不判抢跑。
     #[serde(default = "default_true")]
     pub standing_start: bool,
+    /// 本节最早什么时候能开始。默认「上一节一结束就开」。
+    #[serde(default, skip_serializing_if = "StartRule::is_empty")]
+    pub start: StartRule,
 }
 
 /// 一段（一节里的一个子环节）。
@@ -84,6 +97,148 @@ pub struct SegmentPlan {
     pub duration_s: Option<u32>,
     /// 前 N 名晋级下一段。最后一段必须不写。
     pub advance: Option<u32>,
+}
+
+/// 一节最早什么时候能开始。
+///
+/// 两个字段都是**下界**，同时写就是「两个都满足」：
+///
+/// | 写法 | 含义 |
+/// | --- | --- |
+/// | 都不写 | 上一节一结算就开始 |
+/// | `after_s = 600` | 上一节结束后至少 600 秒 |
+/// | `at = "..."` | 不早于某个绝对时刻（预约开赛） |
+/// | 两个都写 | 取**较晚**的那个 |
+///
+/// 「较晚的那个」是有意的：真实赛程里正赛预约 14:00，前面排位拖了 10 分钟，
+/// 正赛跟着顺延到 14:10；反过来排位提前结束，也不会在 14:00 之前开赛。
+///
+/// ```toml
+/// [session.start]
+/// after_s = 900                     # 排位结束后歇 15 分钟
+/// at = "2026-12-05T14:00:00+08:00"  # 但也不早于 14:00
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartRule {
+    /// 距上一个时间基准至少多少秒。
+    ///
+    /// 基准是**上一节结算的时刻**；第一节没有上一节，基准是周末开始的时刻。
+    pub after_s: u32,
+    /// 不早于这个绝对时刻，Unix 秒（UTC）。
+    ///
+    /// 清单里写成 RFC3339 字符串（**必须带时区**）；也接受整数，方便程序生成清单。
+    pub at: Option<i64>,
+}
+
+impl StartRule {
+    /// 没有任何时间约束：上一节结算完就能开。
+    pub fn immediate() -> Self {
+        Self::default()
+    }
+
+    /// 只约束间隔。
+    pub fn after(seconds: u32) -> Self {
+        Self {
+            after_s: seconds,
+            at: None,
+        }
+    }
+
+    /// 只约束绝对时刻（预约开赛）。
+    pub fn on(unix: i64) -> Self {
+        Self {
+            after_s: 0,
+            at: Some(unix),
+        }
+    }
+
+    /// 两个字段都没写。
+    pub fn is_empty(&self) -> bool {
+        self.after_s == 0 && self.at.is_none()
+    }
+
+    /// 结合「上一个时间基准」算最早开始时刻。
+    ///
+    /// `anchor` 是上一节结算的时刻（第一节是周末开始的时刻）；`None` 表示调用方
+    /// 没给时间——此时只有 `at` 还能生效，`after_s` 无从算起。
+    pub fn opens_at(&self, anchor: Option<i64>) -> Option<i64> {
+        let delayed = match (self.after_s, anchor) {
+            (0, _) | (_, None) => None,
+            (after, Some(anchor)) => Some(anchor + i64::from(after)),
+        };
+        match (self.at, delayed) {
+            (Some(at), Some(delayed)) => Some(at.max(delayed)),
+            (Some(at), None) => Some(at),
+            (None, delayed) => delayed,
+        }
+    }
+}
+
+/// 序列化成 `{ after_s, at }`，`at` 写成 RFC3339，跟手写清单一个样子。
+impl Serialize for StartRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("StartRule", 2)?;
+        if self.after_s > 0 {
+            out.serialize_field("after_s", &self.after_s)?;
+        }
+        if let Some(at) = self.at {
+            out.serialize_field("at", &format_rfc3339(at))?;
+        }
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StartRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            after_s: u32,
+            #[serde(default)]
+            at: Option<AtTime>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        Ok(Self {
+            after_s: raw.after_s,
+            at: raw.at.map(|time| time.0),
+        })
+    }
+}
+
+/// 清单里的 `at`：RFC3339 字符串或 Unix 秒，统一收成 i64。
+struct AtTime(i64);
+
+impl<'de> Deserialize<'de> for AtTime {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct AtVisitor;
+
+        impl Visitor<'_> for AtVisitor {
+            type Value = AtTime;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str(
+                    "带时区的 RFC3339 时间（如 \"2026-12-05T14:00:00+08:00\"）或 Unix 秒",
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<AtTime, E> {
+                parse_rfc3339(value).map(AtTime).map_err(de::Error::custom)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<AtTime, E> {
+                Ok(AtTime(value))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<AtTime, E> {
+                i64::try_from(value)
+                    .map(AtTime)
+                    .map_err(|_| E::custom("时间戳超出 i64 范围"))
+            }
+        }
+
+        deserializer.deserialize_any(AtVisitor)
+    }
 }
 
 /// 发车格的来源。
@@ -257,6 +412,7 @@ impl WeekendPlan {
             if let Err(message) = session.grid.resolve(&self.sessions, index) {
                 issues.push(format!("{at}.grid: {message}"));
             }
+            issues.extend(check_start(&at, session));
             issues.extend(check_segments(&at, session));
         }
 
@@ -293,6 +449,9 @@ impl WeekendPlan {
             hash.write(&session.laps.unwrap_or(u32::MAX).to_le_bytes());
             hash.write(&session.duration_s.unwrap_or(u32::MAX).to_le_bytes());
             hash.write(&[u8::from(session.standing_start)]);
+            // 开赛时机是语义字段：改开赛时间就是改赛程，双端必须一起变。
+            hash.write(&session.start.after_s.to_le_bytes());
+            hash.write(&session.start.at.unwrap_or(i64::MIN).to_le_bytes());
             match &session.grid {
                 GridSource::Named(name) => {
                     hash.write(b"named");
@@ -383,6 +542,34 @@ impl WeekendPlan {
             digest: self.digest(),
         }
     }
+}
+
+/// 开赛时机：`at` 必须在合理范围内，分段会话不能只在第一段设时间。
+///
+/// 第一节写 `after_s` 是合法的——基准是「周末开始」，用来表达「整点开工、留
+/// 十分钟热身」。所以这里不报错，只在 `WEEKEND.md` 里说清基准是什么。
+fn check_start(at: &str, session: &SessionPlan) -> Vec<String> {
+    let mut issues = Vec::new();
+    let rule = session.start;
+    if let Some(unix) = rule.at {
+        if unix < MIN_UNIX {
+            issues.push(format!(
+                "{at}.start.at: `{}` 早于 2000 年，像是把毫秒当成了秒",
+                format_rfc3339(unix)
+            ));
+        } else if unix > MAX_UNIX {
+            issues.push(format!(
+                "{at}.start.at: `{}` 晚于 2100 年，确信不是单位写错了？",
+                format_rfc3339(unix)
+            ));
+        }
+    }
+    if session.segments.len() > 1 && !rule.is_empty() {
+        issues.push(format!(
+            "{at}.start: 分段会话的段是连着的，时间约束只能写在节上，不能卡在段之间"
+        ));
+    }
+    issues
 }
 
 /// 分段规则：`advance` 必须逐段递减，最后一段不能有。
