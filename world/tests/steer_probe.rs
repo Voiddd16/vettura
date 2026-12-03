@@ -1,8 +1,8 @@
 //! 转向能力诊断：真实车辆在平地上全油门、恒定方向盘输入下的稳态转弯包络。
 //!
 //! AI 速度规划的横向极限（[`vettura_world::ai`] 里的
-//! `PLAN_LATERAL_GRIP_SHARE` / `PLAN_LATERAL_BASE_MAX_G` /
-//! `PLAN_LATERAL_DOWNFORCE_SHARE`）就是从这里测得的：每个舵角从静止全油门
+//! `lateral_grip_policy` / `PLAN_LATERAL_DOWNFORCE_SHARE`）就是从这里测得的，
+//! 高下压力车与普通车分别取值：每个舵角从静止全油门
 //! 加速，让车在圆上自己找平衡点（推力 = 阻力 + 侧向饱和），输出稳态速度、
 //! 半径、横向 g、四轮载荷与侧向力。
 //!
