@@ -1092,6 +1092,14 @@ impl WorldBody {
             (samples, handles, contacts)
         };
 
+        // 赛程窗口到点（转播、日落、赛道关闭）：提前挥格旗，按当时名次结算。
+        // 放在 `update` 之前，这样同一帧就进格旗阶段，AI 立刻收油。
+        if let Some(run) = self.weekend.as_ref()
+            && run.window_closed()
+        {
+            race.force_checkered();
+        }
+
         race.update(&samples, &contacts, dt);
         let services = race.take_services();
 

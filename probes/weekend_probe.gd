@@ -145,6 +145,7 @@ func _step_advance(world, drive) -> void:
 
 	_check_distribution(world)
 	await _check_schedule(world)
+	await _check_window(world)
 	_finish()
 
 
@@ -260,6 +261,7 @@ after_s = 4
 	var left := float(info.get("opens_in", -1.0))
 	_expect(left > 0.0 and left <= 4.0, "正赛还要等约 4 秒，实际 %s" % left)
 	_expect(int(info.get("opens_at", 0)) > 0, "opens_at 应是绝对时刻：%s" % info)
+	_expect(float(info.get("window_left", 0.0)) < 0.0, "没写窗口时 window_left 应为 -1：%s" % info)
 
 	# 没到点不许推进，而且要停在原节上。
 	_expect(not world.weekend_advance(), "没到点不该推进")
@@ -307,6 +309,69 @@ after_s = 4
 	_expect(not world.weekend_advance(), "没到预约时刻不该推进")
 	world.stop_race()
 	world.delete_weekend("probe-clock")
+
+
+## 窗口上界：到点由赛会提前挥格旗，按当时名次结算。
+func _check_window(world) -> void:
+	var close_at := int(Time.get_unix_time_from_system()) + 10
+	var toml := """
+schema = 1
+id = "probe-window"
+revision = 1
+ruleset = "gt3"
+
+[[session]]
+id = "q"
+kind = "qualifying"
+duration_s = 20
+
+[[session]]
+id = "r"
+kind = "race"
+laps = 99
+grid = "q"
+"""
+	toml += "\n[session.window]\nclose = %d\n" % close_at
+	if not world.install_weekend_toml(toml, ""):
+		_fail("安装带窗口的清单失败")
+		return
+	if not world.set_weekend("probe-window"):
+		_fail("选带窗口的清单失败")
+		return
+	if not world.start_weekend():
+		_fail("起带窗口的周末失败")
+		world.stop_race()
+		return
+	if not world.skip_weekend_session():
+		_fail("跳过第一节失败")
+		world.stop_race()
+		return
+	if not world.weekend_advance():
+		_fail("推进到正赛失败")
+		world.stop_race()
+		return
+	# 换节后的赛会默认「未放行」——不 arm 的话时钟不走，窗口永远等不到。
+	world.arm_race()
+
+	var info: Dictionary = world.weekend_info()
+	_expect(int(info.get("closes_at", 0)) == close_at, "closes_at 应为 %d：%s" % [close_at, info])
+	var left := float(info.get("window_left", -1.0))
+	print("[weekend] window_left=%.1f closes_at=%d" % [left, close_at])
+	_expect(left > 0.0 and left <= 10.0, "窗口还应剩几秒，实际 %s" % left)
+
+	# 正赛 99 圈，5 秒内跑不完；如果没到点就结束，说明窗口没生效。
+	await get_tree().create_timer(11.0, true).timeout
+	var feed: Dictionary = world.race_info()
+	_expect(bool(feed.get("checkered", false)), "窗口到点应挥格旗：%s" % feed)
+	_expect(bool(feed.get("active", false)), "格旗后赛会还在（等结算）")
+
+	# 格旗 → 5 秒结算 → 间场 5 秒 → 自动跑完（最后一节，推进后周末完成）。
+	await get_tree().create_timer(12.0, true).timeout
+	_expect(not world.weekend_active(), "窗口结束后周末应自动跑完")
+	_expect(not world.race_active(), "跑完后赛会应该关掉")
+
+	world.stop_race()
+	_expect(world.delete_weekend("probe-window"), "删除窗口探针清单失败")
 
 
 func _positions(drive) -> Array:

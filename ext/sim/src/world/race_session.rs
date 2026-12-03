@@ -124,6 +124,13 @@ impl RaceSession {
         })
     }
 
+    /// 赛程窗口到点：提前挥格旗，按当时的名次结算。
+    ///
+    /// 幂等——已经在格旗状态时什么都不做。
+    pub(super) fn force_checkered(&mut self) {
+        self.control.force_checkered();
+    }
+
     /// 绿灯：从这一帧起推进 tick。重复调用无害。
     pub(super) fn arm(&mut self) {
         self.armed = true;

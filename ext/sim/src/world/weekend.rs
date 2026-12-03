@@ -216,6 +216,16 @@ impl WeekendRun {
         self.runner.set_opens_at(at);
     }
 
+    /// 本节（或下一节）的窗口是否已经关闭：到点该挥格旗。
+    pub(super) fn window_closed(&self) -> bool {
+        self.runner.window_closed(now_unix())
+    }
+
+    /// 距窗口关闭还有多少秒；`None` = 没有上界。
+    pub(super) fn window_left(&self) -> Option<i64> {
+        self.runner.window_left(now_unix())
+    }
+
     /// 进入下一节/下一段。`Ok(None)` = 整个周末跑完了。
     ///
     /// 没到开赛时刻就拒绝——调用方忘了看表也不会提前发车。
@@ -254,6 +264,12 @@ impl WeekendRun {
         // 的秒数（-1 = 无约束）。HUD 只读 `opens_in`，不用自己算时区。
         info.set("opens_at", status.opens_at.unwrap_or(0));
         info.set("opens_in", self.opens_in().map_or(-1.0, |left| left as f64));
+        // 窗口上界：到点赛会会挥格旗。`-1` = 没有上界。
+        info.set("closes_at", status.closes_at.unwrap_or(0));
+        info.set(
+            "window_left",
+            self.window_left().map_or(-1.0, |left| left as f64),
+        );
         info
     }
 }
