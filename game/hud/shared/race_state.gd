@@ -32,6 +32,14 @@ var timing_event_until := 0.0
 
 ## 本地赛会快照（`WorldBody.race_info()`），每 0.1 s 刷新一次。
 var race: Dictionary = {}
+## 周末进度（`race.weekend`）。空字典 = 单节模式。
+var weekend: Dictionary = {}
+## 会话字段：赛制 id、阶段、时钟、限时剩余、是否已放行。
+var session_kind := ""
+var session_phase := ""
+var session_elapsed := 0.0
+var session_time_left := -1.0
+var session_armed := false
 var _race_clock := 0.0
 var prev_best_before_event := -1.0
 
@@ -190,6 +198,34 @@ func _pull_race(delta: float) -> void:
 		var laps := int(race.get("total_laps", 0))
 		if laps > 0:
 			total_laps = laps
+		session_kind = String(race.get("session", ""))
+		session_phase = String(race.get("phase", ""))
+		session_elapsed = float(race.get("elapsed_s", 0.0))
+		session_time_left = float(race.get("time_left_s", -1.0))
+		session_armed = bool(race.get("armed", true))
+		var progress: Variant = race.get("weekend", {})
+		weekend = progress if progress is Dictionary else {}
+
+
+## 顶部标题用的一句话：周末时是「WEEKEND 3/5 race」。
+func session_label() -> String:
+	if weekend.is_empty() or not bool(weekend.get("active", false)):
+		return session_kind.to_upper()
+	var name := String(weekend.get("session", "")).to_upper()
+	var index := int(weekend.get("index", 1))
+	var total := int(weekend.get("total", 1))
+	var segment := int(weekend.get("segment", 0)) + 1
+	var segments := int(weekend.get("segments", 1))
+	if segments > 1:
+		return "%s %d/%d  S%d/%d" % [name, index, total, segment, segments]
+	return "%s %d/%d" % [name, index, total]
+
+
+## 计时会话的倒计时文本（`-12:30`）；圈赛返回空串。
+func session_countdown() -> String:
+	if session_time_left < 0.0:
+		return ""
+	return "-" + format_clock(session_time_left)
 
 
 # ---------------------------------------------------------------- 车辆

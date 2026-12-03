@@ -97,6 +97,9 @@ func _draw_race(font: Font) -> void:
 	elif bool(player.get("finished", false)) or bool(race.get("checkered", false)):
 		text = "CHEQUERED"
 		colour = Color(0.6, 0.35, 1.0, 0.95)
+	if text.is_empty():
+		# 没旗没罚单时，这条带子用来显示「第几节/共几节」。
+		text = state.session_label()
 	var penalty := float(player.get("penalty_s", 0.0))
 	if penalty > 0.01:
 		text += "   PEN +%.1fS" % penalty
@@ -111,6 +114,9 @@ func _draw_race(font: Font) -> void:
 	var label := "P%d" % position if position > 0 else "—"
 	if total > 0:
 		label += "  LAP %d/%d" % [mini(laps + 1, total), total]
+	var countdown := state.session_countdown()
+	if not countdown.is_empty():
+		label += "  " + countdown
 	Gt7Theme.fill(self, rect(936, y, 180, 40), Color(0, 0, 0, 0.55), 6.0 * s)
 	Gt7Theme.text_in(self, font, label, rect(944, y, 164, 40), 24 * s, Gt7Theme.WHITE,
 			HORIZONTAL_ALIGNMENT_RIGHT)

@@ -12,8 +12,15 @@ func _paint() -> void:
 	var lap_label := "LAP %d" % state.current_lap_number()
 	if state.total_laps > 0:
 		lap_label = "LAP %d/%d" % [state.current_lap_number(), state.total_laps]
-	T.text_in(self, sans, lap_label, Rect2(12, 6, 140, 16), 11.0, T.DIM)
-	T.text_in(self, mono, T.clock(state.session_time), Rect2(196, 6, 128, 16), 11.0,
+	var tag := state.session_label()
+	if not tag.is_empty():
+		lap_label = "%s  %s" % [tag, lap_label]
+	T.text_in(self, sans, lap_label, Rect2(12, 6, 232, 16), 10.0, T.DIM)
+	# 计时会话看剩余时间，圈赛看已用时。
+	var clock := state.session_countdown()
+	if clock.is_empty():
+		clock = T.clock(state.session_time)
+	T.text_in(self, mono, clock, Rect2(196, 6, 128, 16), 11.0,
 			T.FAINT, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	T.text_in(self, mono, T.lap(state.lap_time, "0:00.000"), Rect2(12, 21, 220, 36), 29.0, T.TEXT)

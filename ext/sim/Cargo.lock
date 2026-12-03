@@ -835,6 +835,7 @@ dependencies = [
  "vettura-kn5",
  "vettura-physics",
  "vettura-race-control",
+ "vettura-race-weekend",
  "vettura-track",
  "vettura-world",
 ]
@@ -885,6 +886,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "vettura-race-weekend"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "thiserror",
+ "toml",
+ "vettura-race-control",
 ]
 
 [[package]]

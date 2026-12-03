@@ -25,6 +25,7 @@ vettura-godot-kn5 = { path = "../../godot/kn5" }
 vettura-kn5 = { path = "../../kn5" }
 vettura-physics = { path = "../../physics" }
 vettura-race-control = { path = "../../race-control" }
+vettura-race-weekend = { path = "../../race-weekend" }
 vettura-track = { path = "../../track" }
 vettura-world = { path = "../../world" }
 

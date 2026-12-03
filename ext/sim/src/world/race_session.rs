@@ -14,9 +14,12 @@
 
 use godot::prelude::*;
 use vettura_race_control::{
-    CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyStatus, RaceControl, RaceEvent, RuleSet,
-    SessionClass, SessionConfig, SessionKind, SessionPhase, TickFrame,
+    CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyStatus, RaceControl, RaceEvent, RaceView,
+    RuleSet, SessionClass, SessionConfig, SessionPhase, TickFrame,
 };
+
+/// 格旗之后等多久才结算。给 HUD 显示 CHEQUERED 的时间，也给最后一台车冲线的余量。
+const SETTLE_S: f32 = 5.0;
 
 /// 模拟侧一辆车在本帧的采样。字段都是「引擎要什么就给什么」，不做判断。
 pub(super) struct Sample {
@@ -64,6 +67,10 @@ struct PitState {
 pub(super) struct RaceSession {
     control: RaceControl,
     rules: RuleSet,
+    config: SessionConfig,
+    /// 绿旗之前整场挂起：不推进 tick，赛会停在 `Formation`。
+    /// 发车倒计时、换节摆格都靠它——车还没停稳就开始判「停在赛道上」很难解释。
+    armed: bool,
     hz: u32,
     tick: u64,
     /// 不足一个 tick 的余量，按时间累加（引擎只认整数 tick）。
@@ -80,37 +87,26 @@ pub(super) struct RaceSession {
     message: Option<(String, &'static str)>,
     message_until_s: f32,
     ruleset_id: String,
+    /// 第一次看到格旗的会话时刻，用来给「冲线后等几秒再结算」计时。
+    checkered_at_s: Option<f32>,
 }
 
 impl RaceSession {
     pub(super) fn new(
         ruleset_id: &str,
-        laps: u32,
+        config: SessionConfig,
         car_count: usize,
         length_m: f32,
         sector_count: u8,
-        kind: SessionKind,
-        standing_start: bool,
     ) -> Result<Self, String> {
         let rules = RuleSet::preset(ruleset_id).map_err(|error| error.to_string())?;
         let hz = rules.clock.tick_hz.max(1);
-        let control = RaceControl::new(
-            rules.clone(),
-            SessionConfig {
-                kind,
-                // 排位/练习没有「跑完 N 圈」这件事，圈数交给 0（不限）。
-                total_laps: if kind.class().can_serve_penalty() {
-                    laps
-                } else {
-                    0
-                },
-                standing_start,
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let control = RaceControl::new(rules.clone(), config).map_err(|error| error.to_string())?;
         Ok(Self {
             control,
             rules,
+            config,
+            armed: false,
             hz,
             tick: 0,
             accum_s: 0.0,
@@ -124,7 +120,34 @@ impl RaceSession {
             message: None,
             message_until_s: 0.0,
             ruleset_id: ruleset_id.to_owned(),
+            checkered_at_s: None,
         })
+    }
+
+    /// 绿灯：从这一帧起推进 tick。重复调用无害。
+    pub(super) fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    /// 会话时钟（绿旗起算）。编队圈不算，HUD 的倒计时读它。
+    pub(super) fn elapsed_s(&self) -> f64 {
+        self.control.elapsed_s()
+    }
+
+    /// 计时会话剩余秒数；圈赛为 `None`。
+    pub(super) fn time_left_s(&self) -> Option<f64> {
+        self.control.remaining_s()
+    }
+
+    /// 会话是否该结算了：格旗之后留 `SETTLE_S` 秒给 HUD 显示，也给最后一台车冲线。
+    pub(super) fn is_over(&self) -> bool {
+        self.checkered_at_s
+            .is_some_and(|at| self.elapsed_s - at >= SETTLE_S)
+    }
+
+    /// 赛会视图（名次、罚单、阶段）。周末交结果时直接用。
+    pub(super) fn view(&self) -> RaceView {
+        self.control.view()
     }
 
     /// 会话存在即「赛会在跑」——`stop_race` 会把整个 `RaceSession` 丢掉。
@@ -211,6 +234,8 @@ impl RaceSession {
         }
         match view.session.phase {
             SessionPhase::Vsc | SessionPhase::VscEnding => 0.55,
+            // 格旗之后收油回场：别在结算窗口里继续刷圈速。
+            SessionPhase::Chequered => 0.3,
             SessionPhase::Red => 0.0,
             _ => match view.session.flag {
                 Some(FlagKind::Red) => 0.0,
@@ -222,7 +247,12 @@ impl RaceSession {
     }
 
     /// 推进赛会。`contacts` 是 `(a, b, severity)`，索引即车辆下标。
+    ///
+    /// 未 `arm()` 时整场挂起：tick 不前进、会话时钟不走、进站流程也不动。
     pub(super) fn update(&mut self, samples: &[Sample], contacts: &[(usize, usize, f32)], dt: f32) {
+        if !self.armed {
+            return;
+        }
         let step = 1.0 / f64::from(self.hz);
         self.accum_s += dt.max(0.0);
         self.elapsed_s += dt.max(0.0);
@@ -260,6 +290,9 @@ impl RaceSession {
             self.advance_pit(step as f32, samples);
         }
 
+        if self.control.checkered() && self.checkered_at_s.is_none() {
+            self.checkered_at_s = Some(self.elapsed_s() as f32);
+        }
         self.ingest_events();
     }
 
@@ -355,6 +388,14 @@ impl RaceSession {
         info.set("total_laps", self.total_laps() as i64);
         info.set("leader_lap", self.control.leader_lap() as i64);
         info.set("checkered", self.control.checkered());
+        info.set("armed", self.armed);
+        info.set("elapsed_s", self.elapsed_s());
+        if let Some(left) = self.time_left_s() {
+            info.set("time_left_s", left);
+        }
+        if let Some(duration) = self.config.duration_s.filter(|seconds| *seconds > 0.0) {
+            info.set("duration_s", duration);
+        }
 
         let sector_value = match view.session.flag {
             Some(FlagKind::DoubleYellow) => 2,

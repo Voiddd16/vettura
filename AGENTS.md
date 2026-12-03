@@ -45,8 +45,9 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 ## Godot 场景分工约定
 
 - **`probes/*.tscn` = Rust / 桌面验证探针**：`baseline`（真实赛道+车 20s）、`kn5_probe`、
-  `fmod_probe`、`load_probe`、`desktop_probe`。headless 或桌面窗口可跑，验证的是
-  Rust/GDExtension 链路与真实渲染结果。
+  `fmod_probe`、`load_probe`、`desktop_probe`、`race_probe`（赛会判定帧流）、
+  `race_feed_probe`（外部 `race_info` → HUD）、`weekend_probe`（起周末 → 跳过一节 →
+  换节 → 摆格 → arm）。headless 或桌面窗口可跑，验证的是 Rust/GDExtension 链路与真实渲染结果。
 - **`game/*.tscn` = 主游戏场景**：`lobby`（游戏大厅：车库模组 + 选车/选赛道 +
   环绕镜头，也是 `project.godot` 主场景）、`drive`（WorldBody 真实赛道 + AI 对手 + GT7 HUD）、
   `track_picker`（赛道/布局选择）、`main`（展厅：浮空车+触摸+多视角+HUD）、
@@ -88,6 +89,7 @@ python3 scripts/build.py android --fmod && python3 scripts/build.py apk --fmod  
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit-after 1500 res://game/garage_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/i18n_smoke.tscn      # 中英切换/翻译完整性
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/drive_smoke.tscn    # 真实赛道+车驾驶冒烟
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/weekend_probe.tscn  # 周末编排 + 发车格 + HUD 字段
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/baseline.tscn   # 需 mods/ 真车
 
 # 日志冒烟：上面任一场景跑完后，user 目录应有 vettura.<日期>.log

@@ -99,6 +99,11 @@ const DEFAULTS := {
 		## 没有对手时不起赛会，这两项不生效。
 		"laps": 3,
 		"ruleset": "gt3",
+		## 计时会话（练习/排位）的时长，分钟。0 = 不限时（只按圈数）。
+		"minutes": 0,
+		## 周末清单 id（`WorldBody.weekend_plans()`）。非空 = 按清单跑整个周末，
+		## 圈数/赛规/赛制全部来自清单，上面三项不生效。
+		"weekend": "",
 		## 赛制：`WorldBody.race_session_kinds()` 的全部取值（19 种），例如
 		## practice / qualifying / sprint_qualifying / hyperpole / race / sprint。
 		## 判罚按它归并出的口径分流：排位类只删圈时、不罚时，名次表变成圈速榜；

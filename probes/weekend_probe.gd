@@ -1,0 +1,169 @@
+extends Node
+## 周末链路冒烟：真赛道 + 真车 + HUD，验证「起周末 → 跳过一节 → 换节 → 摆格 → arm」。
+##
+## ```bash
+## godot --headless --path . res://probes/weekend_probe.tscn
+## ```
+##
+## 这里不跑完任何一节（练习赛 10 分钟，headless 等不起），走的是
+## `skip_weekend_session()`——它和正常结算共用 `Runner::finish_view`，
+## 所以状态机、发车格、进度字段都在真代码上验证。
+
+const Drive := preload("res://game/drive.tscn")
+const LOAD_TIMEOUT_MS := 180000
+
+var _ok := true
+
+
+func _ready() -> void:
+	TranslationServer.set_locale("zh_CN")
+	if ModLibrary.tracks().is_empty() or ModLibrary.cars().is_empty():
+		print("[weekend] SKIP: 没有可用车辆/赛道")
+		get_tree().quit(0)
+		return
+
+	# 清单 id 可由命令行覆盖：`godot ... res://probes/weekend_probe.tscn -- f1-standard`
+	var args := OS.get_cmdline_user_args()
+	var plan_id := String(args[0]) if args.size() > 0 else "kart-club"
+	GameSettings.set_value("ui", "hud_style", "telemetry")
+	GameSettings.set_value("race", "opponents", 3)
+	GameSettings.set_value("race", "weekend", plan_id)
+	print("[weekend] plan=%s" % plan_id)
+
+	var drive: Node = Drive.instantiate()
+	add_child(drive)
+	var started := Time.get_ticks_msec()
+	while drive._loading.visible and Time.get_ticks_msec() - started < LOAD_TIMEOUT_MS:
+		await get_tree().process_frame
+	await get_tree().process_frame
+
+	if drive._world == null or not drive._world.is_track_loaded():
+		_fail("WorldBody 没有加载赛道")
+		_finish()
+		return
+
+	# 倒计时期间赛会不该已经开跑（车还停在发车格上）。
+	var world = drive._world
+	var waited := Time.get_ticks_msec()
+	while drive._hud != null and drive._hud.countdown_active() \
+			and Time.get_ticks_msec() - waited < 8000:
+		await get_tree().process_frame
+	await get_tree().create_timer(0.6, true).timeout
+
+	if not world.weekend_active():
+		_fail("周末没有起来（weekend=%s）" % GameSettings.get_value("race", "weekend", ""))
+		_finish()
+		return
+
+	var feed: Dictionary = world.race_info()
+	var info: Dictionary = feed.get("weekend", {})
+	_expect(String(info.get("plan", "")) == plan_id, "清单 id：%s" % info)
+	_expect(int(info.get("index", 0)) == 1, "第 1 节，实际 %s" % info.get("index"))
+	_expect(int(info.get("total", 0)) >= 3, "至少 3 节，实际 %s" % info.get("total"))
+	_expect(bool(feed.get("armed", false)), "第一节应该已经放行")
+	_expect(bool(feed.get("active", false)), "race_info 应该是 active")
+	# 第一节是计时会话：必须带得上时长，否则永远不结束。
+	_expect(float(feed.get("duration_s", 0.0)) > 0.0, "计时会话没带时长：%s" % feed.get("duration_s"))
+
+	# 跳过练习 → ready，下一节是排位。
+	if not world.skip_weekend_session():
+		_fail("skip_weekend_session 失败")
+	if _ok:
+		await _step_advance(world, drive)
+	else:
+		_finish()
+
+
+func _step_advance(world, drive) -> void:
+	var info: Dictionary = world.weekend_info()
+	_expect(bool(info.get("ready", false)), "跳过后应 ready")
+	_expect(not String(info.get("next", "")).is_empty() or int(info.get("index", 0)) == int(info.get("total", 0)), "应给出下一节")
+	_expect(not world.skip_weekend_session(), "重复结算应被拒绝")
+
+	var before_index := int(info.get("index", 0))
+	if not world.weekend_advance():
+		_fail("weekend_advance 失败")
+		_finish()
+		return
+	info = world.weekend_info()
+	_expect(int(info.get("index", 0)) == before_index + 1, "节号应 +1，实际 %s" % info.get("index"))
+	_expect(not String(info.get("session", "")).is_empty(), "下一节没有 id")
+
+	# 新一节是未放行状态：倒计时没走完之前不该开始判罚。
+	var feed: Dictionary = world.race_info()
+	_expect(not bool(feed.get("armed", true)), "换节后应先待命")
+	world.arm_race()
+	_expect(bool(world.race_info().get("armed", false)), "arm 后应放行")
+
+	# 摆格：倒序之后至少有一台车换了位置。
+	var count: int = 1 + drive._opponents.size()
+	var order := PackedInt32Array()
+	for index in range(count - 1, -1, -1):
+		order.append(index)
+	var before := _positions(drive)
+	if not world.arrange_grid(order):
+		_fail("arrange_grid 失败")
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	var after := _positions(drive)
+	var moved := false
+	for index in mini(before.size(), after.size()):
+		if before[index].distance_to(after[index]) > 1.0:
+			moved = true
+	_expect(moved, "倒序摆格没有把车挪走")
+
+	# 重跑当前节：进度不变，赛会重开。
+	if not world.restart_weekend_session():
+		_fail("restart_weekend_session 失败")
+	_expect(int(world.weekend_info().get("index", 0)) == 2, "重跑不该推进节号")
+
+	# HUD 侧：weekend 字段能被读到，标题拼得出来。
+	await get_tree().create_timer(0.3, true).timeout
+	var state = drive._hud.state
+	_expect(not state.weekend.is_empty(), "HUD 没读到 weekend 字段")
+	var session_id := String(world.weekend_info().get("session", "")).to_upper()
+	_expect(state.session_label().find(session_id) != -1, "HUD 标题：%s（期望 %s）" % [state.session_label(), session_id])
+
+	# 一路跳完剩下的节：分段收窄、发车格、周末结束都要能走通。
+	var steps := 0
+	var segments_seen := 0
+	while world.weekend_active() and steps < 20:
+		var current: Dictionary = world.weekend_info()
+		if int(current.get("segments", 1)) > 1:
+			segments_seen = maxi(segments_seen, int(current.get("segment", 0)) + 1)
+		if not world.skip_weekend_session():
+			_fail("跳过失败：%s" % current)
+			break
+		steps += 1
+		if not world.weekend_advance():
+			break
+		await get_tree().physics_frame
+	_expect(not world.weekend_active(), "周末应该已经跑完")
+	_expect(not world.race_active(), "跑完后赛会应该关掉")
+	_expect(steps >= 1, "至少推进过一节")
+	print("[weekend] steps=%d segments=%d" % [steps, segments_seen])
+
+	_finish()
+
+
+func _positions(drive) -> Array:
+	var result: Array = [drive._car.global_position]
+	for body in drive._opponents:
+		result.append(body.global_position)
+	return result
+
+
+func _expect(condition: bool, message: String) -> void:
+	if not condition:
+		_fail(message)
+
+
+func _finish() -> void:
+	GameSettings.set_value("race", "weekend", "")
+	print("[weekend] %s" % ("PASS" if _ok else "FAIL"))
+	get_tree().quit(0 if _ok else 1)
+
+
+func _fail(message: String) -> void:
+	_ok = false
+	push_error("[weekend] " + message)

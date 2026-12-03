@@ -53,6 +53,15 @@ var _opponents: Array[VehicleBody] = []
 var _hud: Control
 ## 倒计时结束后要不要拉起本地赛会（有 AI 对手时才起）。
 var _race_pending := false
+## 周末换节：倒计时结束后只 arm，不重建赛会。
+var _weekend_arm_pending := false
+## 周末一节跑完后的间场倒计时（秒），到点自动进下一节。
+var _weekend_cooldown := 0.0
+## 提示条被临时占用时的序号，避免过期计时器把新提示擦掉。
+var _hint_serial := 0
+
+## 一节结束后停留多久再进下一节，留给 HUD 显示成绩/格旗。
+const WEEKEND_INTERMISSION_S := 5.0
 var _cars_meta: Array = []
 var _car_name := ""
 var _track_name := ""
@@ -244,33 +253,108 @@ func _spawn_hud(restart_countdown: bool) -> void:
 	if _world != null and not _cars_meta.is_empty():
 		_hud.setup(_world, _cars_meta)
 	if restart_countdown:
-		_hud.start_countdown(3.0)
+		_start_countdown(3.0)
 		_race_pending = true
 	print("[drive] HUD style=%s" % HudManager.current_id())
 
 
 ## 绿灯那一刻拉起本地赛会：倒计时期间车是停的，提前起会立刻判「停在赛道上」。
 func _sync_local_race() -> void:
-	if not _race_pending or _world == null:
+	if _world == null:
 		return
-	if _hud != null and _hud.countdown_active():
+	# 周末换节：赛会已经建好但没 arm，倒计时一结束就放行。
+	if _weekend_arm_pending:
+		if _countdown_active():
+			return
+		_weekend_arm_pending = false
+		_world.arm_race()
+		return
+	if not _race_pending:
+		return
+	if _countdown_active():
 		return
 	_race_pending = false
 	if _opponents.is_empty() or _world.race_active():
 		return
+	var weekend := String(GameSettings.get_value("race", "weekend", ""))
+	if not weekend.is_empty():
+		_world.set_weekend(weekend)
+		if _world.start_weekend():
+			# 第一节没有单独的倒计时，直接放行。
+			_world.arm_race()
+			_flash_hint(I18n.t("周末：%s · 第 1 节", [_world.weekend_info().get("name", weekend)]), 5.0)
+			return
+		push_warning("[drive] 周末清单没起来，退回单节比赛")
 	var ruleset := String(GameSettings.get_value("race", "ruleset", "gt3"))
 	var session := String(GameSettings.get_value("race", "session", "race"))
 	var laps := maxi(1, int(GameSettings.get_value("race", "laps", 3)))
+	var minutes := maxi(0, int(GameSettings.get_value("race", "minutes", 0)))
 	_world.set_race_ruleset(ruleset)
 	_world.set_race_session(session)
-	if not _world.start_race(laps):
+	if not _world.start_race_ex(laps, minutes * 60.0):
 		push_warning("[drive] 本地赛会没有启动（缺 AI 线？）")
+
+
+## 周末推进：一节跑完 → 停一会儿 → 换节 → 倒计时 → arm。
+##
+## 状态全在 native 侧（`weekend_ready` / `weekend_advance`），这里只管节奏和提示。
+func _tick_weekend(delta: float) -> void:
+	if _world == null:
+		return
+	if _weekend_cooldown > 0.0:
+		_weekend_cooldown = maxf(0.0, _weekend_cooldown - delta)
+		if _weekend_cooldown <= 0.0:
+			_advance_weekend()
+		return
+	if _world.weekend_ready():
+		var info: Dictionary = _world.weekend_info()
+		_weekend_cooldown = WEEKEND_INTERMISSION_S
+		var next := String(info.get("next", ""))
+		if next.is_empty():
+			_flash_hint(I18n.t("周末结束：%s", [info.get("name", "")]), WEEKEND_INTERMISSION_S)
+		else:
+			_flash_hint(I18n.t("本节结束 · 下一节 %s", [next]), WEEKEND_INTERMISSION_S)
+
+
+func _advance_weekend() -> void:
+	_weekend_cooldown = 0.0
+	if not _world.weekend_advance():
+		print("[drive] 周末跑完了")
+		return
+	_camera_snap = true
+	_start_countdown(3.0)
+	_weekend_arm_pending = true
+
+
+## 临时占用底部提示条；`seconds` 到点自动收起。
+func _flash_hint(text: String, seconds: float) -> void:
+	if _hint_label == null:
+		return
+	_hint_serial += 1
+	var serial := _hint_serial
+	_hint_label.text = text
+	_hint_label.visible = true
+	await get_tree().create_timer(seconds, true).timeout
+	if serial == _hint_serial and _hint_label != null:
+		_hint_label.visible = false
 
 
 func _hud_blocked() -> bool:
 	if _settings_layer != null:
 		return true
-	return _hud != null and _hud.countdown_active()
+	return _countdown_active()
+
+
+## 倒计时是 HUD 风格的可选能力：没有实现的风格直接跳过，不打断比赛流程。
+func _countdown_active() -> bool:
+	if _hud == null or not _hud.has_method("countdown_active"):
+		return false
+	return bool(_hud.call("countdown_active"))
+
+
+func _start_countdown(seconds: float) -> void:
+	if _hud != null and _hud.has_method("start_countdown"):
+		_hud.call("start_countdown", seconds)
 
 
 func _opponent_cars(player_path: String, count: int) -> Array[String]:
@@ -394,6 +478,7 @@ func _physics_process(delta: float) -> void:
 		return
 	_update_input(delta)
 	_sync_local_race()
+	_tick_weekend(delta)
 	_update_opponents()
 
 
@@ -607,6 +692,16 @@ func _on_reset_pressed() -> void:
 	if _world == null or _car == null:
 		return
 	_world.reset_lap_timer()
+	# 周末：重跑当前这一节（重新摆格 + 倒计时），进度不能因为一次失误清零。
+	if _world.weekend_active():
+		if _world.weekend_ready():
+			return
+		_weekend_cooldown = 0.0
+		if _world.restart_weekend_session():
+			_camera_snap = true
+			_start_countdown(3.0)
+			_weekend_arm_pending = true
+			return
 	_world.stop_race()
 	_world.reset_vehicle(_car)
 	for body in _opponents:
@@ -621,8 +716,7 @@ func _on_reset_pressed() -> void:
 	_touch_steer = 0.0
 	_look_offset = Vector2.ZERO
 	_camera_snap = true
-	if _hud != null:
-		_hud.start_countdown(3.0)
+	_start_countdown(3.0)
 	_race_pending = true
 	GameInput.vibrate(0.18, 0.3, 0.5)
 

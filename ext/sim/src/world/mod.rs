@@ -38,8 +38,10 @@ use vettura_godot_common::paths::native_path;
 mod race_session;
 mod track_mesh;
 mod track_models;
+mod weekend;
 
 use race_session::{RaceSession, Sample};
+use weekend::WeekendRun;
 
 /// 发车格长度（米）。`TrackModule` 自己会做坡度、净空、路面检查，这里只是告诉它
 /// 想要几排。
@@ -111,6 +113,10 @@ pub struct WorldBody {
     /// 外部赛会（服务器 / 自动化脚本）推送的 `race_info` 字典。HUD 只读这个
     /// 契约，不关心旗帜是本地算的还是网络来的。
     external_race: Option<Dictionary<Variant, Variant>>,
+    /// 选中的周末清单 id；空 = 单节模式（设置里直接选赛制/圈数）。
+    weekend_id: String,
+    /// 正在跑的周末；`None` = 单节模式或还没开工。
+    weekend: Option<WeekendRun>,
 }
 
 #[godot_api]
@@ -419,8 +425,42 @@ impl WorldBody {
     /// 没有 `fast_lane.ai` 的赛道不能计时/判位，返回 `false` 并保持自由驾驶。
     #[func]
     pub fn start_race(&mut self, laps: i64) -> bool {
+        self.start_race_ex(laps, 0.0)
+    }
+
+    /// 同上，但给计时会话一个时长（秒）。`duration_s <= 0` = 不限时。
+    ///
+    /// 练习/排位靠它结束：圈数会被忽略，到点由赛会自己挥格旗。
+    #[func]
+    pub fn start_race_ex(&mut self, laps: i64, duration_s: f64) -> bool {
+        let kind = self.race_session_kind;
+        let config = vettura_race_control::SessionConfig {
+            kind,
+            // 排位/练习没有「跑完 N 圈」这件事，圈数交给 0（不限）。
+            total_laps: if kind.class().can_serve_penalty() {
+                laps.clamp(1, 999) as u32
+            } else {
+                0
+            },
+            duration_s: (duration_s > 0.0).then_some(duration_s),
+            standing_start: true,
+        };
+        let ruleset = self.race_ruleset_id().to_owned();
+        // 单节模式：设置里的赛规/赛制说了算，周末状态必须清掉。
+        self.weekend = None;
+        self.begin_race(&ruleset, config, true)
+    }
+
+    /// 按 `ruleset` + `config` 起一场赛会。`armed = false` 时先在发车格待命，
+    /// 等 `arm_race()` 再开始判罚——周末换节和倒计时都靠它。
+    fn begin_race(
+        &mut self,
+        ruleset: &str,
+        config: vettura_race_control::SessionConfig,
+        armed: bool,
+    ) -> bool {
         let Some(length) = self.ai_line.as_ref().map(AiSpline::lap_length_m) else {
-            godot_warn!("WorldBody.start_race: no ai line, race control disabled");
+            godot_warn!("WorldBody.begin_race: no ai line, race control disabled");
             return false;
         };
         if self.vehicles.is_empty() {
@@ -430,40 +470,278 @@ impl WorldBody {
             .lap_timer
             .as_ref()
             .map_or(1u32, |timer| timer.sector_count().max(1) as u32);
-        let pit_lane = self.pit_line.as_ref().map(AiSpline::lap_length_m);
-        let ruleset = if self.race_ruleset.is_empty() {
-            "gt3"
-        } else {
-            self.race_ruleset.as_str()
-        };
-        let race = match RaceSession::new(
+        let mut race = match RaceSession::new(
             ruleset,
-            laps.clamp(1, 99) as u32,
+            config,
             self.vehicles.len(),
             length,
             sectors.min(255) as u8,
-            self.race_session_kind,
-            true,
         ) {
             Ok(race) => race,
             Err(error) => {
-                godot_error!("WorldBody.start_race: {error}");
+                godot_error!("WorldBody.begin_race: {error}");
                 return false;
             }
         };
+        if armed {
+            race.arm();
+        }
         self.pit_hints = vec![None; self.vehicles.len()];
         self.pit_mode = vec![false; self.vehicles.len()];
         self.pit_drivers = (0..self.vehicles.len()).map(|_| None).collect();
         self.race_impact_cursor = self.world.as_ref().map_or(0, |world| world.impacts().len());
         self.race = Some(race);
         godot_print!(
-            "WorldBody: race started ({} laps, {} cars, pit={}, ruleset={}, session={})",
-            laps,
+            "WorldBody: race started ({} laps, {:?} s, {} cars, pit={}, ruleset={}, session={}, armed={})",
+            config.total_laps,
+            config.duration_s,
             self.vehicles.len(),
-            pit_lane.is_some(),
+            self.pit_line.is_some(),
             ruleset,
-            self.race_session_kind.as_str()
+            config.kind.as_str(),
+            armed
         );
+        true
+    }
+
+    fn race_ruleset_id(&self) -> &str {
+        if self.race_ruleset.is_empty() {
+            "gt3"
+        } else {
+            self.race_ruleset.as_str()
+        }
+    }
+
+    /// 绿灯：允许赛会开始推进。周末换节后必须再叫一次。
+    #[func]
+    pub fn arm_race(&mut self) {
+        if let Some(race) = self.race.as_mut() {
+            race.arm();
+        }
+    }
+
+    // ---------------------------------------------------------------- 周末
+
+    /// 选择周末清单（`weekend_plans()` 的取值）。空字符串 = 单节模式。
+    #[func]
+    pub fn set_weekend(&mut self, id: GString) -> bool {
+        let id = id.to_string();
+        if id.is_empty() {
+            self.weekend_id.clear();
+            return true;
+        }
+        match vettura_race_weekend::preset(&id) {
+            Ok(_) => {
+                self.weekend_id = id;
+                true
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.set_weekend: {error}");
+                false
+            }
+        }
+    }
+
+    #[func]
+    pub fn weekend(&self) -> GString {
+        GString::from(self.weekend_id.as_str())
+    }
+
+    /// 全部可用周末清单 id：内置 + `user://weekends/*.toml`（设置页下拉用）。
+    #[func]
+    pub fn weekend_plans(&self) -> PackedStringArray {
+        PackedStringArray::from(
+            weekend::plan_ids()
+                .into_iter()
+                .map(|id| GString::from(id.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// 开始周末：建 `Weekend`、摆第一节的发车格、起一场**未 arm** 的赛会。
+    ///
+    /// 调用方（`drive.gd`）随后走倒计时，再 `arm_race()`。
+    #[func]
+    pub fn start_weekend(&mut self) -> bool {
+        if self.ai_line.is_none() {
+            godot_warn!("WorldBody.start_weekend: no ai line");
+            return false;
+        }
+        if self.vehicles.is_empty() {
+            return false;
+        }
+        if self.weekend_id.is_empty() {
+            godot_warn!("WorldBody.start_weekend: 没有选择清单");
+            return false;
+        }
+        let entries: Vec<u16> = (0..self.vehicles.len() as u16).collect();
+        let run = match WeekendRun::new(&self.weekend_id, entries) {
+            Ok(run) => run,
+            Err(error) => {
+                godot_error!("WorldBody.start_weekend: {error}");
+                return false;
+            }
+        };
+        self.weekend = Some(run);
+        self.start_weekend_session()
+    }
+
+    /// 用当前周末的 `SessionSetup` 建赛会并摆格。返回 `false` 时周末状态保留。
+    fn start_weekend_session(&mut self) -> bool {
+        let Some(run) = self.weekend.as_ref() else {
+            return false;
+        };
+        let setup = run.setup().clone();
+        if !self.arrange_grid_slice(&setup.grid) {
+            godot_warn!("WorldBody: 发车格摆不下 {}", setup.grid.len());
+        }
+        self.begin_race(&setup.ruleset, setup.config, false)
+    }
+
+    /// 是否有周末在跑（不是「选了清单但还没开工」）。
+    #[func]
+    pub fn weekend_active(&self) -> bool {
+        self.weekend.is_some()
+    }
+
+    /// 本节是否已经结算、等 `weekend_advance()`。
+    #[func]
+    pub fn weekend_ready(&self) -> bool {
+        self.weekend.as_ref().is_some_and(WeekendRun::is_ready)
+    }
+
+    /// 周末进度字典，`race_info.weekend` 就是它。没有周末时返回 `{"active": false}`。
+    #[func]
+    pub fn weekend_info(&self) -> Dictionary<Variant, Variant> {
+        match self.weekend.as_ref() {
+            Some(run) => {
+                let mut info = run.info();
+                info.set("active", true);
+                info
+            }
+            None => {
+                let mut info = Dictionary::new();
+                info.set("active", false);
+                info
+            }
+        }
+    }
+
+    /// 跳过本节：按当前名次直接结算，不跑完。
+    ///
+    /// 练习赛/测试常用，也是无头冒烟测试推进周末的入口。已结算时返回 `false`。
+    #[func]
+    pub fn skip_weekend_session(&mut self) -> bool {
+        let Some(run) = self.weekend.as_mut() else {
+            return false;
+        };
+        if run.is_ready() {
+            return false;
+        }
+        let Some(race) = self.race.as_ref() else {
+            return false;
+        };
+        // 还没发车时 `RaceControl` 一帧都没收到，视图里没有车——按发车格顺序记。
+        let view = race.view();
+        let recorded = if view.cars.is_empty() {
+            run.skip()
+        } else {
+            run.finish(&view)
+        };
+        match recorded {
+            Ok(progress) => {
+                godot_print!("WorldBody: weekend session skipped ({progress:?})");
+                true
+            }
+            Err(error) => {
+                godot_error!("WorldBody.skip_weekend_session: {error}");
+                false
+            }
+        }
+    }
+
+    /// 重跑当前这一节：重新摆格、重开赛会（**未 arm**），周末进度不变。
+    ///
+    /// 「重置」按钮用。已经结算完的节不再重跑——那会让结果和赛会状态对不上。
+    #[func]
+    pub fn restart_weekend_session(&mut self) -> bool {
+        let Some(run) = self.weekend.as_ref() else {
+            return false;
+        };
+        if run.is_ready() {
+            return false;
+        }
+        self.start_weekend_session()
+    }
+
+    /// 结算完本节之后推进到下一节/下一段；周末跑完则返回 `false` 并清空赛会。
+    ///
+    /// 新赛会是**未 arm** 的：调用方要重新走倒计时，再 `arm_race()`。
+    #[func]
+    pub fn weekend_advance(&mut self) -> bool {
+        let Some(run) = self.weekend.as_mut() else {
+            return false;
+        };
+        match run.advance() {
+            Ok(Some(_)) => self.start_weekend_session(),
+            Ok(None) => {
+                godot_print!("WorldBody: weekend complete ({})", run.plan_id());
+                self.race = None;
+                self.weekend = None;
+                false
+            }
+            Err(error) => {
+                godot_error!("WorldBody.weekend_advance: {error}");
+                false
+            }
+        }
+    }
+
+    /// 按给定顺序摆车：`order[i]` 是第 i 个发车格上的车（索引即 `CarId`）。
+    ///
+    /// 顺便把每辆车的 `initial_pose` 改成新格位——不然玩家按「重置」会被送
+    /// 回原来的位置，下一节就乱了。
+    #[func]
+    pub fn arrange_grid(&mut self, order: PackedInt32Array) -> bool {
+        let order: Vec<u16> = order
+            .as_slice()
+            .iter()
+            .map(|car| (*car).clamp(0, i32::from(u16::MAX)) as u16)
+            .collect();
+        self.arrange_grid_slice(&order)
+    }
+
+    fn arrange_grid_slice(&mut self, order: &[u16]) -> bool {
+        if self.grid_poses.is_empty() || self.vehicles.is_empty() {
+            return false;
+        }
+        // 晋级后参赛车会变少：只摆名单里的，其余留在原地（等价于「已淘汰」）。
+        if order.is_empty() || order.len() > self.vehicles.len() {
+            return false;
+        }
+        let slots = self.grid_poses.len();
+        let mut seen = vec![false; self.vehicles.len()];
+        let mut moves = Vec::with_capacity(order.len());
+        for (slot, car) in order.iter().enumerate() {
+            let index = *car as usize;
+            if index >= self.vehicles.len() || seen[index] || slot >= slots {
+                return false;
+            }
+            seen[index] = true;
+            moves.push((index, self.grid_poses[slot]));
+        }
+        for (index, pose) in moves {
+            let Some(handle) = self.vehicles[index].bind().handle() else {
+                return false;
+            };
+            self.vehicles[index].bind_mut().set_initial_pose(pose);
+            if let Some(world) = self.world.as_mut()
+                && let Err(error) = world.reset_vehicle(handle, pose)
+            {
+                godot_error!("WorldBody.arrange_grid: {error}");
+                return false;
+            }
+        }
         true
     }
 
@@ -543,10 +821,11 @@ impl WorldBody {
         )
     }
 
-    /// 结束本地赛会，回到自由驾驶。
+    /// 结束本地赛会，回到自由驾驶。周末状态一起丢掉。
     #[func]
     pub fn stop_race(&mut self) {
         self.race = None;
+        self.weekend = None;
     }
 
     /// 外部赛会接口：服务器或自动化脚本把完整的 `race_info` 字典推给 HUD。
@@ -589,7 +868,11 @@ impl WorldBody {
             info.set("active", false);
             return info;
         };
-        race.info(self.player_index())
+        let mut info = race.info(self.player_index());
+        // 周末进度挂在同一份字典里：HUD 只认一个入口，不用关心赛制来自哪。
+        let weekend = self.weekend_info();
+        info.set("weekend", &weekend);
+        info
     }
 
     fn player_index(&self) -> Option<usize> {
@@ -697,6 +980,23 @@ impl WorldBody {
 
         race.update(&samples, &contacts, dt);
         let services = race.take_services();
+
+        // 周末：本节格旗并过了结算窗口 → 把赛会视图交给 `Weekend::finish_view`。
+        // 只登记一次；下一节要等调用方（`drive.gd`）走完提示再 `weekend_advance()`。
+        if race.is_over()
+            && let Some(run) = self.weekend.as_mut()
+            && !run.is_ready()
+        {
+            let view = race.view();
+            match run.finish(&view) {
+                Ok(progress) => godot_print!(
+                    "WorldBody: weekend session {:?} recorded at {:?}",
+                    run.setup().session,
+                    progress
+                ),
+                Err(error) => godot_error!("WorldBody: weekend finish failed: {error}"),
+            }
+        }
 
         // AI 进站：磨损过半且还剩至少 3 圈时申请一次；接近入口后切到进站线驾驶。
         if let Some(pit) = self.pit_line.as_ref() {
@@ -831,7 +1131,7 @@ impl WorldBody {
             } else if pace < 1.0 {
                 input.throttle *= pace;
             }
-            if race.finished(slot) || race.retired(slot) {
+            if race.finished(slot) || race.retired(slot) || race.is_over() {
                 input.throttle = 0.0;
                 input.brake = 1.0;
             }

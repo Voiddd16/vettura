@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturaweekendprobe"]
+
+[ext_resource type="Script" path="res://probes/weekend_probe.gd" id="1_weekend_probe"]
+
+[node name="WeekendProbe" type="Node"]
+script = ExtResource("1_weekend_probe")
