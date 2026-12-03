@@ -24,6 +24,104 @@ const STYLES := [
 		],
 	},
 	{
+		"id": "telemetry",
+		"name": "遥测",
+		"name_en": "Telemetry",
+		"script": "res://game/hud/styles/telemetry/telemetry_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "broadcast",
+		"name": "转播",
+		"name_en": "Broadcast",
+		"script": "res://game/hud/styles/broadcast/broadcast_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "retro",
+		"name": "复古",
+		"name_en": "Retro",
+		"script": "res://game/hud/styles/retro/retro_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "endurance",
+		"name": "耐力",
+		"name_en": "Endurance",
+		"script": "res://game/hud/styles/endurance/endurance_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "irdashies",
+		"name": "iDash",
+		"name_en": "iDash",
+		"script": "res://game/hud/styles/irdashies/irdashies_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "h2h",
+		"name": "头对头",
+		"name_en": "Head to Head",
+		"script": "res://game/hud/styles/h2h/h2h_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "blocks",
+		"name": "积木",
+		"name_en": "Blocks",
+		"script": "res://game/hud/styles/blocks/blocks_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "grandprix",
+		"name": "大奖赛",
+		"name_en": "Grand Prix",
+		"script": "res://game/hud/styles/grandprix/grandprix_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "trackside",
+		"name": "赛道边",
+		"name_en": "Trackside",
+		"script": "res://game/hud/styles/trackside/trackside_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "racevision",
+		"name": "RaceVision",
+		"name_en": "RaceVision",
+		"script": "res://game/hud/styles/racevision/racevision_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "pitwall",
+		"name": "Pit Wall",
+		"name_en": "Pit Wall",
+		"script": "res://game/hud/styles/pitwall/pitwall_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "blade",
+		"name": "Blade",
+		"name_en": "Blade",
+		"script": "res://game/hud/styles/blade/blade_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "f1like",
+		"name": "F1",
+		"name_en": "F1",
+		"script": "res://game/hud/styles/f1like/f1like_hud.gd",
+		"assets": [],
+	},
+	{
+		"id": "racingline",
+		"name": "Racing Line",
+		"name_en": "Racing Line",
+		"script": "res://game/hud/styles/racingline/racingline_hud.gd",
+		"assets": [],
+	},
+	{
 		"id": "classic",
 		"name": "经典",
 		"script": "res://game/hud/styles/classic/hud_classic.gd",
@@ -118,6 +216,10 @@ static func display_name(id: String) -> String:
 	if style.is_empty():
 		return id
 	var name := String(style.get("name", id))
-	if TranslationServer.get_locale().begins_with("en") and name == "经典":
-		return "Classic"
+	if TranslationServer.get_locale().begins_with("en"):
+		var english := String(style.get("name_en", ""))
+		if not english.is_empty():
+			return english
+		if name == "经典":
+			return "Classic"
 	return name

@@ -1,7 +1,7 @@
 extends Control
 ## GT7 HUD 模块基类：每帧重绘，尺寸随 2160 参考高度缩放。
 
-const RaceHudState := preload("res://game/hud/styles/gt7/race_hud_state.gd")
+const RaceHudState := preload("res://game/hud/shared/race_state.gd")
 
 var state: RaceHudState
 ## 参考像素 → 屏幕像素的倍率（屏幕高 / 2160）。

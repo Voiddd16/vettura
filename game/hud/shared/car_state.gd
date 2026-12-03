@@ -2,6 +2,10 @@ extends RefCounted
 ## HUD 里一辆车的状态：节点、品牌/车型、AI 线进度、名次与车距。
 
 var node: Node3D
+## 原始生成顺序（0 = 玩家），赛会数据按这个下标对齐。
+var index := 0
+## 计时塔/结果里的三字母代号；同款车会加数字区分。
+var code := ""
 var name := ""
 var brand := ""
 var model := ""
@@ -28,6 +32,7 @@ var gap_behind := NAN
 var gap_leader := NAN
 
 var was_ahead := false
+var ahead_since := -1.0
 var last_overtake_time := -100.0
 
 

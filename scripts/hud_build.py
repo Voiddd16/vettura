@@ -3,6 +3,8 @@
 
     python3 scripts/build.py host --hud gt7        # 只带 GT7（默认，需本机素材）
     python3 scripts/build.py apk  --hud classic    # 只带经典 HUD（不含 GT7 素材）
+    python3 scripts/build.py apk  --hud telemetry  # 只带遥测 HUD（零外部素材）
+    python3 scripts/build.py apk  --hud all        # 全部风格
     python3 scripts/build.py apk  --hud all        # 两套都带，游戏内可切换
 
 做三件事：
@@ -41,6 +43,90 @@ STYLES: dict[str, dict] = {
         # 素材已替换为自绘/OFL/合成，可随发行版分发；保留字段给未来受限风格。
         "license_note": "",
     },
+    "telemetry": {
+        "dir": ROOT / "game" / "hud" / "styles" / "telemetry",
+        "script": "telemetry_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "broadcast": {
+        "dir": ROOT / "game" / "hud" / "styles" / "broadcast",
+        "script": "broadcast_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "retro": {
+        "dir": ROOT / "game" / "hud" / "styles" / "retro",
+        "script": "retro_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "endurance": {
+        "dir": ROOT / "game" / "hud" / "styles" / "endurance",
+        "script": "endurance_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "irdashies": {
+        "dir": ROOT / "game" / "hud" / "styles" / "irdashies",
+        "script": "irdashies_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "h2h": {
+        "dir": ROOT / "game" / "hud" / "styles" / "h2h",
+        "script": "h2h_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "blocks": {
+        "dir": ROOT / "game" / "hud" / "styles" / "blocks",
+        "script": "blocks_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "grandprix": {
+        "dir": ROOT / "game" / "hud" / "styles" / "grandprix",
+        "script": "grandprix_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "trackside": {
+        "dir": ROOT / "game" / "hud" / "styles" / "trackside",
+        "script": "trackside_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "racevision": {
+        "dir": ROOT / "game" / "hud" / "styles" / "racevision",
+        "script": "racevision_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "pitwall": {
+        "dir": ROOT / "game" / "hud" / "styles" / "pitwall",
+        "script": "pitwall_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "blade": {
+        "dir": ROOT / "game" / "hud" / "styles" / "blade",
+        "script": "blade_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "f1like": {
+        "dir": ROOT / "game" / "hud" / "styles" / "f1like",
+        "script": "f1like_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
+    "racingline": {
+        "dir": ROOT / "game" / "hud" / "styles" / "racingline",
+        "script": "racingline_hud.gd",
+        "assets": [],
+        "license_note": "",
+    },
     "classic": {
         "dir": ROOT / "game" / "hud" / "styles" / "classic",
         "script": "hud_classic.gd",
@@ -49,7 +135,7 @@ STYLES: dict[str, dict] = {
     },
 }
 
-DEFAULT_ORDER = ["gt7", "classic"]
+DEFAULT_ORDER = ["gt7", "telemetry", "broadcast", "retro", "endurance", "irdashies", "h2h", "blocks", "grandprix", "trackside", "racevision", "pitwall", "blade", "f1like", "racingline", "classic"]
 
 # build.py 选中的风格（同一进程内给 android.py 用）；直接跑 android.py 时为 None。
 _SELECTED: list[str] | None = None
@@ -76,7 +162,7 @@ def resolve(request: str) -> list[str]:
     if request == "all":
         return [sid for sid in DEFAULT_ORDER if installed(sid)] or ["classic"]
     if request not in STYLES:
-        raise SystemExit(f"未知 HUD 风格：{request}（可选 auto/gt7/classic/all）")
+        raise SystemExit(f"未知 HUD 风格：{request}（可选 {', '.join(STYLES)}/all）")
     if not installed(request):
         spec = STYLES[request]
         missing = missing_assets(request)

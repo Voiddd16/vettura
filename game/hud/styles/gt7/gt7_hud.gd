@@ -3,7 +3,7 @@ extends Control
 
 const Gt7Theme := preload("res://game/hud/styles/gt7/gt7_theme.gd")
 
-const State := preload("res://game/hud/styles/gt7/race_hud_state.gd")
+const State := preload("res://game/hud/shared/race_state.gd")
 const Positions := preload("res://game/hud/styles/gt7/hud_positions.gd")
 const Leaderboard := preload("res://game/hud/styles/gt7/hud_leaderboard.gd")
 const TimerModule := preload("res://game/hud/styles/gt7/hud_timer.gd")
@@ -129,7 +129,7 @@ func _layout() -> void:
 
 	_place(_positions, 80, 80, 1150, 250, scale_factor)
 	_place(_leaderboard, 60, 348, 1000, 1040, scale_factor)
-	_place(_timer, (_ref_width - 775.0) * 0.5, 42, 775, 130, scale_factor)
+	_place(_timer, (_ref_width - 775.0) * 0.5, 42, 775, 290, scale_factor)
 	_place(_map, _ref_width - 920, 10, 800, 800, scale_factor)
 	_place(_laps, _ref_width - 386, 834, 386, 680, scale_factor)
 	_place(_session, 0, ref_h - 124, 500, 80, scale_factor)

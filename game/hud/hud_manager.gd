@@ -21,7 +21,13 @@ func styles() -> Array:
 
 
 ## 当前生效的风格 id（已考虑回退）。
+##
+## 环境变量 `VETTURA_HUD_STYLE` 可以临时覆盖设置：录制/截图脚本不必改玩家的
+## user://settings.cfg。值不可用时退回设置。
 func current_id() -> String:
+	var override := OS.get_environment("VETTURA_HUD_STYLE").strip_edges()
+	if not override.is_empty() and Registry.is_available(override):
+		return override
 	var wanted := String(GameSettings.get_value("ui", "hud_style", ""))
 	if not wanted.is_empty() and Registry.is_available(wanted):
 		return wanted

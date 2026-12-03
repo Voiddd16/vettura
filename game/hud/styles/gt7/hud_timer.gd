@@ -27,6 +27,7 @@ func _draw() -> void:
 			Color(0, 0, 0, 0.6), HORIZONTAL_ALIGNMENT_CENTER)
 	Gt7Theme.text_in(self, font_timing, text, bounds, 50 * s, Gt7Theme.WHITE,
 			HORIZONTAL_ALIGNMENT_CENTER)
+	_draw_race(font_regular)
 
 	if not showing_event:
 		return
@@ -56,3 +57,60 @@ func _draw() -> void:
 		Gt7Theme.text_in(self, font_regular, Gt7Theme.gap_text(gap),
 				rect(BOX_X + BOX_W + 5.0, BOX_Y, 168, BOX_H), 36 * s, Gt7Theme.WHITE,
 				HORIZONTAL_ALIGNMENT_CENTER)
+
+## 赛会条：分段旗帜、VSC、蓝旗、判罚、名次/圈数。GT7 风格只做一条紧凑的
+## 信息带，赛会判定仍来自 Rust 的 `RaceControl`。
+func _draw_race(font: Font) -> void:
+	var race: Dictionary = state.race
+	if race.is_empty() or not bool(race.get("active", false)):
+		return
+	var y := 250.0
+	var sectors: PackedInt32Array = race.get("sectors", PackedInt32Array())
+	var count := mini(8, sectors.size())
+	var cell := minf(44.0, 300.0 / float(maxi(1, count)) - 4.0)
+	for index in count:
+		var x := 142.0 + float(index) * (cell + 4.0)
+		var flag := int(sectors[index])
+		var colour := Color(0.1, 0.55, 0.15, 0.85) if flag == 0 else (
+				Color(0.95, 0.7, 0.1, 0.9) if flag == 1 else Color(0.9, 0.15, 0.1, 0.9))
+		Gt7Theme.fill(self, rect(x, y, cell, 40), colour, 6.0 * s)
+		Gt7Theme.text_in(self, font, str(index + 1), rect(x, y, cell, 40), 30 * s,
+				Gt7Theme.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+
+	var text_x := 142.0 + float(count) * (cell + 4.0) + 8.0
+	var text := ""
+	var colour := Color(1, 1, 1, 0.9)
+	var player: Dictionary = race.get("player", {})
+	var phase := String(race.get("phase", ""))
+	if phase.begins_with("RED"):
+		text = "RED FLAG"
+		colour = Color(1, 0.15, 0.1, 0.95)
+	elif phase.contains("VSC"):
+		text = "VSC 90 KM/H"
+		colour = Color(0.95, 0.7, 0.1, 0.95)
+	elif bool(player.get("blue", false)):
+		text = "BLUE FLAG"
+		colour = Color(0.2, 0.8, 1.0, 0.95)
+	elif phase.contains("YELLOW"):
+		text = "YELLOW"
+		colour = Color(0.95, 0.7, 0.1, 0.95)
+	elif bool(player.get("finished", false)) or bool(race.get("checkered", false)):
+		text = "CHEQUERED"
+		colour = Color(0.6, 0.35, 1.0, 0.95)
+	var penalty := float(player.get("penalty_s", 0.0))
+	if penalty > 0.01:
+		text += "   PEN +%.1fS" % penalty
+	if not text.is_empty():
+		var width := maxf(160.0, 916.0 - text_x)
+		Gt7Theme.fill(self, rect(text_x, y, width, 40), Color(0, 0, 0, 0.55), 6.0 * s)
+		Gt7Theme.text_in(self, font, text, rect(text_x + 8.0, y, width - 16.0, 40), 24 * s, colour,
+				HORIZONTAL_ALIGNMENT_RIGHT)
+	var position := int(player.get("position", 0))
+	var laps := int(player.get("laps", 0))
+	var total := int(race.get("total_laps", 0))
+	var label := "P%d" % position if position > 0 else "—"
+	if total > 0:
+		label += "  LAP %d/%d" % [mini(laps + 1, total), total]
+	Gt7Theme.fill(self, rect(936, y, 180, 40), Color(0, 0, 0, 0.55), 6.0 * s)
+	Gt7Theme.text_in(self, font, label, rect(944, y, 164, 40), 24 * s, Gt7Theme.WHITE,
+			HORIZONTAL_ALIGNMENT_RIGHT)
