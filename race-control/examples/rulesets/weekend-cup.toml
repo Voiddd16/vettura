@@ -1,0 +1,151 @@
+# 完整示例：给一场「周末杯 GT 冲刺赛」从零写赛规。
+#
+# 一个 [event.<id>] = 一个事件，块名就是事件 id：怎么检出（.detect）→
+# 分几级（.stage）→ 每级做什么（.stage.then）。
+# 每一段都写了「为什么是这个值」。字段含义见 race-control/RULESET.md，
+# 求值语义（tick、事故一生、度量算法）见其 §13。
+#
+#   cargo run --example ruleset -- examples/rulesets/weekend-cup.toml
+#   cargo run --example simulate
+
+schema = 1
+id = "weekend-cup"
+revision = 3
+name = "周末杯 GT 冲刺赛"
+
+[clock]
+# 120 Hz 是默认值：低于 60 会让「停住 2.5 秒」这类判定粒度变粗。双端必须一致。
+tick_hz = 120
+
+[pit]
+limit_kmh = 60.0                 # 地方赛道维修区窄，比 F1 的 80 慢
+service_s = 20.0                 # 换胎 + 加油 20 s
+box_window = [0.45, 0.70]        # 车位在中段偏后
+
+# 罚单：两圈内必须进站服完
+[penalty.serving]
+window_laps = 2
+unserved_extra_s = 10.0          # 拖着不服，加罚翻倍
+apply_at_finish = true
+
+[result]
+# `auto` 让同一份文件跑完整个比赛周末：排位赛排圈速榜，正赛排修正时间。
+# 想强制统一口径就写死 `corrected_time` / `fastest_lap`。
+mode = "auto"
+
+# ---------------------------------------------------------------- 事件
+
+[event.yellow-stopped]
+name = "有人停在赛道上 → 黄旗"
+[event.yellow-stopped.detect]
+kind = "stopped"
+speed_mps = 4.0                  # 20 km/h 以下视为停住
+min_s = 2.5                      # 停住 2.5 s 才算事故，避免起步熄火就出旗
+[[event.yellow-stopped.stage]]
+[event.yellow-stopped.stage.then]
+flag = "yellow"
+speed_limit_mps = 40.0           # 黄旗区建议 144 km/h
+
+[event.red-flag]
+name = "退赛 4 辆 → 红旗"
+[event.red-flag.detect]
+kind = "retirements_at_least"
+count = 4                        # 小场次：3 辆就红太容易打断比赛
+[[event.red-flag.stage]]
+[event.red-flag.stage.then]
+flag = "red"
+phase = "red"
+
+[event.track-limits]
+name = "四轮出界"
+[event.track-limits.detect]
+kind = "off_track"
+min_s = 0.20                     # 业余组手抖多，比 F1 的 0.12 宽松
+advantage_s = 0.40               # 净收益 0.4 s 以上才认定得利
+zones = "all"                    # 这条赛道没做白线标注，全程判
+
+# 排位赛：出界就删圈时。业余组的排位榜本来就只是圈速榜，
+# 罚时没有意义（也没有进站服刑环节）。
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["practice", "qualifying"]
+[event.track-limits.stage.then]
+invalidates_lap = true
+
+# 正赛/冲刺：只有「赚到时间」才升级；没赚到就只作废这一圈。
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["race", "sprint"]
+[event.track-limits.stage.when]
+all = ["gained_time"]
+[event.track-limits.stage.then]
+ladder = ["warning", "time:3", "time:10", "drive_through"]
+ladder_repeat = "time:10"
+window_laps = 3                  # 3 圈滑动窗口，旧账会过期
+invalidates_lap = true
+
+[event.blue-flag]
+name = "被套圈"
+[event.blue-flag.detect]
+kind = "car_behind_within"
+gap_m = 70.0                     # 短赛道，70 m 足够套圈车接近
+laps_ahead = 1
+require_blocking = true          # 只看距离会冤枉正常跑线的慢车
+blocking_s = 6.0
+[[event.blue-flag.stage]]
+# 第 1 级：亮旗 + 让车指令
+[event.blue-flag.stage.then]
+flag = "blue"
+order = "give_way"
+[[event.blue-flag.stage]]
+# 第 2 级：还在挡路 → 罚时
+[event.blue-flag.stage.when]
+all = ["blocking_long"]
+[event.blue-flag.stage.then]
+ladder = ["warning", "time:5"]
+repeat_after_s = 15.0
+
+[event.pit-speeding]
+name = "维修区超速"
+[event.pit-speeding.detect]
+kind = "pit_speeding"
+# 限速取上面的 [pit] limit_kmh，这里不重复写。
+[[event.pit-speeding.stage]]
+[event.pit-speeding.stage.then]
+ladder = ["time:5"]
+
+[event.pit-unsafe-release]
+name = "维修区不安全放行"
+[event.pit-unsafe-release.detect]
+kind = "pit_unsafe_release"
+gap_m = 3.5                     # 车位窄，3.5 m 内并排才算放行危险
+[[event.pit-unsafe-release.stage]]
+[event.pit-unsafe-release.stage.then]
+ladder = ["time:5"]
+
+[event.contact-rear-end]
+name = "追尾（后车全责）"
+[event.contact-rear-end.detect]
+kind = "contact"
+fault = "rear_end"
+min_severity = 0.45              # 缠斗中的擦碰不判
+[[event.contact-rear-end.stage]]
+[event.contact-rear-end.stage.then]
+ladder = ["time:5"]
+[[event.contact-rear-end.stage]]
+# 撞到对方退赛：升级成停走 10 秒
+[event.contact-rear-end.stage.when]
+all = ["other_retired"]
+[event.contact-rear-end.stage.then]
+ladder = ["stop_go:10"]
+
+# 并线侧撞主观性太强，这个赛事不判 —— 不写这个事件就是「不判」。
+
+[event.false-start]
+name = "抢跑"
+[event.false-start.detect]
+kind = "moved_before_start"
+moved_m = 1.5                    # 发车格到白线的容差
+[[event.false-start.stage]]
+[event.false-start.stage.then]
+ladder = ["drive_through"]

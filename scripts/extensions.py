@@ -27,6 +27,7 @@ LIB_CRATES: list[str] = [
     "acdata",
     "physics",
     "track",
+    "race-control",
     "world",
     "assets",
     "audio",

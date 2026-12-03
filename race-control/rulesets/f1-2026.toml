@@ -1,0 +1,231 @@
+# F1 2026 预设：最严的一档，也是配置能力的上限样例。
+#
+# 与 GT3 的差别全部在阈值、阶梯和「多一个 VSC 触发条件」，没有一行代码分支。
+# 这份文件用满了当前所有检出方式：停住、重撞、旗链、多区事故、退赛数、蓝旗、
+# 出界得利、维修区超速/放行、三类碰撞、抢跑。
+
+schema = 1
+id = "f1-2026"
+revision = 3
+name = "Formula 1 2026"
+
+[clock]
+tick_hz = 120
+
+[pit]
+limit_kmh = 80.0
+service_s = 2.5
+box_window = [0.40, 0.75]
+
+[penalty.serving]
+window_laps = 3
+unserved_extra_s = 5.0
+apply_at_finish = true
+# 排位赛没有服刑环节，DT 折算成这个秒数。
+drive_through_as_time_s = 12.0
+
+[result]
+# `auto`：正赛/冲刺按修正时间，排位/练习按最快有效圈。
+mode = "auto"
+
+# ---------------------------------------------------------------- 旗帜
+
+[event.yellow-stopped]
+name = "车停住 → 黄旗"
+[event.yellow-stopped.detect]
+kind = "stopped"
+speed_mps = 4.0
+min_s = 2.5
+[[event.yellow-stopped.stage]]
+[event.yellow-stopped.stage.then]
+flag = "yellow"
+speed_limit_mps = 40.0
+
+[event.yellow-impact]
+name = "重撞 → 黄旗"
+[event.yellow-impact.detect]
+kind = "impact"
+severity_at_least = 0.55
+hold_s = 4.0
+[[event.yellow-impact.stage]]
+[event.yellow-impact.stage.then]
+flag = "yellow"
+speed_limit_mps = 40.0
+
+[event.double-yellow]
+name = "黄旗持续 → 双黄"
+[event.double-yellow.detect]
+kind = "yellow_sustained"
+min_s = 6.0
+[[event.double-yellow.stage]]
+[event.double-yellow.stage.then]
+flag = "double_yellow"
+
+[event.vsc-double-yellow]
+name = "双黄持续 → VSC"
+[event.vsc-double-yellow.detect]
+kind = "double_yellow_sustained"
+min_s = 4.0
+[[event.vsc-double-yellow.stage]]
+[event.vsc-double-yellow.stage.then]
+phase = "vsc"
+speed_limit_mps = 25.0
+min_duration_s = 12.0
+ending_s = 6.0
+cooldown_s = 45.0
+earliest_s = 12.0
+
+[event.vsc-two-sectors]
+name = "两个区同时有事故 → VSC"
+[event.vsc-two-sectors.detect]
+# 「有事故」的判据是那个区里有车停住（< 4 m/s），不是任意接触——
+# 撞了还能开的车不该触发 VSC。
+kind = "sectors_with_hazard"
+count = 2
+[[event.vsc-two-sectors.stage]]
+[event.vsc-two-sectors.stage.then]
+phase = "vsc"
+speed_limit_mps = 25.0
+min_duration_s = 12.0
+ending_s = 6.0
+cooldown_s = 45.0
+earliest_s = 12.0
+
+[event.red-flag]
+name = "退赛 3 辆 → 红旗"
+[event.red-flag.detect]
+kind = "retirements_at_least"
+count = 3
+[[event.red-flag.stage]]
+[event.red-flag.stage.then]
+flag = "red"
+phase = "red"
+
+[event.blue-flag]
+name = "被套圈"
+[event.blue-flag.detect]
+kind = "car_behind_within"
+gap_m = 90.0
+laps_ahead = 1
+require_blocking = true
+blocking_s = 5.0
+[[event.blue-flag.stage]]
+[event.blue-flag.stage.then]
+flag = "blue"
+order = "give_way"
+[[event.blue-flag.stage]]
+[event.blue-flag.stage.when]
+all = ["blocking_long"]
+[event.blue-flag.stage.then]
+ladder = ["warning", "time:5"]
+repeat_after_s = 10.0
+
+# ---------------------------------------------------------------- 赛道边界
+
+[event.track-limits]
+name = "四轮出界（白线区）"
+[event.track-limits.detect]
+kind = "off_track"
+min_s = 0.12
+advantage_s = 0.25
+zones = "authored"
+
+# 排位/练习：出界即删圈时。这是 F1 的真实口径——排位赛不看「有没有得利」，
+# 四轮越过白线、哪怕只是跑宽了一点，那一圈就不算数。
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["practice", "qualifying"]
+[event.track-limits.stage.then]
+invalidates_lap = true
+
+# 正赛/冲刺：得利才判，阶梯到通过维修区。
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["race", "sprint"]
+[event.track-limits.stage.when]
+all = ["gained_time"]
+[event.track-limits.stage.then]
+ladder = ["warning", "time:5", "time:10", "drive_through"]
+ladder_repeat = "time:10"
+window_laps = 0
+invalidates_lap = true
+
+# 正赛的白线区违规一律作废圈时；排位赛那一条已经隐含了同一个动作，
+# 不重复写——同一 tick 里两条 stage 都命中会记两条 `LapInvalid` 事件。
+
+# ---------------------------------------------------------------- 维修区
+
+[event.pit-speeding]
+name = "维修区超速"
+[event.pit-speeding.detect]
+kind = "pit_speeding"
+[[event.pit-speeding.stage]]
+[event.pit-speeding.stage.then]
+ladder = ["time:5"]
+
+[event.pit-unsafe-release]
+name = "维修区不安全放行"
+[event.pit-unsafe-release.detect]
+kind = "pit_unsafe_release"
+gap_m = 3.0
+[[event.pit-unsafe-release.stage]]
+[event.pit-unsafe-release.stage.then]
+ladder = ["time:10"]
+
+# ---------------------------------------------------------------- 碰撞
+
+[event.contact-rear-end]
+name = "追尾（后车全责）"
+[event.contact-rear-end.detect]
+kind = "contact"
+fault = "rear_end"
+min_severity = 0.35
+[[event.contact-rear-end.stage]]
+[event.contact-rear-end.stage.then]
+ladder = ["time:5"]
+[[event.contact-rear-end.stage]]
+[event.contact-rear-end.stage.when]
+all = ["other_retired"]
+[event.contact-rear-end.stage.then]
+ladder = ["stop_go:10"]
+
+[event.contact-sideswipe]
+name = "并线侧撞（并线方全责）"
+[event.contact-sideswipe.detect]
+kind = "contact"
+fault = "sideswipe"
+min_severity = 0.35
+[[event.contact-sideswipe.stage]]
+[event.contact-sideswipe.stage.then]
+ladder = ["time:5"]
+[[event.contact-sideswipe.stage]]
+[event.contact-sideswipe.stage.when]
+all = ["other_retired"]
+[event.contact-sideswipe.stage.then]
+ladder = ["stop_go:10"]
+
+[event.contact-rejoin]
+name = "出界返回撞人（返回方全责）"
+[event.contact-rejoin.detect]
+kind = "contact"
+fault = "rejoin"
+min_severity = 0.35
+[[event.contact-rejoin.stage]]
+[event.contact-rejoin.stage.then]
+ladder = ["time:5"]
+[[event.contact-rejoin.stage]]
+[event.contact-rejoin.stage.when]
+all = ["other_retired"]
+[event.contact-rejoin.stage.then]
+ladder = ["stop_go:10"]
+
+# ---------------------------------------------------------------- 发车
+
+[event.false-start]
+name = "抢跑"
+[event.false-start.detect]
+kind = "moved_before_start"
+moved_m = 1.0
+[[event.false-start.stage]]
+[event.false-start.stage.then]
+ladder = ["drive_through"]

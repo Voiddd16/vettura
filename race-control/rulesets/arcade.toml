@@ -1,0 +1,144 @@
+# 街机预设：判罚只提示，不改名次、不加时。
+#
+# 这套规则刻意只做三件事：亮旗、作废圈（不）、开警告。没有任何 `time:` /
+# `drive_through` / `stop_go`，配合 `[result] crossing_order` +
+# `apply_at_finish = false`，成绩永远是冲线顺序。
+#
+# 字段含义与取值范围见 race-control/RULESET.md；语义见其 §13。
+
+schema = 1
+id = "arcade"
+revision = 3
+name = "Arcade · 只提示不罚时"
+
+[clock]
+tick_hz = 120
+
+[pit]
+limit_kmh = 80.0
+service_s = 3.0
+box_window = [0.40, 0.75]
+
+[penalty.serving]
+# 没有要服的罚单，所以这三个值只是为了「不改名次」：
+window_laps = 0
+unserved_extra_s = 0.0
+apply_at_finish = false
+
+[result]
+# `auto` + `apply_at_finish = false`：正赛仍然是冲线顺序（罚时只显示），
+# 排位赛则自动变成圈速榜。
+mode = "auto"
+
+# ---------------------------------------------------------------- 旗帜
+
+[event.yellow-stopped]
+name = "车停住 → 黄旗"
+[event.yellow-stopped.detect]
+kind = "stopped"
+speed_mps = 4.0
+min_s = 2.5
+[[event.yellow-stopped.stage]]
+[event.yellow-stopped.stage.then]
+flag = "yellow"
+speed_limit_mps = 40.0
+
+[event.yellow-impact]
+name = "重撞 → 黄旗"
+[event.yellow-impact.detect]
+kind = "impact"
+severity_at_least = 0.6
+hold_s = 3.0
+[[event.yellow-impact.stage]]
+[event.yellow-impact.stage.then]
+flag = "yellow"
+speed_limit_mps = 40.0
+
+[event.red-flag]
+name = "退赛 3 辆 → 红旗"
+[event.red-flag.detect]
+kind = "retirements_at_least"
+count = 3
+[[event.red-flag.stage]]
+[event.red-flag.stage.then]
+flag = "red"
+phase = "red"
+
+[event.blue-flag]
+name = "被套圈（只提醒）"
+[event.blue-flag.detect]
+kind = "car_behind_within"
+gap_m = 60.0
+laps_ahead = 1
+require_blocking = true
+blocking_s = 8.0
+[[event.blue-flag.stage]]
+# 只有一级：亮旗 + 让车提示，**不罚**。街机场里罚时比撞车更劝退。
+[event.blue-flag.stage.then]
+flag = "blue"
+order = "give_way"
+
+# ---------------------------------------------------------------- 边界与维修区
+
+[event.track-limits]
+name = "四轮出界（只提示）"
+[event.track-limits.detect]
+kind = "off_track"
+min_s = 0.25
+zones = "all"
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["race", "sprint"]
+[event.track-limits.stage.then]
+# 不作废圈：街机上切一点草不该让整圈计时消失。
+ladder = ["warning"]
+repeat_after_s = 20.0
+# 排位赛则相反：删圈时，因为街机的排位榜就是圈速榜，别的处罚都没意义。
+[[event.track-limits.stage]]
+[event.track-limits.stage.scope]
+session = ["practice", "qualifying"]
+[event.track-limits.stage.then]
+invalidates_lap = true
+
+[event.pit-speeding]
+name = "维修区超速（只提示）"
+[event.pit-speeding.detect]
+kind = "pit_speeding"
+[[event.pit-speeding.stage]]
+[event.pit-speeding.stage.then]
+ladder = ["warning"]
+
+[event.pit-unsafe-release]
+name = "维修区不安全放行（只提示）"
+[event.pit-unsafe-release.detect]
+kind = "pit_unsafe_release"
+gap_m = 4.0
+[[event.pit-unsafe-release.stage]]
+[event.pit-unsafe-release.stage.then]
+ladder = ["warning"]
+
+# ---------------------------------------------------------------- 接触
+
+[event.contact-rear-end]
+name = "追尾（只提示）"
+[event.contact-rear-end.detect]
+kind = "contact"
+fault = "rear_end"
+# 门槛比竞技档高：街机玩家蹭一下是常态，只挑真正撞上去的。
+min_severity = 0.55
+[[event.contact-rear-end.stage]]
+[event.contact-rear-end.stage.then]
+ladder = ["warning"]
+
+# ---------------------------------------------------------------- 发车
+
+[event.false-start]
+name = "抢跑（本预设关闭）"
+# 保留事件但不启用：这是「关掉一条规则」的写法，比删掉更好维护。
+enabled = false
+[event.false-start.detect]
+kind = "moved_before_start"
+moved_m = 2.0
+[[event.false-start.stage]]
+[event.false-start.stage.then]
+ladder = ["none"]

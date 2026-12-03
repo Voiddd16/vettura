@@ -23,6 +23,7 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `assets/` | **代码 crate** `vettura-assets`：AC 车目录组织 + AC 参数→`VehicleSpec` 映射 + 赛道目录组装（`TrackModule`） | **不是资产文件目录！** 资产在 `mods/` |
 | `physics/` | `vettura-physics`：`VehicleSpec/State/Controls` + `VehicleBackend` trait + 固定步长 `Simulation`（默认 600 Hz）+ Simple/Chrono 后端 | 不含赛道碰撞（那是 world/） |
 | `track/` | `vettura-track`：赛道/环境**纯数据**——表面表、橡胶进化、天气、AI 线（`AiSpline`）、计时分段（**无 Jolt、不解析资产**） | 不含控制律/世界/解析 |
+| `race-control/` | `vettura-race-control`：赛会规则集（事件块 TOML schema / 校验 / 摘要）+ 求值器（`RaceControl`：tick 状态机 / 罚单账本 / 名次），本地与服务端共用，规范见 `race-control/RULESET.md` | 不含物理、Godot、资产解析、UI 文案 |
 | `world/` | `vettura-world`：Jolt 世界——碰撞三角网安装、多车调度、车辆适配、AI 控制律、圈速计时、遥测、碎片（**只吃纯数据，不解析资产**） | 不做渲染 |
 | `audio/` | `vettura-audio`：`sfx/GUIDs.txt` 事件表 + bank 定位 + **FMOD Studio runtime 直连** | 不解析 bank/FSB（FMOD 负责） |
 | `godot/` | **Godot 胶水库**（依赖 godot，但**不定义任何 `GodotClass`**，可被多个扩展安全链接）：`common/`（日志、`res://` 路径）、`kn5/`（KN5→网格/材质/贴图缓存/分帧） | 不放扩展类、不放业务逻辑 |
