@@ -51,6 +51,8 @@ var _car: VehicleBody
 var _opponents: Array[VehicleBody] = []
 ## 当前 HUD 实例（由 `HudManager` 按风格创建，可在运行期替换）。
 var _hud: Control
+## 倒计时结束后要不要拉起本地赛会（有 AI 对手时才起）。
+var _race_pending := false
 var _cars_meta: Array = []
 var _car_name := ""
 var _track_name := ""
@@ -243,7 +245,26 @@ func _spawn_hud(restart_countdown: bool) -> void:
 		_hud.setup(_world, _cars_meta)
 	if restart_countdown:
 		_hud.start_countdown(3.0)
+		_race_pending = true
 	print("[drive] HUD style=%s" % HudManager.current_id())
+
+
+## 绿灯那一刻拉起本地赛会：倒计时期间车是停的，提前起会立刻判「停在赛道上」。
+func _sync_local_race() -> void:
+	if not _race_pending or _world == null:
+		return
+	if _hud != null and _hud.countdown_active():
+		return
+	_race_pending = false
+	if _opponents.is_empty() or _world.race_active():
+		return
+	var ruleset := String(GameSettings.get_value("race", "ruleset", "gt3"))
+	var session := String(GameSettings.get_value("race", "session", "race"))
+	var laps := maxi(1, int(GameSettings.get_value("race", "laps", 3)))
+	_world.set_race_ruleset(ruleset)
+	_world.set_race_session(session)
+	if not _world.start_race(laps):
+		push_warning("[drive] 本地赛会没有启动（缺 AI 线？）")
 
 
 func _hud_blocked() -> bool:
@@ -372,6 +393,7 @@ func _physics_process(delta: float) -> void:
 	if not _started or _car == null:
 		return
 	_update_input(delta)
+	_sync_local_race()
 	_update_opponents()
 
 
@@ -538,7 +560,10 @@ func _update_hint() -> void:
 		text += "\n" + I18n.t("底部滑杆转向")
 	if GameInput.gyro_steering_active():
 		text += "\n" + I18n.t("倾斜设备转向（灵敏度/死区/上限/速度在 设置 → 输入 里调）")
-	text += "\n" + I18n.t("MFD：← → 翻页，↑ ↓ 调整（或点击箭头）")
+	var suffix := "\n" + I18n.t("MFD：← → 翻页，↑ ↓ 调整（或点击箭头）")
+	if _hud != null and _hud.has_method("hint_suffix"):
+		suffix = String(_hud.call("hint_suffix"))
+	text += suffix
 	_hint_label.text = text
 
 
@@ -581,6 +606,8 @@ func _on_camera_pressed() -> void:
 func _on_reset_pressed() -> void:
 	if _world == null or _car == null:
 		return
+	_world.reset_lap_timer()
+	_world.stop_race()
 	_world.reset_vehicle(_car)
 	for body in _opponents:
 		if body != null and is_instance_valid(body):
@@ -596,6 +623,7 @@ func _on_reset_pressed() -> void:
 	_camera_snap = true
 	if _hud != null:
 		_hud.start_countdown(3.0)
+	_race_pending = true
 	GameInput.vibrate(0.18, 0.3, 0.5)
 
 

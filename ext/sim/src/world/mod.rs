@@ -24,18 +24,22 @@ use godot::classes::{INode3D, MeshInstance3D, Node, Node3D};
 use godot::prelude::*;
 use vettura_assets::TrackModule;
 use vettura_physics::Pose;
+use vettura_track::racing_line::{RacingLineConfig, SpeedModel, optimize_if_faster};
 use vettura_world::{
-    AiDriver, AiSpline, DEFAULT_AI_SKILL, LapTimer, TELEMETRY_CONFIG_PATH, TelemetryConfig,
-    TelemetryProtocol, TelemetrySample, TelemetryScope, TelemetrySink, VehicleHandle,
-    VehicleSample, World,
+    AiDriver, AiSpline, DEFAULT_AI_SKILL, LapTimer, SurfaceKind, TELEMETRY_CONFIG_PATH,
+    TelemetryConfig, TelemetryProtocol, TelemetrySample, TelemetryScope, TelemetrySink,
+    VehicleHandle, VehicleSample, World,
 };
 
 use crate::ac_car::AcCar;
 use crate::vehicle_body::VehicleBody;
 use vettura_godot_common::paths::native_path;
 
+mod race_session;
 mod track_mesh;
 mod track_models;
+
+use race_session::{RaceSession, Sample};
 
 /// 发车格长度（米）。`TrackModule` 自己会做坡度、净空、路面检查，这里只是告诉它
 /// 想要几排。
@@ -89,6 +93,24 @@ pub struct WorldBody {
     telemetry_last_sample_s: Option<f32>,
     /// `World::impacts()` 累积缓冲的已发送游标（该缓冲从不 drain）。
     telemetry_impact_cursor: usize,
+    /// 本地自动赛会；`None` = 自由驾驶，没有旗帜/判罚。
+    race: Option<RaceSession>,
+    /// 本地赛会用的赛规 id（`RuleSet::preset` 的键）。空 = 用 `gt3`。
+    race_ruleset: String,
+    /// 本地赛会的会话类型。排位赛出界只删圈时，与正赛的罚时是两套后果。
+    race_session_kind: vettura_race_control::SessionKind,
+    /// 赛会消费碰撞事件的游标（与遥测分开，两个消费者各自记位置）。
+    race_impact_cursor: usize,
+    /// `ai/pit_lane.ai`，有进站线才能判定进站。
+    pit_line: Option<AiSpline>,
+    /// 每辆车在进站线上的投影提示，避免每帧全表搜索。
+    pit_hints: Vec<Option<usize>>,
+    /// 正在走进站线的 AI（索引与车辆一致）。
+    pit_mode: Vec<bool>,
+    pit_drivers: Vec<Option<AiDriver>>,
+    /// 外部赛会（服务器 / 自动化脚本）推送的 `race_info` 字典。HUD 只读这个
+    /// 契约，不关心旗帜是本地算的还是网络来的。
+    external_race: Option<Dictionary<Variant, Variant>>,
 }
 
 #[godot_api]
@@ -138,6 +160,9 @@ impl INode3D for WorldBody {
         {
             timer.update(snapshot.reference_position, self.elapsed_s);
         }
+
+        // 赛会每帧采样（进度/四轮路面/进站线/碰撞），规则在 `world` 借出结束后跑。
+        self.update_race(delta as f32);
 
         // 遥测在物理步进与计时之后采样（`world` 的借用到此结束，下面重新独占 self）。
         self.poll_telemetry_config(delta as f32);
@@ -201,13 +226,39 @@ impl WorldBody {
         // AI 线是可选的：赛道没有 `fast_lane.ai` 时只是没有 AI 输入源，
         // 赛道本身照常可用；解析失败则是数据损坏，必须让人看见。
         let ai_line = match track.load_fast_lane() {
-            Ok(line) => line,
+            Ok(line) => line.map(|line| {
+                // 在赛道宽度里重排一次赛车线，但只有简化圈速模型确认更快
+                // 才换：AC 自己的 `fast_lane.ai` 通常已经很贴，贸然替换只会
+                // 让 AI 更慢。几何退化的线原样保留。
+                match optimize_if_faster(
+                    &line,
+                    &RacingLineConfig::default(),
+                    &SpeedModel::default(),
+                ) {
+                    Some(optimized) => {
+                        godot_print!(
+                            "WorldBody: adopted optimized racing line ({} pts, {:.0} m)",
+                            optimized.len(),
+                            optimized.lap_length_m()
+                        );
+                        optimized
+                    }
+                    None => line,
+                }
+            }),
             Err(err) => {
                 godot_warn!("WorldBody.load_track: AI line unusable: {}", err);
                 None
             }
         };
         let ai = ai_line.clone().map(AiDriver::new);
+        let pit_line = match track.load_pit_lane() {
+            Ok(line) => line,
+            Err(err) => {
+                godot_warn!("WorldBody.load_track: pit lane unusable: {}", err);
+                None
+            }
+        };
         let start_pose = track.start_pose().ok().flatten();
         let grid_poses = track
             .spawn_poses(GRID_SLOTS, GRID_SPACING_M)
@@ -239,6 +290,10 @@ impl WorldBody {
         self.ai = ai;
         self.ai_line = ai_line;
         self.ai_drivers.clear();
+        self.pit_line = pit_line;
+        self.pit_hints.clear();
+        self.race = None;
+        self.race_impact_cursor = 0;
         self.start_pose = start_pose;
         self.grid_poses = grid_poses;
 
@@ -359,6 +414,340 @@ impl WorldBody {
         }
     }
 
+    /// 开始一场本地自动赛会（单人对 AI）。倒计时结束后调用。
+    ///
+    /// 没有 `fast_lane.ai` 的赛道不能计时/判位，返回 `false` 并保持自由驾驶。
+    #[func]
+    pub fn start_race(&mut self, laps: i64) -> bool {
+        let Some(length) = self.ai_line.as_ref().map(AiSpline::lap_length_m) else {
+            godot_warn!("WorldBody.start_race: no ai line, race control disabled");
+            return false;
+        };
+        if self.vehicles.is_empty() {
+            return false;
+        }
+        let sectors = self
+            .lap_timer
+            .as_ref()
+            .map_or(1u32, |timer| timer.sector_count().max(1) as u32);
+        let pit_lane = self.pit_line.as_ref().map(AiSpline::lap_length_m);
+        let ruleset = if self.race_ruleset.is_empty() {
+            "gt3"
+        } else {
+            self.race_ruleset.as_str()
+        };
+        let race = match RaceSession::new(
+            ruleset,
+            laps.clamp(1, 99) as u32,
+            self.vehicles.len(),
+            length,
+            sectors.min(255) as u8,
+            self.race_session_kind,
+            true,
+        ) {
+            Ok(race) => race,
+            Err(error) => {
+                godot_error!("WorldBody.start_race: {error}");
+                return false;
+            }
+        };
+        self.pit_hints = vec![None; self.vehicles.len()];
+        self.pit_mode = vec![false; self.vehicles.len()];
+        self.pit_drivers = (0..self.vehicles.len()).map(|_| None).collect();
+        self.race_impact_cursor = self.world.as_ref().map_or(0, |world| world.impacts().len());
+        self.race = Some(race);
+        godot_print!(
+            "WorldBody: race started ({} laps, {} cars, pit={}, ruleset={}, session={})",
+            laps,
+            self.vehicles.len(),
+            pit_lane.is_some(),
+            ruleset,
+            self.race_session_kind.as_str()
+        );
+        true
+    }
+
+    /// 选择本地赛会用哪份赛规（`arcade` / `gt3` / `f1-2026`）。
+    ///
+    /// 在 `start_race` 之前调用；未知 id 返回 `false` 并保持原设置。
+    #[func]
+    pub fn set_race_ruleset(&mut self, id: GString) -> bool {
+        let id = id.to_string();
+        match vettura_race_control::RuleSet::preset(&id) {
+            Ok(_) => {
+                self.race_ruleset = id;
+                true
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.set_race_ruleset: {error}");
+                false
+            }
+        }
+    }
+
+    /// 选择本地赛会的会话类型：`practice` / `qualifying` / `race` / `sprint`。
+    ///
+    /// 必须在 `start_race` 之前调用。排位赛里赛道边界只删圈时、不罚时，
+    /// 名次表也改成圈速榜——这些差别全部来自这一项。
+    #[func]
+    pub fn set_race_session(&mut self, kind: GString) -> bool {
+        match kind
+            .to_string()
+            .parse::<vettura_race_control::SessionKind>()
+        {
+            Ok(parsed) => {
+                self.race_session_kind = parsed;
+                true
+            }
+            Err(message) => {
+                godot_warn!("WorldBody.set_race_session: {message}");
+                false
+            }
+        }
+    }
+
+    /// 全部可用赛制（设置页下拉用）。
+    #[func]
+    pub fn race_session_kinds(&self) -> PackedStringArray {
+        PackedStringArray::from(
+            vettura_race_control::SessionKind::ALL
+                .iter()
+                .map(|kind| GString::from(kind.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// 当前会话类型。
+    #[func]
+    pub fn race_session(&self) -> GString {
+        GString::from(self.race_session_kind.as_str())
+    }
+
+    /// 当前赛规 id 与可用列表，给设置页做下拉。
+    #[func]
+    pub fn race_ruleset(&self) -> GString {
+        GString::from(if self.race_ruleset.is_empty() {
+            "gt3"
+        } else {
+            self.race_ruleset.as_str()
+        })
+    }
+
+    #[func]
+    pub fn race_rulesets(&self) -> PackedStringArray {
+        PackedStringArray::from(
+            vettura_race_control::preset_ids()
+                .iter()
+                .map(|id| GString::from(*id))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// 结束本地赛会，回到自由驾驶。
+    #[func]
+    pub fn stop_race(&mut self) {
+        self.race = None;
+    }
+
+    /// 外部赛会接口：服务器或自动化脚本把完整的 `race_info` 字典推给 HUD。
+    ///
+    /// 这是「赛会」与「HUD」之间唯一的契约。字典字段与 [`Self::race_info`] 一致
+    /// （`active/phase/sectors/player/standings/events/...`）；推送后 `race_info()`
+    /// 优先返回它，HUD 不需要知道旗帜是本地判定还是网络来的。
+    #[func]
+    pub fn set_race_feed(&mut self, info: Dictionary<Variant, Variant>) {
+        self.external_race = Some(info);
+    }
+
+    #[func]
+    pub fn clear_race_feed(&mut self) {
+        self.external_race = None;
+    }
+
+    /// HUD 读取赛会状态的唯一入口；没有赛会时返回 `{"active": false}`。
+    #[func]
+    pub fn race_feed_active(&self) -> bool {
+        self.external_race
+            .as_ref()
+            .is_some_and(|info| info.get("active").is_some())
+            || self.race.as_ref().is_some_and(RaceSession::is_active)
+    }
+
+    #[func]
+    pub fn race_active(&self) -> bool {
+        self.race.as_ref().is_some_and(RaceSession::is_active)
+    }
+
+    /// 本帧赛会快照，HUD 每 0.1 s 读一次。
+    #[func]
+    pub fn race_info(&self) -> Dictionary<Variant, Variant> {
+        if let Some(info) = self.external_race.as_ref() {
+            return info.clone();
+        }
+        let Some(race) = self.race.as_ref() else {
+            let mut info = Dictionary::new();
+            info.set("active", false);
+            return info;
+        };
+        race.info(self.player_index())
+    }
+
+    fn player_index(&self) -> Option<usize> {
+        let handle = self.primary?;
+        self.vehicles
+            .iter()
+            .position(|vehicle| vehicle.bind().handle() == Some(handle))
+    }
+
+    /// 每帧推进赛会：采样 → 引擎 → 进站服务与 AI 进站决策。
+    ///
+    /// 采样是「事实」：位置、朝向、速度、四轮出界、进站线投影、碰撞。圈数与
+    /// 累计进度在这里算，因为引擎只认「自起跑起的累计距离」。
+    fn update_race(&mut self, dt: f32) {
+        let Some(mut race) = self.race.take() else {
+            return;
+        };
+        let (samples, handles, contacts) = {
+            let Some(world) = self.world.as_ref() else {
+                self.race = Some(race);
+                return;
+            };
+            let Some(line) = self.ai_line.as_ref() else {
+                self.race = Some(race);
+                return;
+            };
+            let table = world.surface_map().table();
+            let impacts = world.impacts();
+            if impacts.len() < self.race_impact_cursor {
+                self.race_impact_cursor = 0;
+            }
+            let fresh = &impacts[self.race_impact_cursor..];
+            self.race_impact_cursor = impacts.len();
+
+            let mut samples = Vec::with_capacity(self.vehicles.len());
+            let mut handles = Vec::with_capacity(self.vehicles.len());
+            for (index, vehicle) in self.vehicles.iter().enumerate() {
+                let Some(handle) = vehicle.bind().handle() else {
+                    handles.push(None);
+                    samples.push(Sample::empty());
+                    continue;
+                };
+                handles.push(Some(handle));
+                let Some(snapshot) = world.snapshot(handle) else {
+                    samples.push(Sample::empty());
+                    continue;
+                };
+                let position = snapshot.reference_position;
+                let projection = line.project(position);
+                let along = projection.as_ref().map_or(0.0, |p| p.along_m);
+                let lateral = projection.as_ref().map_or(0.0, |p| p.lateral_m);
+                let mut wheels_off = 0u8;
+                for wheel in &snapshot.wheels {
+                    let on_track = table.get(wheel.surface).is_none_or(|properties| {
+                        matches!(
+                            properties.kind,
+                            SurfaceKind::Asphalt | SurfaceKind::Concrete | SurfaceKind::Curb
+                        )
+                    });
+                    if wheel.contact && !on_track {
+                        wheels_off += 1;
+                    }
+                }
+                let mut pit_progress = None;
+                if let Some(pit) = self.pit_line.as_ref() {
+                    let hint = self.pit_hints.get(index).copied().flatten();
+                    if let Some(projection) = pit.project_near(position, hint, 96) {
+                        self.pit_hints[index] = Some(projection.index);
+                        let pit_length = pit.lap_length_m();
+                        if projection.distance_m <= 8.0
+                            && projection.along_m > 2.0
+                            && projection.along_m < pit_length - 2.0
+                        {
+                            pit_progress = Some((projection.along_m / pit_length).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                let forward = snapshot.orientation * glam::Vec3::new(0.0, 0.0, -1.0);
+                samples.push(Sample {
+                    position,
+                    forward,
+                    speed_mps: snapshot.speed_mps,
+                    along_m: along,
+                    lateral_m: lateral,
+                    wheels_off,
+                    pit_progress,
+                    tyre_wear: snapshot.tyre_wear.iter().copied().fold(0.0f32, f32::max),
+                });
+            }
+
+            // 接触：只认两车之间的碰撞，索引即车辆下标。
+            let mut contacts = Vec::new();
+            for impact in fresh {
+                let (Some(a), Some(b)) = (impact.a.vehicle(), impact.b.vehicle()) else {
+                    continue;
+                };
+                let left = handles.iter().position(|handle| *handle == Some(a));
+                let right = handles.iter().position(|handle| *handle == Some(b));
+                if let (Some(left), Some(right)) = (left, right) {
+                    contacts.push((left, right, impact.severity));
+                }
+            }
+            (samples, handles, contacts)
+        };
+
+        race.update(&samples, &contacts, dt);
+        let services = race.take_services();
+
+        // AI 进站：磨损过半且还剩至少 3 圈时申请一次；接近入口后切到进站线驾驶。
+        if let Some(pit) = self.pit_line.as_ref() {
+            let entry = pit.points().first().map(|point| point.position);
+            for index in 1..handles.len() {
+                if race.finished(index) || race.retired(index) {
+                    self.pit_mode[index] = false;
+                    continue;
+                }
+                if !race.pit_requested(index)
+                    && !race.in_pit(index)
+                    && race.lap(index) + 3 < race.total_laps()
+                    && let Some(sample) = samples.get(index)
+                    && sample.tyre_wear > 0.55
+                {
+                    race.request_pit(index);
+                }
+                let near_entry = entry.is_some_and(|start| {
+                    handles[index]
+                        .and_then(|handle| {
+                            self.world.as_ref().and_then(|world| world.snapshot(handle))
+                        })
+                        .is_some_and(|snapshot| snapshot.reference_position.distance(start) < 140.0)
+                });
+                if (race.pit_requested(index) && near_entry) || race.in_pit(index) {
+                    self.pit_mode[index] = true;
+                }
+                if race.pit_serviced(index) && !race.in_pit(index) {
+                    self.pit_mode[index] = false;
+                }
+            }
+        }
+
+        let player_invalid = self
+            .player_index()
+            .is_some_and(|index| race.lap_invalid(index));
+        self.race = Some(race);
+        if player_invalid && let Some(timer) = self.lap_timer.as_mut() {
+            timer.invalidate_current_lap();
+        }
+        if let Some(world) = self.world.as_mut() {
+            for index in services {
+                if let Some(handle) = handles.get(index).copied().flatten() {
+                    let _ = world.set_fuel_fraction(handle, 1.0);
+                    let _ = world.reset_tyres(handle);
+                    godot_print!("WorldBody: pit service complete for car {}", index);
+                }
+            }
+        }
+    }
+
     /// 让 AI 沿赛道线驾驶第 `index` 辆车，返回 `[油门, 刹车, 转向]`。
     ///
     /// - 返回空数组表示这条赛道没有 `fast_lane.ai`、车辆不存在或还没接上物理；
@@ -370,6 +759,8 @@ impl WorldBody {
         let Some(world) = self.world.as_ref() else {
             return PackedFloat32Array::new();
         };
+        // 湿地下 AI 必须按湿胎规划：路面的干湿插值 + 全局抓地倍率。
+        let surface_grip = world.weather().road_grip_factor();
         let Some(vehicle) = self.vehicles.get(index.max(0) as usize) else {
             return PackedFloat32Array::new();
         };
@@ -381,14 +772,70 @@ impl WorldBody {
         };
         // 优先用这辆车自己的司机；旧场景（单 AI）或还没建 driver 时退回共享实例。
         let slot = index.max(0) as usize;
-        let driver = if self.ai_drivers.get(slot).is_some_and(|slot| slot.is_some()) {
-            self.ai_drivers[slot].as_mut().expect("checked above")
-        } else if let Some(driver) = self.ai.as_mut() {
-            driver
+        let in_pit_mode =
+            self.pit_mode.get(slot).copied().unwrap_or(false) && self.pit_line.is_some();
+        let mut input = if in_pit_mode {
+            if self.pit_drivers.get(slot).is_some_and(Option::is_none)
+                && let Some(line) = self.pit_line.clone()
+            {
+                self.pit_drivers[slot] = Some(AiDriver::with_tuning(
+                    line,
+                    vettura_world::AiDriverTuning {
+                        max_speed_mps: 14.0,
+                        ..vettura_world::AiDriverTuning::default()
+                    },
+                ));
+            }
+            let Some(driver) = self.pit_drivers.get_mut(slot).and_then(Option::as_mut) else {
+                return PackedFloat32Array::new();
+            };
+            driver.set_surface_grip(surface_grip.max(0.8));
+            let mut pit_input = driver.update_view(view);
+            if view.snapshot.speed_mps > 14.0 {
+                pit_input.throttle = 0.0;
+                pit_input.brake = pit_input.brake.max(0.55);
+            }
+            if let Some(race) = self.race.as_ref() {
+                let progress = race.pit_progress(slot);
+                if race.in_pit(slot)
+                    && progress > 0.50
+                    && progress < 0.78
+                    && !race.pit_serviced(slot)
+                {
+                    pit_input.throttle = 0.0;
+                    pit_input.brake = 1.0;
+                }
+            }
+            pit_input
         } else {
-            return PackedFloat32Array::new();
+            let driver = if self.ai_drivers.get(slot).is_some_and(|slot| slot.is_some()) {
+                self.ai_drivers[slot].as_mut().expect("checked above")
+            } else if let Some(driver) = self.ai.as_mut() {
+                driver
+            } else {
+                return PackedFloat32Array::new();
+            };
+            driver.set_surface_grip(surface_grip);
+            driver.update_view(view)
         };
-        let input = driver.update_view(view);
+        // 赛会限速：黄旗/VSC/进站/完赛。玩家自己承担踏板，AI 直接按规则收油。
+        if let Some(race) = self.race.as_ref() {
+            let pace = race.pace_scale(slot);
+            if let Some(limit) = race.speed_limit_mps(slot) {
+                if input.throttle > 0.0 && f64::from(view.snapshot.speed_mps) > limit + 2.0 {
+                    input.throttle = 0.0;
+                    input.brake = input.brake.max(0.55);
+                } else if input.throttle > 0.0 {
+                    input.throttle *= pace;
+                }
+            } else if pace < 1.0 {
+                input.throttle *= pace;
+            }
+            if race.finished(slot) || race.retired(slot) {
+                input.throttle = 0.0;
+                input.brake = 1.0;
+            }
+        }
         PackedFloat32Array::from(vec![input.throttle, input.brake, input.steering])
     }
 
@@ -723,6 +1170,8 @@ impl WorldBody {
         let car_path = car.bind().car_root();
         let spec = car.bind().vehicle_spec()?;
         let redline_rpm = spec.engine.redline_rpm;
+        let ideal_pressure_psi = spec.tyres.ideal_pressure_psi;
+        let optimal_tyre_c = spec.tyres.thermal.optimal_c;
         let handle = {
             let world = self.world.as_mut()?;
             match world.add_vehicle(spec, pose) {
@@ -764,6 +1213,7 @@ impl WorldBody {
             bound.set_initial_pose(pose);
             bound.set_car_path(car_path);
             bound.set_redline_rpm(redline_rpm);
+            bound.set_tyre_reference(ideal_pressure_psi, optimal_tyre_c);
         }
 
         if self.primary.is_none() {

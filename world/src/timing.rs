@@ -356,6 +356,11 @@ impl LapTimer {
         self.last_lap_valid
     }
 
+    /// 作废正在跑的圈（赛道边界/切弯由赛会判定后调用）。
+    pub fn invalidate_current_lap(&mut self) {
+        self.lap_valid = false;
+    }
+
     /// Forget every timing record. The line and sector layout stay.
     pub fn reset(&mut self) {
         self.next_boundary = 0;

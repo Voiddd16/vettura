@@ -1,0 +1,532 @@
+//! 赛会胶水层：把模拟侧的采样翻译成 `vettura-race-control` 的帧，再把结论翻译成
+//! HUD 认的 `race_info` 字典。
+//!
+//! 这一层存在的理由只有一个：**引擎只认事实和 tick，模拟侧只有位置和速度**。
+//! 中间那些换算（进度累计、圈数、进站进度、接触配对）必须有人做，而且只能在
+//! 这里做——引擎里一旦掺进 `dt` 或 Godot 类型，服务端就用不了了。
+//!
+//! 三件事刻意留在这一层：
+//!
+//! - **圈速**：引擎记的是「跨圈 tick 差」，转成秒是显示问题；
+//! - **进站流程**：进站线投影、车位停留、换胎完成的时序属于模拟侧；
+//! - **HUD 文案**：引擎只给结构化事件，拼成句子是客户端的事（`TODO(P3)` 里
+//!   再交给 GDScript 的 `I18n`）。
+
+use godot::prelude::*;
+use vettura_race_control::{
+    CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyStatus, RaceControl, RaceEvent, RuleSet,
+    SessionClass, SessionConfig, SessionKind, SessionPhase, TickFrame,
+};
+
+/// 模拟侧一辆车在本帧的采样。字段都是「引擎要什么就给什么」，不做判断。
+pub(super) struct Sample {
+    pub position: glam::Vec3,
+    pub forward: glam::Vec3,
+    pub speed_mps: f32,
+    /// 沿 AI 线的位置（米，圈内）。
+    pub along_m: f32,
+    /// 相对中心线的横向偏移（米）。
+    pub lateral_m: f32,
+    pub wheels_off: u8,
+    /// 进站线进度 `0..=1`；不在进站线上为 `None`。
+    pub pit_progress: Option<f32>,
+    pub tyre_wear: f32,
+}
+
+impl Sample {
+    /// 车辆还没接上物理时的占位采样：位置在原点、速度为 0，引擎会当成「停住」，
+    /// 所以调用方应当在接上之前不要开赛（`start_race` 已经保证有车）。
+    pub(super) fn empty() -> Self {
+        Self {
+            position: glam::Vec3::ZERO,
+            forward: glam::Vec3::new(0.0, 0.0, -1.0),
+            speed_mps: 0.0,
+            along_m: 0.0,
+            lateral_m: 0.0,
+            wheels_off: 0,
+            pit_progress: None,
+            tyre_wear: 0.0,
+        }
+    }
+}
+
+/// 一辆车的进站流程状态（HUD 与 AI 都要读）。
+#[derive(Clone, Copy, Debug, Default)]
+struct PitState {
+    inside: bool,
+    progress: f32,
+    stop_s: f32,
+    in_box: bool,
+    serviced: bool,
+    requested: bool,
+}
+
+pub(super) struct RaceSession {
+    control: RaceControl,
+    rules: RuleSet,
+    hz: u32,
+    tick: u64,
+    /// 不足一个 tick 的余量，按时间累加（引擎只认整数 tick）。
+    accum_s: f32,
+    elapsed_s: f32,
+    length_m: f32,
+    sector_count: u8,
+    /// 每车已完成圈数与上一帧的圈内位置，用于跨圈检测。
+    laps: Vec<u32>,
+    prev_along: Vec<f32>,
+    pit: Vec<PitState>,
+    /// 本帧完成的进站服务（WorldBody 负责换胎加油）。
+    services: Vec<usize>,
+    message: Option<(String, &'static str)>,
+    message_until_s: f32,
+    ruleset_id: String,
+}
+
+impl RaceSession {
+    pub(super) fn new(
+        ruleset_id: &str,
+        laps: u32,
+        car_count: usize,
+        length_m: f32,
+        sector_count: u8,
+        kind: SessionKind,
+        standing_start: bool,
+    ) -> Result<Self, String> {
+        let rules = RuleSet::preset(ruleset_id).map_err(|error| error.to_string())?;
+        let hz = rules.clock.tick_hz.max(1);
+        let control = RaceControl::new(
+            rules.clone(),
+            SessionConfig {
+                kind,
+                // 排位/练习没有「跑完 N 圈」这件事，圈数交给 0（不限）。
+                total_laps: if kind.class().can_serve_penalty() {
+                    laps
+                } else {
+                    0
+                },
+                standing_start,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(Self {
+            control,
+            rules,
+            hz,
+            tick: 0,
+            accum_s: 0.0,
+            elapsed_s: 0.0,
+            length_m: length_m.max(1.0),
+            sector_count: sector_count.max(1),
+            laps: vec![0; car_count],
+            prev_along: vec![0.0; car_count],
+            pit: vec![PitState::default(); car_count],
+            services: Vec::new(),
+            message: None,
+            message_until_s: 0.0,
+            ruleset_id: ruleset_id.to_owned(),
+        })
+    }
+
+    /// 会话存在即「赛会在跑」——`stop_race` 会把整个 `RaceSession` 丢掉。
+    pub(super) fn is_active(&self) -> bool {
+        true
+    }
+
+    pub(super) fn total_laps(&self) -> u32 {
+        self.control.total_laps()
+    }
+
+    pub(super) fn request_pit(&mut self, index: usize) {
+        if let Some(pit) = self.pit.get_mut(index) {
+            pit.requested = true;
+        }
+    }
+
+    pub(super) fn pit_requested(&self, index: usize) -> bool {
+        self.pit.get(index).is_some_and(|pit| pit.requested)
+    }
+
+    pub(super) fn pit_serviced(&self, index: usize) -> bool {
+        self.pit.get(index).is_some_and(|pit| pit.serviced)
+    }
+
+    pub(super) fn pit_progress(&self, index: usize) -> f32 {
+        self.pit.get(index).map_or(0.0, |pit| pit.progress)
+    }
+
+    pub(super) fn in_pit(&self, index: usize) -> bool {
+        self.pit.get(index).is_some_and(|pit| pit.inside)
+    }
+
+    /// 取走本帧完成的进站服务。
+    pub(super) fn take_services(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.services)
+    }
+
+    /// 单车视图；索引越界或赛会还没跑过时返回 `None`。
+    fn car(&self, index: usize) -> Option<vettura_race_control::CarView> {
+        let view = self.control.view();
+        view.cars
+            .iter()
+            .find(|car| car.car == index as CarId)
+            .cloned()
+    }
+
+    pub(super) fn lap(&self, index: usize) -> u32 {
+        self.car(index).map_or(0, |car| car.lap)
+    }
+
+    pub(super) fn finished(&self, index: usize) -> bool {
+        self.car(index)
+            .is_some_and(|car| car.finish_time_s.is_some())
+    }
+
+    pub(super) fn retired(&self, index: usize) -> bool {
+        self.car(index).is_some_and(|car| car.retired)
+    }
+
+    pub(super) fn lap_invalid(&self, index: usize) -> bool {
+        self.car(index).is_some_and(|car| car.lap_invalid)
+    }
+
+    /// 赛会给这辆车的限速（m/s）：全场限速与单车限速取更慢的。
+    pub(super) fn speed_limit_mps(&self, index: usize) -> Option<f64> {
+        let view = self.control.view();
+        let global = view.session.speed_limit_mps;
+        let car_limit = self.rules.pit.limit_kmh / 3.6;
+        if self.in_pit(index) {
+            return Some(global.map_or(car_limit, |value| value.min(car_limit)));
+        }
+        global
+    }
+
+    /// AI 的节奏系数：黄旗/VSC 收油，完赛/退赛停车。
+    pub(super) fn pace_scale(&self, index: usize) -> f32 {
+        let view = self.control.view();
+        let Some(car) = view.car(index as CarId) else {
+            return 1.0;
+        };
+        if car.retired || car.finish_time_s.is_some() {
+            return 0.0;
+        }
+        match view.session.phase {
+            SessionPhase::Vsc | SessionPhase::VscEnding => 0.55,
+            SessionPhase::Red => 0.0,
+            _ => match view.session.flag {
+                Some(FlagKind::Red) => 0.0,
+                Some(FlagKind::DoubleYellow) => 0.6,
+                Some(FlagKind::Yellow) => 0.72,
+                _ => 1.0,
+            },
+        }
+    }
+
+    /// 推进赛会。`contacts` 是 `(a, b, severity)`，索引即车辆下标。
+    pub(super) fn update(&mut self, samples: &[Sample], contacts: &[(usize, usize, f32)], dt: f32) {
+        let step = 1.0 / f64::from(self.hz);
+        self.accum_s += dt.max(0.0);
+        self.elapsed_s += dt.max(0.0);
+
+        // 一次最多补 8 个 tick：卡顿一下不该把整场比赛补成雪崩。
+        let mut emitted = 0;
+        while f64::from(self.accum_s) >= step && emitted < 8 {
+            self.accum_s -= step as f32;
+            self.tick += 1;
+            emitted += 1;
+
+            let frames: Vec<CarFrame> = samples
+                .iter()
+                .enumerate()
+                .map(|(index, sample)| self.build_frame(index, sample))
+                .collect();
+            let tick_contacts: Vec<Contact> = if emitted == 1 {
+                contacts
+                    .iter()
+                    .map(|(a, b, severity)| Contact {
+                        a: *a as CarId,
+                        b: *b as CarId,
+                        severity: f64::from(*severity),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.control.update(&TickFrame {
+                tick: self.tick,
+                racing: true,
+                cars: frames,
+                contacts: tick_contacts,
+            });
+            self.advance_pit(step as f32, samples);
+        }
+
+        self.ingest_events();
+    }
+
+    fn build_frame(&mut self, index: usize, sample: &Sample) -> CarFrame {
+        // 跨圈：圈内位置回跳超过半圈。倒车不算（回跳没有那么大）。
+        if index < self.prev_along.len() {
+            let previous = self.prev_along[index];
+            if sample.along_m + self.length_m * 0.5 < previous {
+                self.laps[index] += 1;
+            }
+            self.prev_along[index] = sample.along_m;
+        }
+        let lap = self.laps.get(index).copied().unwrap_or(0);
+        let sector = ((sample.along_m / self.length_m) * f32::from(self.sector_count))
+            .clamp(0.0, f32::from(self.sector_count) - 1.0) as u8;
+
+        CarFrame {
+            car: index as CarId,
+            lap,
+            progress_m: f64::from(lap) * f64::from(self.length_m) + f64::from(sample.along_m),
+            position_m: [
+                f64::from(sample.position.x),
+                f64::from(sample.position.y),
+                f64::from(sample.position.z),
+            ],
+            forward: [f64::from(sample.forward.x), f64::from(sample.forward.z)],
+            speed_mps: f64::from(sample.speed_mps),
+            lateral_m: f64::from(sample.lateral_m),
+            half_width_m: 1.0,
+            wheels_off: sample.wheels_off,
+            in_pit: sample.pit_progress.is_some(),
+            pit_progress: f64::from(sample.pit_progress.unwrap_or(0.0)),
+            sector,
+            retired: false,
+            limit_zone: true,
+        }
+    }
+
+    /// 进站流程：车位停留计时、服务完成、离站复位。
+    fn advance_pit(&mut self, step: f32, samples: &[Sample]) {
+        let window = self.rules.pit.box_window;
+        let service_s = self.rules.pit.service_s.max(0.0) as f32;
+        let mut finished = Vec::new();
+        for index in 0..self.pit.len() {
+            let progress = samples.get(index).and_then(|sample| sample.pit_progress);
+            let pit = &mut self.pit[index];
+            let Some(progress) = progress else {
+                // 离开进站线：整套流程复位，下一次进站重新开始。
+                *pit = PitState::default();
+                continue;
+            };
+            pit.inside = true;
+            pit.progress = progress;
+            pit.in_box = progress >= window[0] as f32 && progress <= window[1] as f32;
+            if pit.in_box && !pit.serviced && service_s > 0.0 {
+                pit.stop_s += step;
+                if pit.stop_s >= service_s {
+                    pit.serviced = true;
+                    pit.requested = false;
+                    finished.push(index);
+                }
+            }
+        }
+        self.services.extend(finished);
+    }
+
+    /// 把本 tick 的事件翻译成 HUD 的一句话 + 事件流条目。
+    fn ingest_events(&mut self) {
+        let now = self.elapsed_s;
+        for event in self.control.events().iter().rev().take(1) {
+            let tick_s = event.tick as f32 / self.hz as f32;
+            if now - tick_s > 0.5 {
+                continue;
+            }
+            if let Some((text, tone)) = describe(event, &self.rules) {
+                self.message = Some((text, tone));
+                self.message_until_s = now + 4.0;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- HUD 视图
+
+    pub(super) fn info(&self, player_index: Option<usize>) -> Dictionary<Variant, Variant> {
+        let mut info = Dictionary::new();
+        let view = self.control.view();
+        info.set("active", true);
+        info.set("ruleset", self.ruleset_id.as_str());
+        info.set("session", view.session.kind.as_str());
+        // 排位赛的名次就是圈速榜；HUD 据此把「P1」换成「最快圈」的说法。
+        info.set("classification", self.classification_word(&view));
+        info.set("phase", self.phase_word(&view));
+        info.set("total_laps", self.total_laps() as i64);
+        info.set("leader_lap", self.control.leader_lap() as i64);
+        info.set("checkered", self.control.checkered());
+
+        let sector_value = match view.session.flag {
+            Some(FlagKind::DoubleYellow) => 2,
+            Some(FlagKind::Yellow) => 1,
+            _ => 0,
+        };
+        let sectors: Vec<i32> = (0..self.sector_count).map(|_| sector_value).collect();
+        info.set("sectors", &PackedInt32Array::from(sectors));
+
+        if self.elapsed_s <= self.message_until_s
+            && let Some((text, tone)) = self.message.as_ref()
+        {
+            info.set("message", text.as_str());
+            info.set("tone", *tone);
+        }
+
+        let mut standings: Array<Dictionary<Variant, Variant>> = Array::new();
+        for row in self.control.standings() {
+            let mut entry = Dictionary::new();
+            entry.set("car", i64::from(row.car));
+            entry.set("position", i64::from(row.position));
+            entry.set("laps", i64::from(row.lap));
+            entry.set("last_lap_s", row.last_lap_s.unwrap_or(-1.0));
+            entry.set("best_lap_s", row.best_lap_s.unwrap_or(-1.0));
+            entry.set("penalty_s", row.pending_time_s);
+            entry.set("finished", row.finish_time_s.is_some());
+            entry.set("retired", row.retired);
+            entry.set("gap_leader_s", 0.0);
+            entry.set("finish_position", i64::from(row.position));
+            entry.set("finish_time_s", row.finish_time_s.unwrap_or(-1.0));
+            standings.push(&entry);
+        }
+        info.set("standings", &standings);
+
+        if let Some(index) = player_index
+            && let Some(car) = view.car(index as CarId)
+        {
+            let pit = self.pit.get(index).copied().unwrap_or_default();
+            let service_s = self.rules.pit.service_s.max(0.01) as f32;
+            let mut player: Dictionary<Variant, Variant> = Dictionary::new();
+            player.set("position", i64::from(car.position));
+            player.set("laps", i64::from(car.lap));
+            player.set("blue", car.flag == Some(FlagKind::Blue));
+            player.set("in_pit", pit.inside);
+            player.set("pit_requested", pit.requested);
+            player.set("pit_serviced", pit.serviced);
+            player.set("pit_elapsed_s", pit.stop_s);
+            player.set("pit_progress", pit.progress);
+            player.set("pit_in_box", pit.in_box);
+            player.set(
+                "pit_service_progress",
+                (pit.stop_s / service_s).clamp(0.0, 1.0),
+            );
+            player.set("penalty_s", car.pending_time_s);
+            player.set(
+                "strikes",
+                car.penalties
+                    .iter()
+                    .filter(|ticket| ticket.status != PenaltyStatus::Served)
+                    .count() as i64,
+            );
+            player.set("lap_invalid", car.lap_invalid);
+            player.set("finished", car.finish_time_s.is_some());
+            player.set("retired", car.retired);
+            player.set("last_lap_s", car.last_lap_s.unwrap_or(-1.0));
+            player.set("best_lap_s", car.best_lap_s.unwrap_or(-1.0));
+            if let Some(limit) = view.session.speed_limit_mps {
+                player.set("speed_limit_kmh", limit * 3.6);
+            }
+            info.set("player", &player);
+        }
+
+        let mut events: Array<Dictionary<Variant, Variant>> = Array::new();
+        for event in self.control.events().iter().rev().take(6) {
+            let mut entry = Dictionary::new();
+            let (text, tone) =
+                describe(event, &self.rules).unwrap_or_else(|| (String::new(), "info"));
+            entry.set("text", text);
+            entry.set("tone", tone);
+            entry.set("at_s", event.tick as f64 / f64::from(self.hz));
+            entry.set("kind", event_kind(event));
+            entry.set("car", event.car.map_or(-1, i64::from));
+            events.push(&entry);
+        }
+        info.set("events", &events);
+        info
+    }
+
+    /// HUD 读的是 `phase` 字符串，黄旗/双黄在这里折回旧口径（HUD 不再改）。
+    /// 名次口径，给 HUD 措辞用。`fastest_lap` 时 HUD 该说「圈速榜」而不是「名次」。
+    fn classification_word(&self, view: &vettura_race_control::RaceView) -> &'static str {
+        // 按口径判断，新增赛制自动落进正确的一支。
+        match view.session.kind.class() {
+            SessionClass::Practice | SessionClass::Qualifying => "fastest_lap",
+            SessionClass::Race | SessionClass::Sprint => "corrected_time",
+        }
+    }
+
+    fn phase_word(&self, view: &vettura_race_control::RaceView) -> &'static str {
+        match view.session.phase {
+            SessionPhase::Red => return "RED",
+            SessionPhase::Vsc => return "VSC",
+            SessionPhase::VscEnding => return "VSC ENDING",
+            SessionPhase::Chequered => return "CHEQUERED",
+            SessionPhase::Formation => return "GRID",
+            SessionPhase::Racing => {}
+        }
+        match view.session.flag {
+            Some(FlagKind::Red) => "RED",
+            Some(FlagKind::DoubleYellow) => "DOUBLE YELLOW",
+            Some(FlagKind::Yellow) => "YELLOW",
+            _ => "GREEN",
+        }
+    }
+}
+
+fn event_kind(event: &RaceEvent) -> String {
+    match &event.kind {
+        EventKind::Incident { event } => format!("incident:{event}"),
+        EventKind::Penalty { event, .. } => format!("penalty:{event}"),
+        EventKind::Served { event, .. } => format!("served:{event}"),
+        EventKind::Expired { event, .. } => format!("expired:{event}"),
+        EventKind::Flag { flag, raised } => {
+            format!("flag:{:?}:{}", flag, if *raised { "up" } else { "down" })
+        }
+        EventKind::Phase { phase } => format!("phase:{phase:?}"),
+        EventKind::Order { order } => format!("order:{order:?}"),
+        EventKind::LapInvalid => "lap_invalid".to_owned(),
+        EventKind::Retired => "retired".to_owned(),
+        EventKind::Finish { position } => format!("finish:{position}"),
+    }
+}
+
+/// 结构化事件 → 一句英文提示。**这是临时口径**：等 HUD 改成读 `EventKind` 之后
+/// 这层会删掉，文案交给 `game/i18n`。
+fn describe(event: &RaceEvent, rules: &RuleSet) -> Option<(String, &'static str)> {
+    let name = |id: &str| {
+        rules
+            .event(id)
+            .map_or_else(|| id.to_owned(), |event| event.name.clone())
+    };
+    match &event.kind {
+        EventKind::Flag { flag, raised } => {
+            let label = match flag {
+                FlagKind::Yellow => "YELLOW FLAG",
+                FlagKind::DoubleYellow => "DOUBLE YELLOW",
+                FlagKind::Blue => "BLUE FLAG",
+                FlagKind::Red => "RED FLAG",
+            };
+            Some((
+                format!("{} {}", label, if *raised { "" } else { "CLEARED" })
+                    .trim()
+                    .to_owned(),
+                "warn",
+            ))
+        }
+        EventKind::Penalty { event, penalty } => {
+            Some((format!("{} · {}", name(event), penalty), "bad"))
+        }
+        EventKind::Served { penalty, .. } => Some((format!("PENALTY SERVED · {penalty}"), "info")),
+        EventKind::Expired { penalty, .. } => Some((format!("PENALTY EXPIRED · {penalty}"), "bad")),
+        EventKind::Phase { phase } => Some((
+            match phase {
+                SessionPhase::Vsc => "VSC DEPLOYED".to_owned(),
+                SessionPhase::VscEnding => "VSC ENDING".to_owned(),
+                SessionPhase::Red => "RED FLAG".to_owned(),
+                SessionPhase::Chequered => "CHEQUERED".to_owned(),
+                _ => "GREEN FLAG".to_owned(),
+            },
+            "warn",
+        )),
+        EventKind::Finish { position } => Some((format!("FINISHED P{position}"), "gain")),
+        _ => None,
+    }
+}

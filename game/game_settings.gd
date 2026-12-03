@@ -75,7 +75,7 @@ const DEFAULTS := {
 	"ui": {
 		## 空字符串 = 跟随系统；也可显式 "zh_CN" / "en"。
 		"language": "",
-		## HUD 风格 id（gt7 / classic）；空 = 跟随本次构建的默认风格。
+		## HUD 风格 id（见 game/hud/hud_registry.gd）；空 = 跟随构建默认。
 		"hud_style": "",
 	},
 	"mods": {
@@ -95,6 +95,15 @@ const DEFAULTS := {
 		"tc": true,
 		## AI 对手数量（0 = 纯自由驾驶；上限见 drive.gd）。
 		"opponents": 3,
+		## 本地赛会：比赛圈数与赛规 id（`WorldBody.race_rulesets()`）。
+		## 没有对手时不起赛会，这两项不生效。
+		"laps": 3,
+		"ruleset": "gt3",
+		## 赛制：`WorldBody.race_session_kinds()` 的全部取值（19 种），例如
+		## practice / qualifying / sprint_qualifying / hyperpole / race / sprint。
+		## 判罚按它归并出的口径分流：排位类只删圈时、不罚时，名次表变成圈速榜；
+		## 排位类不看 laps（没有「跑完 N 圈」这件事）。
+		"session": "race",
 	},
 }
 
