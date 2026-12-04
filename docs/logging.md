@@ -62,19 +62,31 @@ subscriber，写同一个 `user://log.cfg` 指定的文件（O_APPEND）。实�
 
 ## 3. 配置
 
-`user://log.cfg`（文件不存在 = 静默用默认值，与 telemetry 一致）：
+> 分通道、flavor 硬闸、时序保证的完整规范见
+> [`logging-channels.md`](logging-channels.md)。本节只讲全局段与运行期行为。
+
+`user://log.cfg`（文件不存在 = 静默用默认值，与 telemetry 一致）。清单支持三层
+section：`[log]` 全局、`[channel.*]` 通道、`[target.*]` 单模块；老的无 section
+文件继续可读（全部当全局段）。**内嵌的默认清单是纯注释**——写一个生效键就会
+变成"用户显式配置"，把 flavor 默认值顶掉（有测试钉住）。
 
 ```ini
 [log]
 enabled=true
 level="info"          ; trace|debug|info|warn|error，全局默认
 file=true             ; 落盘开关
-dir="user://logs"     ; 日志目录（Godot 虚拟路径）
-rotate="daily"        ; daily|never（每天一个文件 / 单文件追加；size 轮转后续阶段）
-max_files=7           ; 最多保留几个日志文件
+dir="user://logs"     ; 日志根目录（每次运行在其下建 <日期>_<pid>/ 子目录）
+rotate="daily"        ; daily|never
+max_files=7           ; 每个通道保留几份；同时是"保留几份会话目录"
 console=true          ; 是否同时打到 Godot 控制台（stdout）
 console_level="info"  ; 控制台级别下限；实际取 level 与它之间更严的一个
 ring_capacity=4096    ; 环形缓冲条数（64..=65536，越界回默认并记 issue）
+
+[channel.race]        ; 可选：通道级（enabled/level/rotate/max_files）
+max_files=2
+
+[target.vettura_world]  ; 可选：模块级（enabled/level），压过通道
+level="debug"
 ```
 
 - **优先级**：`VetturaLogger.set_level`（运行期覆盖）> 环境变量
@@ -147,7 +159,7 @@ backtrace:
 ## 5. 插桩约定
 
 - **target** 默认 = crate 路径（`vettura_world` / `vettura_assets::track`），
-  per-target 过滤就按它写；**不要**手改 target 名；
+  per-target 过滤就按它写；**不要**手改 target 名（它同时决定落哪个通道文件）；
 - **message 用中文**（与仓库一致），字段名 / 枚举值英文；
 - **span 只包阶段**，不包每帧：`track_load`（assets::track）、`car_load`
   （后续，assets::car）。物理 600 Hz 主循环**不**建 span，采样类事件带
@@ -156,6 +168,23 @@ backtrace:
   `audio` bank 加载失败在 `load_manifest` 记 `error!`，向上只传播）；
 - 每帧级事件默认 Debug 及以下；热路径 warn（world dropped contacts 等）直接
   `warn!` 即可——日志层按 callsite 做 5s 窗口聚合（§3），不会刷爆文件与 ring。
+
+### GDScript 侧怎么选（print / push_warning / Log）
+
+`print` 只到 stdout，包一关就没了；`Log` 进 tracing（落文件 + 环形缓冲）。但
+**不要盲替换**——先看这条属于哪一类：
+
+| 用途 | 用什么 | 判据 |
+| --- | --- | --- |
+| 报告异常 / 降级 | `Log.ui_warn` / `Log.load_error` … | 只有一种用途，**可以批量换**；内部仍调 `push_warning`，编辑器照旧可见 |
+| 事件（切页、切车、加载降级、模组扫描结果） | `Log.info(..., "ui")` | "志愿者发来诊断包时我会想知道这件事发生过吗？" |
+| 一次性初始化信息 | 保留 `print` | 看过就不再看 |
+| 临时调试 | `print` 或删掉 | 无信息量 |
+| `*_smoke.gd` / `probes/` 的输出 | **保留 `print` / `push_error`** | 那是**输出契约**，冒烟脚本和人靠 stdout 判断成败 |
+
+现状：`game/` 下 66 处 `print` 里 34 处在冒烟、`probes/` 120 处是探针输出，
+一律不动；非冒烟的 46 处 `push_warning` / `push_error` 已全部走 `Log`。
+`build.py check` 会统计非冒烟的 `print` 数量，超过基线只提示不报错（防无声增长）。
 
 ## 6. 性能
 
@@ -238,6 +267,14 @@ backtrace:
 | warn 聚合 | per-sink gate + 单聚合者（file > console > ring）发聚合行 | 其余 sink 经 bypass 收同一份，不重复报数 |
 | `on_main_loop_frame` cfg | 不加 `#[cfg(since_api)]` | 该 cfg 是 godot-ffi 内部 build.rs 的，不传播到用户 crate |
 | 热重载范围 | 级别类键热更，sink 结构只 warn | writer/appender 是安装期资源，运行期重建复杂度不值 |
+| 分区维度 | 按来源（crate→通道），不按页面 | 页面会一直加、文件会碎；来源稳定，且 `target` 天然自带 |
+| 配置份数 | **一份** + flavor 算默认值 | 两套文件差异只有 6 个值，却要人工同步 → 必然漂移（详见 `logging-channels.md` §4） |
+| dev 日志强度 | 硬锁「开 + info，地板 warn」 | dev 包是发给志愿者收 bug 的，静默失效等于白收 |
+| release 日志 | 默认 error、只留 core、**允许完全关** | 玩家机器上的取舍；关掉时会在 stdout 提示"崩溃转储也一并关闭" |
+| 构建信息载体 | `.json`（`.cfg` 实测不进导出包） | `.json` 导出保留且内容变了会重新导入 |
+| 跨扩展 `seq` | 每扩展独立 + `ext:` 前缀 | 四个 dylib 各静态链接一份，`static` 不共享；跨扩展看墙钟 |
+| 乱序 / 丢行 | 都计数并在退出时报出 | 「日志里没有」≠「没发生」，不记账就是自欺 |
+| 会话目录 | `<日期>_<pid>/`，不是精确启动时刻 | 四个扩展各自初始化时钟，毫秒差异会把一次运行拆成四份 |
 
 ## 10. 验证
 

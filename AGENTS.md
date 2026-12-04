@@ -76,9 +76,10 @@ python3 scripts/build.py host
 for d in ext/kn5 ext/sim ext/audio ext/render; do cargo build --manifest-path $d/Cargo.toml; done
 cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真 FMOD（先 scripts/fetch_fmod.py）
 
-python3 scripts/build.py                             # 交互 TUI：选「平台+架构」→ 动作 → 确认
+python3 scripts/build.py                             # 交互 TUI：选「平台+架构」→ 动作 → flavor → 确认
 python3 scripts/build.py --list                      # 矩阵与可用性（哪些能编、哪些能导出）
-python3 scripts/build.py -p macos+arm64 -p android+arm64 --release --export   # 参数化组合
+python3 scripts/build.py -p macos+arm64 -p android+arm64 --flavor dev --export   # dev 包（给志愿者）
+python3 scripts/build.py -p macos+arm64 --flavor release --export               # release 包
 python3 scripts/build.py --platform all --dry-run     # 只打印计划
 python3 scripts/build.py check|test|host|android|apk|all   # 固定动作（老用法，详见 scripts/README.md）
 python3 scripts/build.py apk --hud classic                 # HUD 构建选项：auto|gt7|classic|all

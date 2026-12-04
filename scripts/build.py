@@ -600,6 +600,31 @@ def _each_crate(args: list[str], label: str) -> None:
 def check() -> None:
     _each_crate(["check"], "cargo check")
     _each_crate(["clippy", "--all-targets", "--", "-D", "warnings"], "cargo clippy")
+    check_print_hygiene()
+
+
+# 非冒烟 `print(` 的基线。只提示、不失败——这条不是为了禁止 print（临时调试该用
+# 就用），而是防止「报障时需要的信息」被悄悄写进 print，包一关就没了。
+PRINT_BASELINE = 36
+
+
+def check_print_hygiene() -> None:
+    """统计 `game/` 下非冒烟的 `print(`，超过基线就提醒一句。
+
+    排除 `*smoke*.gd`：那是输出契约（`[drive-smoke] PASS` 靠 stdout 判断），
+    不能换成 `Log`。`probes/` 同理，压根不统计。
+    """
+    count = 0
+    for path in sorted((ROOT / "game").rglob("*.gd")):
+        if "smoke" in path.name:
+            continue
+        count += path.read_text(encoding="utf-8").count("print(")
+    if count <= PRINT_BASELINE:
+        print(f"  日志插桩：非冒烟 print {count} 处（基线 {PRINT_BASELINE}）")
+        return
+    print(f"\x1b[33m  日志插桩：非冒烟 print 从 {PRINT_BASELINE} 涨到 {count} 处。"
+          f"报障时想看到的信息请用 Log.info/warn/error：\x1b[0m")
+    print("    判据与分类见 docs/logging.md §5「GDScript 侧怎么选」")
 
 
 def test() -> None:

@@ -36,7 +36,9 @@ rustup update stable
 | 单元测试（逐 crate） | `python3 scripts/build.py test` | 无 |
 | 单个库 crate | `cargo build --manifest-path kn5/Cargo.toml` | `target/debug/libvettura_kn5.rlib` |
 | 4 个扩展（调试） | `python3 scripts/build.py host` | `target/debug/libvettura_ext_*.dylib` |
-| 4 个扩展（发布） | `python3 scripts/build.py -p macos+arm64 --release` | `target/release/libvettura_ext_*.dylib` |
+| 4 个扩展（发布） | `python3 scripts/build.py -p macos+arm64 --flavor release` | `target/release/libvettura_ext_*.dylib` |
+| 导出 dev 包（给志愿者） | `python3 scripts/build.py -p macos+arm64 --flavor dev --export` | 预设里的 `export_path` |
+| 导出 release 包 | `python3 scripts/build.py -p macos+arm64 --flavor release --export` | 同上 |
 | 单个扩展 | `cargo build --manifest-path ext/kn5/Cargo.toml` | `target/debug/libvettura_ext_kn5.dylib` |
 | KN5 检查工具 | `cargo build --release --manifest-path tools/kn5-inspect/Cargo.toml` | `target/release/kn5-inspect` |
 | ACD 检查工具 | `cargo build --release --manifest-path tools/acd-inspect/Cargo.toml` | `target/release/acd-inspect` |
@@ -44,6 +46,28 @@ rustup update stable
 > **关键区别**：没有 workspace，`cargo build` 必须在某个 crate 目录里（或带
 > `--manifest-path`）。扩展清单见 `scripts/extensions.py`；`scripts/build.py`
 > 会按清单逐个编译并收集产物。
+
+### 2.1 构建风味（flavor）
+
+`--flavor dev|release` 是唯一入口，一条轴派生 cargo profile、Godot 导出模板、
+`custom_features`、日志策略、大厅构建戳：
+
+| | `dev`（默认） | `release` |
+| --- | --- | --- |
+| cargo profile | debug | release |
+| 导出模板 | `--export-debug` | `--export-release` |
+| 日志 | **强制开启** + info（地板 warn） | 默认 error，可完全关 |
+| 大厅右下角 | 显示 `dev · 构建时间 · commit` | 不显示 |
+| 用途 | 发给志愿者收集 bug 数据 | 发给玩家 |
+
+`--release` 仍可用（= `--flavor release`）。想在两种语义间混搭，用
+`--profile` / `--export-mode` 单独覆盖，例如「dev 语义 + release 模板」测性能：
+
+```bash
+python3 scripts/build.py -p macos+arm64 --flavor dev --export-mode release --export
+```
+
+设计取舍见 [`plans/build-flavor.md`](plans/build-flavor.md)。
 
 ## 3. 纯 Rust 部分
 
@@ -92,7 +116,7 @@ WorldBody / VetturaLogger）、`ext/audio`（FmodSystem）、`ext/render`
 ### 4.1 调试版（开发默认）
 
 ```bash
-python3 scripts/build.py host
+python3 scripts/build.py host          # 等价于 --flavor dev 的编译部分
 ```
 
 产物（macOS）：

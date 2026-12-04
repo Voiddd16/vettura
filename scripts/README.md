@@ -7,7 +7,8 @@
 
 | 脚本 | 职责 |
 | --- | --- |
-| `build.py` | 一键编译链：默认进 **TUI**（交互选「平台 + 架构」「动作」「选项」），也支持参数化 `--platform macos+arm64,windows+x86_64`；老用法 `host` / `android` / `apk` / `all` / `check` / `test` 保留。`--hud`、`--fmod`、`--release`、`--export`、`--strict`、`--dry-run`、`--list`。Android 细节内部转发 `android.py`，桌面跨架构自动 `rustup target add`，macOS 多架构自动 `lipo` 成 universal |
+| `build.py` | 一键编译链：默认进 **TUI**（交互选「平台 + 架构」「动作」「flavor」），也支持参数化 `--platform macos+arm64,windows+x86_64`；老用法 `host` / `android` / `apk` / `all` / `check` / `test` 保留。`--flavor dev\|release`（`--release` 为其别名）、`--profile`、`--export-mode`、`--hud`、`--fmod`、`--export`、`--strict`、`--dry-run`、`--list`。Android 细节内部转发 `android.py`，桌面跨架构自动 `rustup target add`，macOS 多架构自动 `lipo` 成 universal |
+| `build_info.py` | 构建信息戳：`stamp()` 写 `game/build_info.json`；`flavor_features()` 在导出窗口内临时改写 `export_presets.cfg` 的 `custom_features` 再逐字节还原（该文件被 gitignore，不能提交） |
 | `extensions.py` | 扩展清单（唯一事实来源）：4 个扩展的包名 / 目录 / 库名、纯库与工具列表、产物文件名规则；`build.py` / `android.py` / `pack_fmod.py` 共用。仓库没有 cargo workspace，所有构建按这份清单逐个 `--manifest-path` 跑 |
 | `tui.py` | 极简终端 UI（纯标准库，ANSI + `termios`）：方向键/空格多选、单选、确认。没有 `termios`（Windows）或非 TTY 时自动降级成「输序号」问答 |
 | `hud_build.py` | HUD 构建选项：校验风格素材、写 `game/hud/build_manifest.cfg`、导出期临时把未选风格加进 `export_presets.cfg` 的 `exclude_filter` |
@@ -129,7 +130,8 @@ python3 scripts/build.py
 ```
 
 四页问答：**平台 + 架构**（多选，标了原生/交叉、能不能导出）→ **动作**
-（编译库 / 导出包 / 静态检查 / 单元测试）→ **选项**（release、FMOD）→ **确认**。
+（编译库 / 导出包 / 静态检查 / 单元测试）→ **flavor**（dev / release 单选）
++ FMOD → **确认**。
 方向键移动、空格选择、`a` 全选、`n` 全不选、回车确认、`q`/`Esc` 取消。
 没有 `termios`（Windows）或输出重定向时自动变成「输序号」问答，
 所以 CI 里 `printf '1\n1\n\ny\n' | python3 scripts/build.py` 也能跑。
@@ -140,10 +142,17 @@ python3 scripts/build.py
 python3 scripts/build.py --list                              # 看矩阵（含可用性）
 python3 scripts/build.py --platform macos+arm64               # 单组合
 python3 scripts/build.py --platform macos --arch arm64        # 平台 + 架构分开写
-python3 scripts/build.py --platform macos+arm64,android+arm64 --release --export
+python3 scripts/build.py --platform macos+arm64,android+arm64 --flavor dev --export
+python3 scripts/build.py --platform macos+arm64 --flavor release --export
+python3 scripts/build.py -p macos+arm64 --flavor dev --export-mode release   # 混搭：dev 语义 + release 模板
 python3 scripts/build.py --platform all --dry-run             # 看计划不执行
 python3 scripts/build.py -p win+x86 --strict                  # 不可用就直接失败
 ```
+
+`--flavor dev|release` 是唯一入口，派生 cargo profile / 导出模板 /
+`custom_features` / 日志策略 / 大厅构建戳；`--release` 保留为
+`--flavor release` 的别名，`--profile` / `--export-mode` 可单独覆盖某一项。
+取舍见 `docs/plans/build-flavor.md`。
 
 平台别名：`mac`/`osx`/`darwin`、`win`、`linux`、`android`；
 架构别名：`arm64`/`aarch64`/`armv8a`/`arm64-v8a`、`x86_64`/`x64`/`x86`/`amd64`、
