@@ -487,6 +487,21 @@ const EN := {
 	"模组根目录已设为：%s": "Mods root set to: %s",
 	"模组目录：%s": "Mods folder: %s",
 
+	# ------------------------------------------------------------ 比赛
+	"比赛": "Race",
+	"周末清单": "Weekend",
+	"赛规": "Ruleset",
+	"不跑周末": "Single session",
+	"周末清单会覆盖圈数与赛制；单节比赛的圈数/赛制暂在 settings.cfg 里改。":
+			"A weekend plan overrides laps and session type. For a single session, set laps and type in settings.cfg.",
+	"当前按清单「%s」跑：圈数、赛制、赛规都来自清单。":
+			"Running plan \"%s\": laps, session type and ruleset all come from it.",
+	"单节比赛：圈数与赛制在 settings.cfg 的 [race] 里改。":
+			"Single session: edit laps and session type under [race] in settings.cfg.",
+	"文件已不存在": "File missing",
+	"清单「%s」已找不到，比赛会退回单节。":
+			"Plan \"%s\" is gone; the race falls back to a single session.",
+
 	# ------------------------------------------------------------ 关于 / 构建
 	"关于": "About",
 	"构建信息": "Build",

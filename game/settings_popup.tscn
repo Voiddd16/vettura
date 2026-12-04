@@ -463,6 +463,66 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 18
 
+[node name="比赛" type="ScrollContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs"]
+visible = false
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="MatchBox" type="VBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 12
+
+[node name="MatchHint" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
+theme_override_font_sizes/font_size = 16
+text = "周末清单会覆盖圈数与赛制；单节比赛的圈数/赛制暂在 settings.cfg 里改。"
+autowrap_mode = 3
+
+[node name="WeekendRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="WeekendLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox/WeekendRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 19
+text = "周末清单"
+
+[node name="WeekendOption" type="OptionButton" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox/WeekendRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 18
+
+[node name="RulesetRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="RulesetLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox/RulesetRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 19
+text = "赛规"
+
+[node name="RulesetOption" type="OptionButton" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox/RulesetRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 18
+
+[node name="MatchNote" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/比赛/MatchBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
+theme_override_font_sizes/font_size = 15
+autowrap_mode = 3
+
 [node name="输入" type="ScrollContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs"]
 visible = false
 layout_mode = 2

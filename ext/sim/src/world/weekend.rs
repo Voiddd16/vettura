@@ -55,7 +55,7 @@ fn scan(dir: &str) -> Vec<String> {
 ///
 /// 设置页直接拿它做下拉；重复 id 以内置为准（内置的摘要和客户端版本绑定），
 /// 其次以新位置为准（老位置只作兼容）。
-pub(super) fn plan_ids() -> Vec<String> {
+pub(crate) fn plan_ids() -> Vec<String> {
     let mut ids: Vec<String> = vettura_race_weekend::preset_ids()
         .into_iter()
         .map(str::to_owned)
@@ -198,7 +198,7 @@ pub(super) fn stamp(id: &str) -> Result<Dictionary<Variant, Variant>, String> {
 
 /// 按 id 加载清单：先查内置，再查 `<根>/config/weekends/<id>.toml`，
 /// 最后兼容老位置 `user://weekends/<id>.toml`。
-pub(super) fn load_plan(id: &str) -> Result<WeekendPlan, String> {
+pub(crate) fn load_plan(id: &str) -> Result<WeekendPlan, String> {
     if let Ok(plan) = vettura_race_weekend::preset(id) {
         return Ok(plan);
     }
@@ -332,4 +332,9 @@ impl WeekendRun {
         );
         info
     }
+}
+
+/// 这个清单 id 现在能不能真的用起来。`Ok(())` = 可用，`Err(原因)` = 不可用。
+pub(crate) fn availability(id: &str) -> Result<(), String> {
+    load_plan(id).map(|_| ())
 }

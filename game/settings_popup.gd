@@ -48,6 +48,9 @@ const BuildInfo := preload("res://game/build_info.gd")
 @onready var _hud_option: OptionButton = %HudOption
 @onready var _tabs: TabContainer = $Margin/Center/Panel/PanelMargin/Body/Tabs
 @onready var _input_box: VBoxContainer = %InputBox
+@onready var _weekend_option: OptionButton = %WeekendOption
+@onready var _ruleset_option: OptionButton = %RulesetOption
+@onready var _match_note: Label = %MatchNote
 @onready var _build_title: Label = %BuildTitle
 @onready var _build_rows: GridContainer = %BuildRows
 @onready var _build_note: Label = %BuildNote
@@ -60,6 +63,9 @@ const BuildInfo := preload("res://game/build_info.gd")
 
 ## 载入值时禁止滑杆/勾选框把“初始化”误当成用户修改。
 var _syncing := false
+
+## 设置里的周末清单在磁盘上已经找不到了（下拉里那条是"补显"出来的，置灰）。
+var _selected_missing_weekend := false
 
 ## 重绑状态。
 var _rebind_action := ""
@@ -100,6 +106,8 @@ func _ready() -> void:
 	_abs_check.toggled.connect(_on_abs_toggled)
 	_tc_check.toggled.connect(_on_tc_toggled)
 	_camera_option.item_selected.connect(_on_camera_selected)
+	_weekend_option.item_selected.connect(_on_weekend_selected)
+	_ruleset_option.item_selected.connect(_on_ruleset_selected)
 	_language_option.item_selected.connect(_on_language_selected)
 	_hud_option.item_selected.connect(_on_hud_selected)
 	_reset_button.pressed.connect(_on_reset_pressed)
@@ -210,10 +218,126 @@ func _load_values() -> void:
 	_abs_check.button_pressed = bool(GameSettings.get_value("race", "abs", true))
 	_tc_check.button_pressed = bool(GameSettings.get_value("race", "tc", true))
 	_fill_camera_option()
+	_fill_race_options()
 	_fill_language_option()
 	_fill_hud_option()
 	_syncing = false
 	_refresh_labels()
+
+
+## 赛规 / 周末清单两个下拉。
+##
+## 两项都是"磁盘上有什么"，与当前世界无关，所以问 `VetturaRaceCatalog` 而不是
+## `WorldBody`（设置页在大厅、展厅、驾驶页都能开，手边不一定有世界节点）。
+##
+## **装了但跑不了的包不会被隐藏，而是标灰 + 把原因写进条目文本**：
+## 藏起来只会让人以为文件没放进去。
+func _fill_race_options() -> void:
+	if _weekend_option == null:
+		return
+	var catalog: Object = null
+	if ClassDB.class_exists("VetturaRaceCatalog"):
+		catalog = VetturaRaceCatalog.new()
+
+	# 周末清单：第一项是"不跑周末"（空 id）。
+	_weekend_option.clear()
+	var current_weekend := String(GameSettings.get_value("race", "weekend", ""))
+	_weekend_option.add_item(I18n.t("不跑周末"))
+	_weekend_option.set_item_metadata(0, "")
+	var weekend_index := -1
+	var weekends: PackedStringArray = catalog.weekends() if catalog != null else PackedStringArray()
+	for id in weekends:
+		var reason := String(catalog.weekend_error(id)) if catalog != null else ""
+		var index := _add_catalog_item(_weekend_option, id, reason)
+		if id == current_weekend:
+			weekend_index = index
+	_selected_missing_weekend = false
+	if weekend_index < 0:
+		if current_weekend.is_empty():
+			weekend_index = 0
+		else:
+			# 设置里还留着一个已经不存在的清单：如实显示，不偷偷改成"不跑周末"
+			# （那会在玩家没做任何操作的情况下改掉他的配置）。
+			weekend_index = _add_missing_item(_weekend_option, current_weekend)
+			_selected_missing_weekend = true
+	_weekend_option.select(weekend_index)
+
+	# 赛规：没有"不选"这一项，赛规永远有值。
+	_ruleset_option.clear()
+	var current_ruleset := String(GameSettings.get_value("race", "ruleset", "gt3"))
+	var rulesets: PackedStringArray = catalog.rulesets() if catalog != null else PackedStringArray()
+	var ruleset_index := -1
+	for id in rulesets:
+		var reason := String(catalog.ruleset_error(id)) if catalog != null else ""
+		var index := _add_catalog_item(_ruleset_option, id, reason)
+		if id == current_ruleset:
+			ruleset_index = index
+	if ruleset_index < 0:
+		ruleset_index = _add_missing_item(_ruleset_option, current_ruleset)
+	_ruleset_option.select(ruleset_index)
+
+	_refresh_race_note()
+
+
+## 往下拉里加一项：可用就只显示 id，不可用就 `id — 原因` 并置灰。
+func _add_catalog_item(option: OptionButton, id: String, reason: String) -> int:
+	var index := option.item_count
+	if reason.is_empty():
+		option.add_item(id)
+	else:
+		option.add_item("%s — %s" % [id, _short_reason(reason)])
+		option.set_item_disabled(index, true)
+	option.set_item_metadata(index, id)
+	return index
+
+
+## 设置里存着一个磁盘上已经没有的 id：如实列出来，置灰。
+func _add_missing_item(option: OptionButton, id: String) -> int:
+	var index := option.item_count
+	option.add_item("%s — %s" % [id, I18n.t("文件已不存在")])
+	option.set_item_disabled(index, true)
+	option.set_item_metadata(index, id)
+	return index
+
+
+## 原因可能很长（含路径与"已定义：…"清单），下拉里只放得下前半句。
+func _short_reason(reason: String) -> String:
+	var line := reason.split("\n")[0]
+	# 括号里通常是"已定义：a, b, c"或路径，下拉里既塞不下也没必要。
+	var cut := line.find("（")
+	if cut > 12:
+		line = line.substr(0, cut)
+	return line if line.length() <= 48 else line.substr(0, 47) + "…"
+
+
+## 周末一旦生效，赛规由清单决定——把它置灰，并说清为什么。
+##
+## 清单文件被删掉时不算"生效"：比赛会退回单节，所以赛规要能选。
+func _refresh_race_note() -> void:
+	var weekend := String(GameSettings.get_value("race", "weekend", ""))
+	var ruled_by_plan := not weekend.is_empty() and not _selected_missing_weekend
+	_ruleset_option.disabled = ruled_by_plan
+	if _selected_missing_weekend:
+		_match_note.text = I18n.t("清单「%s」已找不到，比赛会退回单节。", [weekend])
+	elif ruled_by_plan:
+		_match_note.text = I18n.t("当前按清单「%s」跑：圈数、赛制、赛规都来自清单。", [weekend])
+	else:
+		_match_note.text = I18n.t("单节比赛：圈数与赛制在 settings.cfg 的 [race] 里改。")
+
+
+func _on_weekend_selected(index: int) -> void:
+	if _syncing:
+		return
+	GameSettings.set_value("race", "weekend", String(_weekend_option.get_item_metadata(index)))
+	_refresh_race_note()
+
+
+func _on_ruleset_selected(index: int) -> void:
+	if _syncing:
+		return
+	if _ruleset_option.is_item_disabled(index):
+		return
+	GameSettings.set_value("race", "ruleset", String(_ruleset_option.get_item_metadata(index)))
 
 
 func _fill_camera_option() -> void:
@@ -267,7 +391,7 @@ func _apply_tab_titles() -> void:
 		return
 	# 顺序必须和 `.tscn` 里 Tabs 的子节点顺序一致；新增页要两边一起改，
 	# 否则会张冠李戴（这个数组和场景是硬绑定的，别指望自动推导）。
-	var titles := ["音频", "画面", "界面", "车库", "驾驶", "输入", "关于"]
+	var titles := ["音频", "画面", "界面", "车库", "驾驶", "比赛", "输入", "关于"]
 	for index in mini(titles.size(), _tabs.get_tab_count()):
 		_tabs.set_tab_title(index, I18n.t(String(titles[index])))
 
@@ -278,6 +402,7 @@ func _on_language_changed(_locale: String) -> void:
 	_fill_about_tab()
 	_fill_language_option()
 	_fill_camera_option()
+	_fill_race_options()
 	_fill_hud_option()
 	_fill_display_options()
 	_syncing = false

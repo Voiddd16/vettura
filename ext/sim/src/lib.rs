@@ -4,7 +4,8 @@
 //! - `AcCar`：AC 车目录资源（解析 + 物理参数 + 实例化车模）；
 //! - `VehicleBody`：单车节点（独立步进或挂到世界下）；
 //! - `WorldBody`：Jolt 世界节点（赛道、多车、计时、遥测）；
-//! - `VetturaLogger`：GDScript 侧日志 API（reload / set_level / recent / dump）。
+//! - `VetturaLogger`：GDScript 侧日志 API（reload / set_level / recent / dump）；
+//! - `VetturaRaceCatalog`：赛规 / 周末清单的目录查询（设置页下拉用，不依赖世界状态）。
 //!
 //! 日志的全局 subscriber 由本扩展在 `InitStage::Scene` 安装一次；kn5 / audio /
 //! render 扩展只发 `tracing` 事件，会自然汇入同一个进程级 subscriber。
@@ -15,6 +16,7 @@ use godot::prelude::*;
 
 mod ac_car;
 mod logger;
+mod race_catalog;
 mod vehicle_body;
 mod world;
 

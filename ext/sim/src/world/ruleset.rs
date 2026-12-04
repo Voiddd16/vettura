@@ -189,7 +189,7 @@ fn flat_ids_in(base: &Path) -> Vec<String> {
 }
 
 /// 全部可用赛规 id：内置在前，自定义按名字排序。重复以内置为准。
-pub(super) fn ids() -> Vec<String> {
+pub(crate) fn ids() -> Vec<String> {
     let mut ids: Vec<String> = vettura_race_control::preset_ids()
         .into_iter()
         .map(str::to_owned)
@@ -236,7 +236,7 @@ fn find(id: &str) -> Result<(PathBuf, Vec<String>), String> {
 ///
 /// 包里有 `.lua` 就把源码一起挂到 `RuleSet::scripts`——**脚本参与摘要**，所以
 /// 加载顺序（按相对路径排序）必须稳定；`BTreeMap` 保证这点。
-pub(super) fn load(id: &str) -> Result<RuleSet, String> {
+pub(crate) fn load(id: &str) -> Result<RuleSet, String> {
     if let Ok(ruleset) = RuleSet::preset(id) {
         return Ok(ruleset);
     }
@@ -374,4 +374,16 @@ pub(super) fn remove(id: &str) -> Result<bool, String> {
         }
     }
     Ok(removed)
+}
+
+/// 这个 id 现在能不能真的用起来。`Ok(())` = 可用，`Err(原因)` = 不可用。
+///
+/// 比 [`load`] 多做一步：**把脚本也编译一遍**。设置页要把"装了但跑不了"的包
+/// 标出来并给出原因，只验 TOML 是不够的（缺函数、语法错都在脚本里）。
+pub(crate) fn availability(id: &str) -> Result<(), String> {
+    let rules = load(id)?;
+    if vettura_race_control::uses_scripts(&rules) {
+        vettura_race_control::ScriptHost::new(&rules)?;
+    }
+    Ok(())
 }

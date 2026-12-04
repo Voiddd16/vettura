@@ -36,10 +36,10 @@ use crate::vehicle_body::VehicleBody;
 use vettura_godot_common::paths::native_path;
 
 mod race_session;
-mod ruleset;
+pub(crate) mod ruleset;
 mod track_mesh;
 mod track_models;
-mod weekend;
+pub(crate) mod weekend;
 
 use race_session::{RaceSession, Sample, StartConfig, StartMode};
 use weekend::WeekendRun;
