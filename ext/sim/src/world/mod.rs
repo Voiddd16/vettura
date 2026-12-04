@@ -36,6 +36,7 @@ use crate::vehicle_body::VehicleBody;
 use vettura_godot_common::paths::native_path;
 
 mod race_session;
+mod ruleset;
 mod track_mesh;
 mod track_models;
 mod weekend;
@@ -831,6 +832,45 @@ impl WorldBody {
         }
     }
 
+    /// 导入一份赛规文件（绝对路径、`res://`、`user://` 都行），落到
+    /// `<软件根目录>/config/rulesets/<id>.toml`（没有根目录时落 `user://`）。
+    ///
+    /// 与 [`Self::import_weekend`] 对称：移动端从系统选择器里挑一个 `.toml`
+    /// 就能装进来，不必让用户自己去翻目录。
+    #[func]
+    pub fn import_ruleset(&mut self, source: GString) -> bool {
+        let path = native_path(&source);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                godot_warn!("WorldBody.import_ruleset: 读不到 {path}：{error}");
+                return false;
+            }
+        };
+        match ruleset::install(&text) {
+            Ok(id) => {
+                godot_print!("WorldBody: ruleset `{id}` imported from {path}");
+                true
+            }
+            Err(error) => {
+                godot_warn!("WorldBody.import_ruleset: {error}");
+                false
+            }
+        }
+    }
+
+    /// 删掉一份自定义赛规；内置的删不掉（返回 false 并 warn）。
+    #[func]
+    pub fn remove_ruleset(&mut self, id: GString) -> bool {
+        match ruleset::remove(&id.to_string()) {
+            Ok(removed) => removed,
+            Err(error) => {
+                godot_warn!("WorldBody.remove_ruleset: {error}");
+                false
+            }
+        }
+    }
+
     /// 安装服务端下发的清单。`digest` 是服务端给的 16 位十六进制摘要，空 = 不比对。
     ///
     /// 这是联机同步的入口：服务端存整份 TOML + 摘要，客户端装上后用
@@ -1048,7 +1088,7 @@ impl WorldBody {
     #[func]
     pub fn set_race_ruleset(&mut self, id: GString) -> bool {
         let id = id.to_string();
-        match vettura_race_control::RuleSet::preset(&id) {
+        match ruleset::load(&id) {
             Ok(_) => {
                 self.race_ruleset = id;
                 true
@@ -1111,9 +1151,9 @@ impl WorldBody {
     #[func]
     pub fn race_rulesets(&self) -> PackedStringArray {
         PackedStringArray::from(
-            vettura_race_control::preset_ids()
+            ruleset::ids()
                 .iter()
-                .map(|id| GString::from(*id))
+                .map(|id| GString::from(id.as_str()))
                 .collect::<Vec<_>>(),
         )
     }

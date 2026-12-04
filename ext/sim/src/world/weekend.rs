@@ -10,38 +10,67 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use godot::prelude::*;
 use vettura_godot_common::paths::native_path;
+use vettura_godot_common::userdata;
 use vettura_race_control::{CarId, RaceView};
 use vettura_race_weekend::{Progress, Runner, SessionSetup, WeekendPlan};
 
-/// 自定义清单目录。文件名（去扩展名）就是清单 id。
-const WEEKEND_DIR: &str = "user://weekends";
+/// 自定义清单目录（相对软件根目录）：`<根>/config/weekends`，与 `mods/` 同级。
+///
+/// 不写 `user://` 的原因见 [`vettura_godot_common::userdata`]：移动端
+/// `user://` 在应用私有目录里，玩家用文件管理器进不去，也就没法放自定义清单。
+const WEEKEND_SUBDIR: &str = "config/weekends";
+
+/// 老位置 `user://weekends`。**只读不写**：以前玩家放进来的清单还要能用，
+/// 但新建/导入一律落到新位置，免得两处各有一份。
+const LEGACY_WEEKEND_DIR: &str = "user://weekends";
+
+/// 新位置的清单目录（原生路径）。
+fn weekend_dir() -> String {
+    userdata::native_dir(WEEKEND_SUBDIR)
+}
+
+/// 老位置的原生路径。
+fn legacy_dir() -> String {
+    native_path(&GString::from(LEGACY_WEEKEND_DIR))
+}
+
+/// 扫一个目录里的 `*.toml`，返回文件名（去扩展名）即清单 id。
+fn scan(dir: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+                return None;
+            }
+            path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned)
+        })
+        .collect()
+}
 
 /// 全部可用清单 id：内置的排前面，自定义的按文件名排在后面。
 ///
-/// 设置页直接拿它做下拉；重复 id 以内置为准（内置的摘要和客户端版本绑定）。
+/// 设置页直接拿它做下拉；重复 id 以内置为准（内置的摘要和客户端版本绑定），
+/// 其次以新位置为准（老位置只作兼容）。
 pub(super) fn plan_ids() -> Vec<String> {
     let mut ids: Vec<String> = vettura_race_weekend::preset_ids()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let dir = native_path(&GString::from(WEEKEND_DIR));
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        let mut custom: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
-                    return None;
-                }
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .map(str::to_owned)
-            })
-            .filter(|id| !ids.iter().any(|known| known == id))
-            .collect();
-        custom.sort();
-        ids.extend(custom);
+    let mut seen: std::collections::BTreeSet<String> = ids.iter().cloned().collect();
+    let mut custom: Vec<String> = Vec::new();
+    for dir in [weekend_dir(), legacy_dir()] {
+        for id in scan(&dir) {
+            if seen.insert(id.clone()) {
+                custom.push(id);
+            }
+        }
     }
+    custom.sort();
+    ids.extend(custom);
     ids
 }
 
@@ -53,9 +82,12 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 自定义清单的落盘路径。
+/// 自定义清单的落盘路径（只写新位置）。
 pub(super) fn plan_path(id: &str) -> String {
-    native_path(&GString::from(format!("{WEEKEND_DIR}/{id}.toml").as_str()))
+    Path::new(&weekend_dir())
+        .join(format!("{id}.toml"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// 安装一份外来清单（玩家导入 / 服务端下发）。
@@ -86,9 +118,29 @@ pub(super) fn install(text: &str, digest_hex: &str) -> Result<String, String> {
             plan.id
         ));
     }
+    userdata::ensure_dir(WEEKEND_SUBDIR);
     plan.save(plan_path(&plan.id))
         .map_err(|error| error.to_string())?;
     Ok(plan.id)
+}
+
+/// 按 id 读清单文本：新位置优先，其次老位置。返回 `(文本, 实际路径)`。
+fn read_text(id: &str) -> Result<(String, String), String> {
+    let candidates = [
+        plan_path(id),
+        Path::new(&legacy_dir())
+            .join(format!("{id}.toml"))
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let mut last_error = String::new();
+    for path in candidates {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => return Ok((text, path)),
+            Err(error) => last_error = format!("{}（{error}）", path),
+        }
+    }
+    Err(last_error)
 }
 
 /// 清单的原始 TOML（内置保留注释）。上传给服务端 / 发给朋友用这个。
@@ -99,10 +151,14 @@ pub(super) fn source(id: &str) -> Result<String, String> {
     if !valid_id(id) {
         return Err(format!("清单 id `{id}` 只能用字母、数字、`-`、`_`"));
     }
-    std::fs::read_to_string(plan_path(id)).map_err(|error| format!("读不到清单 `{id}`：{error}"))
+    read_text(id)
+        .map(|(text, _)| text)
+        .map_err(|error| format!("读不到清单 `{id}`：{error}"))
 }
 
 /// 删掉一份自定义清单。内置清单删不掉（返回错误）。
+///
+/// 老位置的文件也删得掉——`plan_ids()` 会把它们列出来，列了却删不掉是更坏的体验。
 pub(super) fn remove(id: &str) -> Result<bool, String> {
     if vettura_race_weekend::preset_ids().contains(&id) {
         return Err(format!("`{id}` 是内置清单，不能删除"));
@@ -110,12 +166,22 @@ pub(super) fn remove(id: &str) -> Result<bool, String> {
     if !valid_id(id) {
         return Err(format!("清单 id `{id}` 只能用字母、数字、`-`、`_`"));
     }
-    let path = plan_path(id);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("删除 `{id}` 失败：{error}")),
+    let candidates = [
+        plan_path(id),
+        Path::new(&legacy_dir())
+            .join(format!("{id}.toml"))
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let mut removed = false;
+    for path in candidates {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("删除 `{id}` 失败：{error}")),
+        }
     }
+    Ok(removed)
 }
 
 /// 清单摘要，联机握手用。
@@ -130,27 +196,21 @@ pub(super) fn stamp(id: &str) -> Result<Dictionary<Variant, Variant>, String> {
     Ok(info)
 }
 
-/// 按 id 加载清单：先查内置，再查 `user://weekends/<id>.toml`。
+/// 按 id 加载清单：先查内置，再查 `<根>/config/weekends/<id>.toml`，
+/// 最后兼容老位置 `user://weekends/<id>.toml`。
 pub(super) fn load_plan(id: &str) -> Result<WeekendPlan, String> {
     if let Ok(plan) = vettura_race_weekend::preset(id) {
         return Ok(plan);
     }
     // 只允许清单 id 的字符集：别让 `../` 之类的东西跑进用户目录外面。
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !valid_id(id) {
         return Err(format!("清单 id `{id}` 只能用字母、数字、`-`、`_`"));
     }
-    let path = native_path(&GString::from(format!("{WEEKEND_DIR}/{id}.toml").as_str()));
-    let text = std::fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "未知周末清单 `{id}`：内置清单没有，{} 也读不到（{error}）",
-            Path::new(&path).display()
-        )
+    let (text, path) = read_text(id).map_err(|error| {
+        format!("未知周末清单 `{id}`：内置清单没有，{} 也读不到（{error}）", weekend_dir())
     })?;
-    WeekendPlan::from_toml(&text).map_err(|error| error.to_string())
+    WeekendPlan::from_toml(&text)
+        .map_err(|error| format!("{error}（{path}）"))
 }
 
 /// 系统时钟（Unix 秒）。

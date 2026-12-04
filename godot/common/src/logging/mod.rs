@@ -105,11 +105,6 @@ pub const DEFAULT_MANIFEST: &str = include_str!("defaults/log.cfg");
 /// 日志文件后缀。
 const LOG_FILE_SUFFIX: &str = "log";
 
-/// 软件根目录的设置在 `settings.cfg` 里的位置（与 `game/mod_roots.gd` 对齐）。
-const SETTINGS_PATH: &str = "user://settings.cfg";
-const MODS_SECTION: &str = "mods";
-const MODS_ROOT_KEY: &str = "root";
-
 /// 日志根目录是从哪儿来的（写进 banner，排查"日志怎么跑那儿去了"）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirSource {
@@ -546,50 +541,6 @@ fn parse_rotate(value: &str) -> Option<Rotate> {
 
 // ---------------------------------------------------------------- 目录解析
 
-/// 从 `settings.cfg` 的文本里取 `[mods] root`。纯字符串，可测。
-///
-/// 为什么 Rust 要读 GDScript 的设置文件：日志初始化发生在 `InitStage::Scene`，
-/// 比任何 autoload 都早，这时没法问 `ModRoots`。而"用户在上一局选过哪个根目录"
-/// 是**已经落盘的事实**，直接读文件最省事。
-///
-/// 只读这一个键、且读不到就返回 `None`——不要把它变成第二个设置系统。
-fn parse_app_root(text: &str) -> Option<String> {
-    let mut in_mods = false;
-    for raw in text.lines() {
-        let line = raw.split(';').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            in_mods = line
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim()
-                .eq_ignore_ascii_case(MODS_SECTION);
-            continue;
-        }
-        if !in_mods {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case(MODS_ROOT_KEY)
-        {
-            let value = unquote(value.trim());
-            if !value.is_empty() {
-                return Some(value.to_owned());
-            }
-        }
-    }
-    None
-}
-
-/// 读当前配置的软件根目录；没有配置或读不到返回 `None`。
-fn app_root_from_settings() -> Option<String> {
-    let path = native_path(&GString::from(SETTINGS_PATH));
-    let text = std::fs::read_to_string(path).ok()?;
-    parse_app_root(&text)
-}
-
 /// 解析日志根目录。
 ///
 /// 1. `[log] dir` 显式配置 → 原样使用（用户说了算）；
@@ -600,7 +551,8 @@ fn app_root_from_settings() -> Option<String> {
 /// `/data/data/<包名>/files`，文件管理器进不去，报障时根本拿不到日志。放进用户
 /// 自己选的软件根目录（与 `mods/` 同级），用文件管理器就能拷出来。
 ///
-/// 要求根目录**已经存在**才用：避免用户删掉根目录后又被我们凭空建回来。
+/// 根目录的解析（读 `settings.cfg`）在 [`crate::userdata`]：日志、自定义赛规、
+/// 自定义周末清单共用同一条规则，不能各写一份。
 pub fn resolve_base_dir(cfg: &LogConfig, app_root: Option<&str>) -> (String, DirSource) {
     if cfg.explicit.contains("dir") {
         return (cfg.dir.clone(), DirSource::Config);
@@ -896,7 +848,7 @@ pub fn init_for(extension: &str) {
     // 目录解析要在 install 之前：banner、panic hook、VetturaLogger.log_dir
     // 全都用它的结果。
     let (resolved_base, resolved_source) =
-        resolve_base_dir(&cfg, app_root_from_settings().as_deref());
+        resolve_base_dir(&cfg, crate::userdata::app_root().as_deref());
     let base_native = native_path(&GString::from(resolved_base.as_str()));
     let fallback_native = native_path(&GString::from(cfg.dir.as_str()));
     let (native_dir, base, dir_source) = match cfg.file {
@@ -1400,24 +1352,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------ 目录解析
-
-    #[test]
-    fn parse_app_root_reads_mods_section() {
-        let text = "[audio]\nvolume=0.8\n\n[mods]\nroot=\"/storage/emulated/0/vettura\"\n";
-        assert_eq!(
-            parse_app_root(text).as_deref(),
-            Some("/storage/emulated/0/vettura")
-        );
-    }
-
-    #[test]
-    fn parse_app_root_ignores_other_sections_and_empty_root() {
-        // 别的 section 里的同名键不算。
-        assert_eq!(parse_app_root("[video]\nroot=\"/tmp/x\"\n"), None);
-        // 空字符串 = 用户清掉了根目录设置。
-        assert_eq!(parse_app_root("[mods]\nroot=\"\"\n"), None);
-        assert_eq!(parse_app_root(""), None);
-    }
 
     #[test]
     fn explicit_dir_beats_app_root() {

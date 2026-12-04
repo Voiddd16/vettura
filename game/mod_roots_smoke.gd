@@ -70,9 +70,10 @@ func _test_own_dirs_only() -> void:
 	var root := _dir("own_dirs")
 	DirAccess.make_dir_recursive_absolute(root.path_join("mods"))
 	DirAccess.make_dir_recursive_absolute(root.path_join("logs"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("config/rulesets"))
 	var result := ModRoots.validate_root(root)
 	if not bool(result.get("ok", false)):
-		_fail("只含 mods/ + logs/ 的目录不该被判为无效：%s" % ModRoots.describe(result))
+		_fail("只含 mods/ + logs/ + config/ 的目录不该被判为无效：%s" % ModRoots.describe(result))
 	# 多一个陌生目录就要拒绝：这条防的是"误选 Download"。
 	var strange := _dir("own_dirs_strange")
 	DirAccess.make_dir_recursive_absolute(strange.path_join("mods"))
@@ -95,6 +96,12 @@ func _test_empty_root_flow() -> void:
 		_fail("mods 目录路径不对：%s" % mods)
 	if not DirAccess.dir_exists_absolute(mods):
 		_fail("没有在根目录里创建 mods/：%s" % mods)
+	# 数据子目录：日志与玩家可编辑配置（`config/weekends`、`config/rulesets`）。
+	for relative in ["logs", "config/weekends", "config/rulesets"]:
+		if not DirAccess.dir_exists_absolute(root.path_join(relative)):
+			_fail("没有在根目录里创建 %s/" % relative)
+	if ModRoots.config_dir() != root.path_join("config"):
+		_fail("config_dir() 不对：%s" % ModRoots.config_dir())
 	if ModRoots.import_dir() != mods.path_join("imported_cars"):
 		_fail("导入目录没有跟着根目录走：%s" % ModRoots.import_dir())
 	if not ModLibrary.roots().has(mods):

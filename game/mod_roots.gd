@@ -21,9 +21,11 @@ extends Node
 ## 约定：
 ## - 根目录本身必须是**空文件夹**（或已经是当前根目录、或里面只有 `mods/`），
 ##   避免用户误选 `Download` 这种塞满东西的目录，让扫描跑到无关文件上；
-## - 游戏只往根目录里写两个子目录：`mods/`（导入的车模落 `mods/imported_cars/`）
-##   与 `logs/`（日志 / 崩溃转储 / 诊断包——移动端 `user://` 用户进不去，
-##   所以日志也落在这一层）。不建其它文件，用户随时可以整个目录搬走。
+## - 游戏只往根目录里写三个子目录：
+##   `mods/`（导入的车模落 `mods/imported_cars/`）、
+##   `logs/`（日志 / 崩溃转储 / 诊断包）、
+##   `config/`（玩家可编辑的 `weekends/` 与 `rulesets/`）。
+##   不建其它文件，用户随时可以整个目录搬走。
 
 signal root_changed(path: String)
 ## 系统选择器回来时发一次：`apply_selected_path()` 的结果，用户取消时
@@ -38,6 +40,10 @@ const IMPORT_DIR_NAME := "imported_cars"
 ## 日志目录名。日志默认落在软件根目录下的 `logs/`（与 `mods/` 同级），
 ## 因为移动端 `user://` 用户进不去。校验根目录时必须把它算作"自己的目录"。
 const LOGS_DIR_NAME := "logs"
+## 玩家可编辑配置的目录名（`config/weekends` / `config/rulesets`）。
+const CONFIG_DIR_NAME := "config"
+const WEEKENDS_DIR_NAME := "weekends"
+const RULESETS_DIR_NAME := "rulesets"
 ## Android 内部共享存储；SD 卡是 `/storage/<UUID>/`，由 `browsable_roots()` 补。
 const ANDROID_SHARED_ROOT := "/storage/emulated/0"
 ## 与 `export_presets.cfg` 的 `package/unique_name` 保持一致：
@@ -86,10 +92,11 @@ const WRITE_PROBE := ".vettura_write_probe"
 
 
 func _ready() -> void:
-	# 根目录存在时补建 `mods/`（用户可能把文件夹清空了，或者只同步了车包）。
-	# 放到空闲帧，别和大厅首帧抢 IO。
+	# 根目录存在时补建 `mods/` 与 `config/` 子目录（用户可能把文件夹清空了，
+	# 或者只同步了车包）。放到空闲帧，别和大厅首帧抢 IO。
 	if not root().is_empty():
 		call_deferred("ensure_mods_dir")
+		call_deferred("ensure_user_dirs")
 
 
 # ---------------------------------------------------------------- 路径
@@ -119,6 +126,35 @@ func mods_dir() -> String:
 func ensure_mods_dir() -> String:
 	var base := root()
 	return "" if base.is_empty() else ensure_mods_dir_for(base)
+
+
+## 建好根目录下本程序用的**数据子目录**（幂等）：`logs/`、`config/weekends`、
+## `config/rulesets`。
+##
+## 为什么不"用到再建"：移动端这些目录是玩家唯一进得去的地方，空目录本身就是
+## 说明书——他一眼看到 `config/rulesets/` 才知道可以往这儿丢赛规。Rust 侧第一
+## 次用到时也会建，但那时候玩家已经看不到"可以放"这件事了。
+func ensure_user_dirs() -> void:
+	ensure_user_dirs_for(root())
+
+
+func ensure_user_dirs_for(base: String) -> void:
+	var target := _normalize(base)
+	if target.is_empty():
+		return
+	for relative in [
+		LOGS_DIR_NAME,
+		CONFIG_DIR_NAME.path_join(WEEKENDS_DIR_NAME),
+		CONFIG_DIR_NAME.path_join(RULESETS_DIR_NAME),
+	]:
+		DirAccess.make_dir_recursive_absolute(target.path_join(relative))
+
+
+## 玩家可编辑配置的落点（`<根>/config`）；没有根目录时返回空字符串
+## （调用方回落到 `user://`）。
+func config_dir() -> String:
+	var base := root()
+	return "" if base.is_empty() else base.path_join(CONFIG_DIR_NAME)
 
 
 ## 「导入车模」的落点：有根目录时放进共享存储的 `mods/imported_cars/`，
@@ -354,7 +390,7 @@ func validate_root(path: String) -> Dictionary:
 	# 会被判"非空"，指着自家生成的两个文件夹骂人。
 	var only_ours := files.size() == 0 and dirs.size() > 0
 	for name in dirs:
-		if name != MODS_DIR_NAME and name != LOGS_DIR_NAME:
+		if name != MODS_DIR_NAME and name != LOGS_DIR_NAME and name != CONFIG_DIR_NAME:
 			only_ours = false
 			break
 	if total > 0 and target != root() and not only_ours:
@@ -375,6 +411,9 @@ func set_root(path: String) -> Dictionary:
 		# 文件夹本身能写（验证时探针成功）却建不出 mods/：单独报，别和权限混在一起。
 		return _result(ERR_MODS_DIR, int(result.get("entries", 0)),
 				int(result.get("dirs", 0)), int(result.get("files", 0)))
+	# 顺手把 `logs/`、`config/weekends`、`config/rulesets` 建出来，玩家一眼能看到
+	# 该往哪儿放东西。
+	ensure_user_dirs_for(target)
 	GameSettings.set_value(SECTION, KEY_ROOT, target)
 	GameSettings.save()
 	root_changed.emit(target)
