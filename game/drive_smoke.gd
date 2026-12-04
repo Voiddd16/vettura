@@ -82,6 +82,18 @@ func _ready() -> void:
 	if get_tree().paused:
 		_fail("关闭设置后没有恢复游戏")
 
+	# 底盘调校页：控件由车模 setup.ini 动态生成，打开/关闭都要能走通。
+	drive._open_setup_popup()
+	if not get_tree().paused:
+		_fail("调校页没有暂停游戏")
+	await get_tree().create_timer(0.1, true).timeout
+	if drive._settings_layer == null:
+		_fail("调校页没有创建")
+	drive._close_settings()
+	await get_tree().create_timer(0.05, true).timeout
+	if get_tree().paused:
+		_fail("关闭调校页后没有恢复游戏")
+
 	if _ok:
 		print("[drive-smoke] PASS")
 		get_tree().quit(0)

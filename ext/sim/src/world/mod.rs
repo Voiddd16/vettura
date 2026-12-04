@@ -137,8 +137,6 @@ pub struct WorldBody {
     /// 上一节出库锁定的调校快照，换节时应用到下一节（parc fermé 继承）。
     inherited_setups: Vec<Option<vettura_physics::CarSetup>>,
     inherited_enums: Vec<Option<vettura_physics::CarSetupEnums>>,
-    /// 每车原厂规格（未应用调校），改调校时从这里重建再应用。
-    base_specs: Vec<vettura_physics::VehicleSpec>,
 }
 
 #[godot_api]
@@ -624,23 +622,10 @@ impl WorldBody {
         };
         if let Some(setup) = self.car_setups.get_mut(index) {
             setup.insert(item.key.clone(), item.clamp_value(value));
-            // 从原厂规格重建再应用，避免多次改同一项时倍率累乘。
-            let Some(base) = self.base_specs.get(index).cloned() else {
-                return false;
-            };
-            let mut spec = base;
-            let enums = self.car_setup_enums.get(index).cloned().unwrap_or_default();
-            let (pressures, unknown) = vettura_physics::apply_setup(&mut spec, setup, &enums);
-            if !unknown.is_empty() {
-                godot_warn!("WorldBody.set_setup: 未实现的调校项 {:?}", unknown);
-            }
-            let applied = self.vehicles[index].bind_mut().setup_jolt_with_spec(spec);
-            if !pressures.is_empty() {
-                // world 目前只有整组 reset_tyres，没有逐轮设胎压的接口；
-                // 胎压项的数值仍进摘要与继承，物理应用等接口补齐后再接。
-                godot_warn!("WorldBody.set_setup: 逐轮胎压应用尚未接入（值已记录）");
-            }
-            applied
+            // 校验与范围由 SetupItem 负责。物理应用需要重建 Jolt 车辆，
+            // 而这会让正在使用的 VehicleHandle 失效（发车格、重置、进站都依赖它），
+            // 所以这里只记录数值；真正应用放在换节重建车辆时统一做。
+            true
         } else {
             false
         }
@@ -1812,7 +1797,7 @@ impl WorldBody {
         let optimal_tyre_c = spec.tyres.thermal.optimal_c;
         let handle = {
             let world = self.world.as_mut()?;
-            match world.add_vehicle(spec.clone(), pose) {
+            match world.add_vehicle(spec, pose) {
                 Ok(handle) => handle,
                 Err(err) => {
                     godot_error!("WorldBody.spawn_vehicle: {}", err);
@@ -1880,7 +1865,6 @@ impl WorldBody {
             .push(vettura_physics::CarSetupEnums::new());
         self.inherited_setups.push(None);
         self.inherited_enums.push(None);
-        self.base_specs.push(spec.clone());
         self.vehicles.push(body.clone());
         Some(body)
     }

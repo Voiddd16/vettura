@@ -693,12 +693,43 @@ func _unhandled_input(event: InputEvent) -> void:
 		HudManager.cycle()
 		get_viewport().set_input_as_handled()
 		return
+	# 底盘调校页：T 键。控件由车模 setup.ini 动态生成，围场封闭后自动禁用。
+	if event is InputEventKey and event.pressed and event.keycode == KEY_T:
+		_open_setup_popup()
+		get_viewport().set_input_as_handled()
+		return
 	var motion := event as InputEventMouseMotion
 	if motion != null and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
 		_look_offset += Vector2(-motion.relative.x, -motion.relative.y) * 0.003
 		_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 		_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 		get_viewport().set_input_as_handled()
+
+
+func _open_setup_popup() -> void:
+	if _world == null or _settings_layer != null:
+		return
+	_throttle = 0.0
+	_brake = 0.0
+	_touch_throttle = 0.0
+	_touch_brake = 0.0
+	_touch_steer = 0.0
+	if _car != null:
+		_car.set_controls(0.0, 0.0, 0.0, false, false,
+				bool(GameSettings.get_value("race", "abs", true)),
+				bool(GameSettings.get_value("race", "tc", true)))
+	var popup := Control.new()
+	popup.set_script(preload("res://game/setup_popup.gd"))
+	popup.process_mode = Node.PROCESS_MODE_ALWAYS
+	_settings_layer = CanvasLayer.new()
+	_settings_layer.layer = SETTINGS_LAYER
+	add_child(_settings_layer)
+	_settings_layer.add_child(popup)
+	popup.configure(_world, 0)
+	popup.closed.connect(_close_settings)
+	if get_tree() != null:
+		get_tree().paused = true
+	_touch_layer.visible = false
 
 
 func _on_camera_pressed() -> void:

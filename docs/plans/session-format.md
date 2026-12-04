@@ -1,8 +1,10 @@
 # 按赛制的可配置会话参数（Session Format）
 
-版本：v1.0 定稿
+版本：v1.1
 日期：2026-12-04
-状态：**设计已确认，待实现**（本轮不动代码）
+状态：**实现中**——P0/P1/P2a/P2c 已落地，P2b 部分落地（见 §11）
+
+v1.1：加入实现进度与已知降级点（§11）。设计结论不变。
 范围：给不同赛制配不同的会话参数；不含积分与锦标赛
 
 v1.0：确认 §9 的三项建议——pit_lane 选 C、parc fermé 选 A（硬锁）、
@@ -492,3 +494,30 @@ pit_lane 要额外做两件事：按发车格顺序逐车放出、放出的车�
 - 新建车库页面/手动出库按钮 → 赛道模组已有维修区数据，空间判定即可；
 - 围场"排位结束才锁" → 真实规则是出库即封存；
 - 圈数直接乘 0.25 → 赛道长度差异大，改为按目标时长反推。
+
+## 11. 实现进度与已知降级点
+
+已提交（分支 `feat/race-weekend`）：
+- `57bd184` P0：`format.rs` 默认档、清单 `procedure`/`setup` 字段、摘要与校验；
+- `f3dba4b` P1：编队圈真实跑圈 + 起步方式 + HUD + 探针；
+- `0c7c6e1` P2a：`assets` 解析 `setup.ini`（真实 992 GT3R 验收 40+ 项）；
+- `fcb64f5` P2b：`CarSetup` 键值表 + digest + 出库锁定 + 跨节继承 + Godot 接口；
+- 调校页 `game/setup_popup.gd`、`drive.gd` T 键入口、i18n（未提交时点以 git 为准）。
+
+**已知降级点，不要当成已完成**：
+
+1. **调校的物理应用未接通**。`set_setup` 只记录数值与算 digest；`apply_setup`
+   能把 camber/阻尼/弹簧/防倾杆写进 `VehicleSpec`，但已加入 Jolt 世界的车不能
+   原地换 spec——`setup_jolt_with_spec` 会把车切成 Standalone、脱离统一步进，
+   而 `VehicleHandle` 也会失效（发车格、重置、进站都依赖它）。
+   要真正生效，需要给 `world` 加"原地替换 spec"接口，在换节重建车辆时统一应用。
+2. **逐轮胎压未应用**。`world` 只有整组 `reset_tyres`，没有
+   `set_tyre_pressure(handle, wheel, psi)`；胎压值已进摘要与继承。
+3. **静态 toe 只存不算**。`SuspensionSpec.static_toe_rad` 已加，Jolt 没有 toe 入口；
+   当前供遥测/将来自研后端读取。
+4. **翼片未换算**。`WING_*` 被识别为合法项（不再报 unknown），但 Cl·A 是物理量，
+   需要按车模 `wing_*.lut` 查表，直接用档位覆盖会算错。
+5. **`pit_lane` 逐车放出未实现**。按 §9.1 选项 C 的设计，当前按滚动起步运行，
+   会打印明确 warning，不静默降级。
+
+这些都已在代码里以 warning 或注释标注，不会伪装成生效。

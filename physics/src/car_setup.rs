@@ -100,6 +100,13 @@ pub fn apply_setup(
             }
         };
 
+        // 翼片是整车项（无轮位后缀）。值已存在调校表里并参与摘要/继承，
+        // 但 Cl·A 是物理量，不能直接拿档位覆盖；真正应用要按车模的
+        // wing_*.lut 查表换算，等 assets 暴露那张表后再接，不在此硬套倍率。
+        if key.starts_with("WING_") {
+            continue;
+        }
+
         if let Some(wheel) = wheel_from_suffix(key) {
             let susp = &mut spec.wheels[wheel.index()].suspension;
             if key.starts_with("CAMBER_") {
@@ -159,6 +166,16 @@ mod tests {
             setup_digest(&a, &CarSetupEnums::new()),
             setup_digest(&b, &CarSetupEnums::new())
         );
+    }
+
+    #[test]
+    fn wing_items_are_recognised_without_faking_physics() {
+        let mut spec = VehicleSpec::default();
+        let mut setup = CarSetup::new();
+        setup.insert("WING_1".into(), 3.0);
+        let (pressures, unknown) = apply_setup(&mut spec, &setup, &CarSetupEnums::new());
+        assert!(pressures.is_empty());
+        assert!(unknown.is_empty(), "翼片是已知项，只是物理换算待接");
     }
 
     #[test]

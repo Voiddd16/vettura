@@ -644,7 +644,7 @@ impl VehicleBody {
         }
     }
 
-    pub(super) fn setup_jolt_with_spec(&mut self, spec: vettura_physics::VehicleSpec) -> bool {
+    fn setup_jolt_with_spec(&mut self, spec: vettura_physics::VehicleSpec) -> bool {
         let pose = self.current_pose();
         let backend = match JoltBackend::try_new(spec) {
             Ok(backend) => backend,

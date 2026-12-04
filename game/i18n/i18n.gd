@@ -158,6 +158,12 @@ const EN := {
 	"第 %d 圈 · 本圈 %s": "Lap %d · Current %s",
 	"编队圈 {n}/{total}": "Formation lap {n}/{total}",
 	"等待绿灯": "Waiting for green",
+	"底盘调校": "Chassis setup",
+	"此车无可调项": "No adjustable items for this car",
+	"已沿用排位赛出库设置，围场封闭后不能修改":
+			"Using qualifying garage-exit setup; locked in parc fermé",
+	"调整后立刻生效；出库锁定后不能再改":
+			"Changes apply immediately; locked once the car leaves the garage",
 	"分段 %d/%d    ": "Sector %d/%d    ",
 	"%s上一圈 %s    最佳 %s": "%sLast %s    Best %s",
 	"ABS · TC · 自动挡": "ABS · TC · Auto",

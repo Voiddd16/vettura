@@ -72,6 +72,20 @@ func _ready() -> void:
 	var digest := String(world.setup_digest(0))
 	_expect(digest.length() == 16, "调校摘要应是 16 位十六进制：%s" % digest)
 	_expect(not world.setup_locked(0), "刚起步不该锁定调校")
+	if not items.is_empty():
+		var first: Dictionary = items[0]
+		var key := String(first.get("key", ""))
+		var min_v := float(first.get("min", 0.0))
+		var max_v := float(first.get("max", 1.0))
+		var mid_v: float = (min_v + max_v) * 0.5
+		var step_v := float(first.get("step", 0.0))
+		var expected: float = min_v + round((mid_v - min_v) / maxf(step_v, 0.001)) * step_v
+		_expect(world.set_setup(0, key, mid_v), "set_setup 应接受声明过的 key：%s" % key)
+		var after: Dictionary = world.setup_for(0)
+		_expect(after.has(key) and absf(float(after[key]) - expected) < 0.01,
+				"set_setup 没写进去：期望 %.2f，实际 %s" % [expected, after])
+		_expect(String(world.setup_digest(0)) != digest, "改调校后摘要应变化")
+		_expect(not world.set_setup(0, "NO_SUCH_KEY", 1.0), "未声明的 key 应被拒绝")
 	# 第一节是计时会话：必须带得上时长，否则永远不结束。
 	_expect(float(feed.get("duration_s", 0.0)) > 0.0, "计时会话没带时长：%s" % feed.get("duration_s"))
 
