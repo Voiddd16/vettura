@@ -34,8 +34,10 @@ use serde::de::{self, Deserializer, Visitor};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
-use vettura_race_control::{SessionKind, preset_ids};
+use vettura_race_control::SessionKind;
+use vettura_race_control::preset_ids;
 
+use crate::format::StartMode;
 use crate::time::{MAX_UNIX, MIN_UNIX, format_rfc3339, parse_rfc3339};
 
 /// 清单结构版本。加字段不升，改语义才升——规则与 `race-control` 的 `SCHEMA_VERSION` 相同。
@@ -93,6 +95,115 @@ pub struct SessionPlan {
     /// 本节必须在什么窗口里跑完。默认「想跑多久跑多久」。
     #[serde(default, skip_serializing_if = "WindowRule::is_empty")]
     pub window: WindowRule,
+    /// 起步程序：编队圈、静止/动态发车、灯光延迟。
+    #[serde(default, skip_serializing_if = "ProcedurePlan::is_empty")]
+    pub procedure: ProcedurePlan,
+    /// 车况策略：调校从哪来、何时锁定。
+    #[serde(default, skip_serializing_if = "SetupPlan::is_empty")]
+    pub setup: SetupPlan,
+}
+
+/// 起步程序：编队圈数与起步方式。
+///
+/// `formation_laps` 与 `start_mode` 是正交的——F1 是「编队圈 1 + 静止发车」，
+/// 卡丁车是「编队圈 0 + 动态发车」。缺省时由 `format.rs` 按赛制取默认值。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProcedurePlan {
+    /// 编队圈数。`Some(0)` = 明确不跑；`None` = 用赛制默认。
+    #[serde(default)]
+    pub formation_laps: Option<u32>,
+    /// 起步方式。`None` = 用赛制默认。
+    #[serde(default)]
+    pub start_mode: Option<StartMode>,
+    /// 绿灯前的灯光延迟，秒。0 = 用默认（3 秒）。
+    #[serde(default)]
+    pub lights_delay_s: u32,
+    /// `pit_lane` 起步时逐车放出的间隔，秒。0 = 用默认（2 秒）。
+    #[serde(default)]
+    pub release_gap_s: u32,
+}
+
+impl ProcedurePlan {
+    pub fn is_empty(&self) -> bool {
+        self.formation_laps.is_none()
+            && self.start_mode.is_none()
+            && self.lights_delay_s == 0
+            && self.release_gap_s == 0
+    }
+}
+
+/// 围场策略：本节调校从哪来、什么时候锁定。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SetupPlan {
+    /// `free` 随便改 / `inherit` 从指定节继承 / `locked` 继承且锁定。
+    #[serde(default)]
+    pub policy: SetupPolicy,
+    /// 继承来源节的 id；`policy != free` 时必填。
+    #[serde(default)]
+    pub inherit_from: Option<String>,
+    /// 何时锁定调校。
+    #[serde(default)]
+    pub lock_at: LockAt,
+    /// 锁定期间仍可改的模组 key 白名单。
+    #[serde(default)]
+    pub allow_edit: Vec<String>,
+}
+
+impl SetupPlan {
+    pub fn is_empty(&self) -> bool {
+        self.policy == SetupPolicy::Free
+            && self.inherit_from.is_none()
+            && self.lock_at == LockAt::default()
+            && self.allow_edit.is_empty()
+    }
+}
+
+/// 调校来源策略。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupPolicy {
+    #[default]
+    Free,
+    Inherit,
+    Locked,
+}
+
+impl SetupPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Inherit => "inherit",
+            Self::Locked => "locked",
+        }
+    }
+}
+
+/// 锁定时机。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockAt {
+    /// 车首次驶出车库、驶上赛道（排位赛默认）。
+    #[default]
+    GarageExit,
+    /// 本节结算时。
+    SessionEnd,
+    /// 绿旗亮起时。
+    Green,
+    /// 不锁。
+    Never,
+}
+
+impl LockAt {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GarageExit => "garage_exit",
+            Self::SessionEnd => "session_end",
+            Self::Green => "green",
+            Self::Never => "never",
+        }
+    }
 }
 
 /// 一段（一节里的一个子环节）。
@@ -488,8 +599,24 @@ impl WeekendPlan {
             if let Err(message) = session.grid.resolve(&self.sessions, index) {
                 issues.push(format!("{at}.grid: {message}"));
             }
+            // 调校来源与 grid 同理：只能引用已经跑完的节。
+            if let Some(from) = &session.setup.inherit_from
+                && session.setup.policy != SetupPolicy::Free
+            {
+                match self.sessions.iter().position(|s| &s.id == from) {
+                    None => issues.push(format!(
+                        "{at}.setup.inherit_from: 引用了不存在的节 `{from}`"
+                    )),
+                    Some(position) if position >= index => issues.push(format!(
+                        "{at}.setup.inherit_from: 只能引用已经跑完的节，`{from}` 排在当前节之后"
+                    )),
+                    Some(_) => {}
+                }
+            }
             issues.extend(check_start(&at, session));
             issues.extend(check_segments(&at, session));
+            issues.extend(check_procedure(&at, session));
+            issues.extend(check_setup(&at, session));
         }
 
         if issues.is_empty() {
@@ -529,6 +656,37 @@ impl WeekendPlan {
             hash.write(&session.start.after_s.to_le_bytes());
             hash.write(&session.start.at.unwrap_or(i64::MIN).to_le_bytes());
             hash.write(&session.window.close.unwrap_or(i64::MIN).to_le_bytes());
+            // 起步程序与围场策略是语义字段：改编队圈/起步方式/锁定策略都会变摘要。
+            hash.write(
+                &session
+                    .procedure
+                    .formation_laps
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            hash.write(
+                session
+                    .procedure
+                    .start_mode
+                    .unwrap_or_default()
+                    .as_str()
+                    .as_bytes(),
+            );
+            hash.write(&session.procedure.lights_delay_s.to_le_bytes());
+            hash.write(&session.procedure.release_gap_s.to_le_bytes());
+            hash.write(session.setup.policy.as_str().as_bytes());
+            hash.write(session.setup.lock_at.as_str().as_bytes());
+            hash.write(
+                session
+                    .setup
+                    .inherit_from
+                    .as_deref()
+                    .unwrap_or("")
+                    .as_bytes(),
+            );
+            for key in &session.setup.allow_edit {
+                hash.write(key.as_bytes());
+            }
             match &session.grid {
                 GridSource::Named(name) => {
                     hash.write(b"named");
@@ -680,6 +838,55 @@ fn check_window(at: &str, session: &SessionPlan) -> Vec<String> {
                 "{at}.window: 窗口是整节的，分段会话请写在节的上界上（段之间不重新计时）"
             ));
         }
+    }
+    issues
+}
+
+/// 起步程序：编队圈数合理、灯光/放出间隔在范围内。
+fn check_procedure(at: &str, session: &SessionPlan) -> Vec<String> {
+    let mut issues = Vec::new();
+    let procedure = session.procedure;
+    if let Some(laps) = procedure.formation_laps
+        && laps > 10
+    {
+        issues.push(format!(
+            "{at}.procedure.formation_laps: {laps} 太多，编队圈最多 10 圈"
+        ));
+    }
+    if procedure.lights_delay_s > 60 {
+        issues.push(format!("{at}.procedure.lights_delay_s: 不能超过 60 秒"));
+    }
+    if procedure.release_gap_s > 30 {
+        issues.push(format!("{at}.procedure.release_gap_s: 不能超过 30 秒"));
+    }
+    if session.kind.class().can_serve_penalty()
+        && session.procedure.start_mode == Some(StartMode::PitLane)
+        && procedure.formation_laps == Some(0)
+    {
+        // 这是合法组合（安全车后 pit-lane 起步），不报错，仅文档说明。
+    }
+    issues
+}
+
+/// 围场策略：来源节的格式与策略自洽。引用的存在性在 `validate` 里全局检查。
+fn check_setup(at: &str, session: &SessionPlan) -> Vec<String> {
+    let mut issues = Vec::new();
+    let setup = &session.setup;
+    if setup.policy != SetupPolicy::Free && setup.inherit_from.is_none() {
+        issues.push(format!(
+            "{at}.setup.inherit_from: `{}` 策略必须指定来源节",
+            setup.policy.as_str()
+        ));
+    }
+    if setup.policy == SetupPolicy::Free && setup.inherit_from.is_some() {
+        issues.push(format!(
+            "{at}.setup.inherit_from: free 策略不需要来源节（写了会被忽略）"
+        ));
+    }
+    if let Some(from) = &setup.inherit_from
+        && from.trim().is_empty()
+    {
+        issues.push(format!("{at}.setup.inherit_from: 不能为空"));
     }
     issues
 }

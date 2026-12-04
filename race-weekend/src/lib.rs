@@ -50,6 +50,7 @@
 //! 的 `RuleSet::digest` 相同（FNV-1a 64）。两个摘要一起进握手：规则一致但
 //! 赛程不一致，同样不能开局。
 
+mod format;
 mod outcome;
 mod plan;
 mod presets;
@@ -58,10 +59,12 @@ mod snapshot;
 mod time;
 mod weekend;
 
+pub use format::{SessionFormat, StartMode, TIME_SCALE, format_for, laps_for, min_laps};
 pub use outcome::{OutcomeRow, SessionOutcome, reverse_grid};
 pub use plan::{
-    GridRef, GridSource, ReversedGrid, SCHEMA_VERSION, SegmentPlan, SessionPlan, StartRule,
-    WeekendError, WeekendPlan, WeekendStamp, WindowRule,
+    GridRef, GridSource, LockAt, ProcedurePlan, ReversedGrid, SCHEMA_VERSION, SegmentPlan,
+    SessionPlan, SetupPlan, SetupPolicy, StartRule, WeekendError, WeekendPlan, WeekendStamp,
+    WindowRule,
 };
 pub use presets::{PRESETS, Preset, preset, preset_ids, preset_toml};
 pub use runner::{Runner, RunnerStatus};

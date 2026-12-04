@@ -11,6 +11,7 @@
 
 use vettura_race_control::{CarId, RaceView, SessionConfig, SessionKind};
 
+use crate::format::{StartMode, format_for};
 use crate::outcome::{OutcomeRow, SessionOutcome, reverse_grid};
 use crate::plan::{GridRef, SegmentPlan, SessionPlan, WeekendError, WeekendPlan};
 
@@ -77,6 +78,14 @@ pub struct SessionSetup {
     pub config: SessionConfig,
     /// 发车顺序：正序、倒序、或报名顺序。
     pub grid: Vec<CarId>,
+    /// 编队圈数（已按赛制默认值解析）。
+    pub formation_laps: u32,
+    /// 起步方式（已按赛制默认值解析）。
+    pub start_mode: StartMode,
+    /// 绿灯前灯光延迟，秒。
+    pub lights_delay_s: u32,
+    /// `pit_lane` 起步的放出间隔，秒。
+    pub release_gap_s: u32,
 }
 
 impl SessionSetup {
@@ -247,6 +256,7 @@ impl Weekend {
             .filter(|seconds| *seconds > 0)
             .map(f64::from);
 
+        let defaults = format_for(session.kind);
         Ok(SessionSetup {
             session: session.id.clone(),
             kind: session.kind,
@@ -261,9 +271,31 @@ impl Weekend {
                 kind: session.kind,
                 total_laps,
                 duration_s,
-                standing_start: session.standing_start,
+                // 清单里的 standing_start 是旧字段，显式写了就优先；
+                // 否则用 start_mode 推断（standing 判抢跑）。
+                standing_start: session.standing_start
+                    && session
+                        .procedure
+                        .start_mode
+                        .unwrap_or(defaults.start_mode)
+                        .is_standing(),
             },
             grid,
+            formation_laps: session
+                .procedure
+                .formation_laps
+                .unwrap_or(defaults.formation_laps),
+            start_mode: session.procedure.start_mode.unwrap_or(defaults.start_mode),
+            lights_delay_s: if session.procedure.lights_delay_s > 0 {
+                session.procedure.lights_delay_s
+            } else {
+                3
+            },
+            release_gap_s: if session.procedure.release_gap_s > 0 {
+                session.procedure.release_gap_s
+            } else {
+                2
+            },
         })
     }
 
