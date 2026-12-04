@@ -17,6 +17,7 @@ extends Control
 signal closed
 
 const SafeArea := preload("res://game/safe_area.gd")
+const BuildInfo := preload("res://game/build_info.gd")
 
 @onready var _margin: MarginContainer = %Margin
 @onready var _panel: PanelContainer = %Panel
@@ -47,6 +48,12 @@ const SafeArea := preload("res://game/safe_area.gd")
 @onready var _hud_option: OptionButton = %HudOption
 @onready var _tabs: TabContainer = $Margin/Center/Panel/PanelMargin/Body/Tabs
 @onready var _input_box: VBoxContainer = %InputBox
+@onready var _build_title: Label = %BuildTitle
+@onready var _build_rows: GridContainer = %BuildRows
+@onready var _build_note: Label = %BuildNote
+@onready var _log_path_label: Label = %LogPathLabel
+@onready var _export_button: Button = %ExportButton
+@onready var _export_note: Label = %ExportNote
 @onready var _reset_button: Button = %ResetButton
 @onready var _apply_button: Button = %ApplyButton
 @onready var _close_button: Button = %CloseButton
@@ -108,6 +115,8 @@ func _ready() -> void:
 	RenderQuality.adaptive_changed.connect(_on_adaptive_changed)
 	I18n.language_changed.connect(_on_language_changed)
 	_apply_tab_titles()
+	_fill_about_tab()
+	_export_button.pressed.connect(_on_export_diagnostics)
 	# 弹窗出现时把键盘焦点收到“完成”键，手柄/键盘用户可直接操作。
 	_apply_button.grab_focus()
 
@@ -256,7 +265,9 @@ func _fill_hud_option() -> void:
 func _apply_tab_titles() -> void:
 	if _tabs == null:
 		return
-	var titles := ["音频", "画面", "界面", "车库", "驾驶", "输入"]
+	# 顺序必须和 `.tscn` 里 Tabs 的子节点顺序一致；新增页要两边一起改，
+	# 否则会张冠李戴（这个数组和场景是硬绑定的，别指望自动推导）。
+	var titles := ["音频", "画面", "界面", "车库", "驾驶", "输入", "关于"]
 	for index in mini(titles.size(), _tabs.get_tab_count()):
 		_tabs.set_tab_title(index, I18n.t(String(titles[index])))
 
@@ -264,6 +275,7 @@ func _apply_tab_titles() -> void:
 func _on_language_changed(_locale: String) -> void:
 	_syncing = true
 	_apply_tab_titles()
+	_fill_about_tab()
 	_fill_language_option()
 	_fill_camera_option()
 	_fill_hud_option()
@@ -358,6 +370,104 @@ func _refresh_labels() -> void:
 	_garage_hint.text = I18n.t("当前车库模组：\n%s", [mod_path])
 	_refresh_adaptive_label()
 	_refresh_display_hint()
+
+
+# ---------------------------------------------------------------- 关于页
+
+## 「关于」页：构建信息 + 诊断入口。
+##
+## 大厅右下角那个构建戳只在 dev 显示，所以 release 玩家想确认"我装的是哪版"
+## 只能来这里——这一页必须够全：版本、构建时间、提交、分支、引擎、运行环境。
+func _fill_about_tab() -> void:
+	if _build_rows == null:
+		return
+	_build_title.text = I18n.t("构建信息")
+	for child in _build_rows.get_children():
+		child.queue_free()
+	for row: Array in BuildInfo.about_rows():
+		var name_label := Label.new()
+		name_label.text = I18n.t(String(row[0]))
+		name_label.add_theme_color_override("font_color", Color(0.62, 0.69, 0.80))
+		name_label.add_theme_font_size_override("font_size", 16)
+		_build_rows.add_child(name_label)
+		var value_label := Label.new()
+		value_label.text = String(row[1])
+		value_label.add_theme_font_size_override("font_size", 16)
+		_build_rows.add_child(value_label)
+
+	if BuildInfo.is_dev():
+		_build_note.text = I18n.t("开发构建：日志强制开启、大厅显示构建戳，方便收集问题现场。")
+	else:
+		_build_note.text = I18n.t("正式构建：日志默认只记录错误，可在 user://log.cfg 调整。")
+
+	var log_dir := I18n.t("未启用")
+	if ClassDB.class_exists("VetturaLogger"):
+		log_dir = VetturaLogger.new().log_dir()
+	_log_path_label.text = I18n.t("日志目录：%s", [log_dir])
+	_export_button.text = I18n.t("导出诊断包")
+
+
+## 把本次会话的日志目录打成 zip 放到桌面。
+##
+## 志愿者报障时"把日志发我"这句话的完成率极低——不是不愿意，是找不到
+## `user://logs` 在哪。所以这一步必须是一键的。
+func _on_export_diagnostics() -> void:
+	var source := ""
+	if ClassDB.class_exists("VetturaLogger"):
+		source = ProjectSettings.globalize_path(VetturaLogger.new().log_dir())
+	var target_dir := OS.get_system_dir(OS.SYSTEM_DIR_DESKTOP)
+	if target_dir.is_empty() or not DirAccess.dir_exists_absolute(target_dir):
+		target_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	if target_dir.is_empty():
+		target_dir = ProjectSettings.globalize_path("user://")
+	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
+	var target := "%s/vettura-diagnostics-%s.zip" % [target_dir, stamp]
+	var count := _zip_dir(source, target)
+	if count < 0:
+		_export_note.text = I18n.t("导出失败，请手动打包：%s", [source])
+		Log.ui_error("导出诊断包失败：%s" % source)
+		return
+	_export_note.text = I18n.t("已导出 %d 个文件：%s", [count, target])
+	Log.info("诊断包已导出：%s（%d 个文件）" % [target, count], "core")
+
+
+## 递归打包一个目录；返回打包的文件数，失败返回 -1。
+static func _zip_dir(source: String, target: String) -> int:
+	if source.is_empty() or not DirAccess.dir_exists_absolute(source):
+		return -1
+	var packer := ZIPPacker.new()
+	if packer.open(target) != OK:
+		return -1
+	var count := _zip_walk(packer, source, "")
+	packer.close()
+	return count
+
+
+static func _zip_walk(packer: ZIPPacker, root: String, relative: String) -> int:
+	var dir := DirAccess.open(root.path_join(relative) if relative != "" else root)
+	if dir == null:
+		return 0
+	var count := 0
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if entry.begins_with("."):
+			entry = dir.get_next()
+			continue
+		var rel := entry if relative == "" else relative.path_join(entry)
+		if dir.current_is_dir():
+			count += _zip_walk(packer, root, rel)
+		else:
+			var bytes := FileAccess.get_file_as_bytes(root.path_join(rel))
+			if bytes.size() > 0:
+				# `start_file` 会隐式结束上一个条目，Godot 4.7 的 ZIPPacker
+				# 没有单独的 `end_file`。
+				packer.start_file(rel)
+				packer.write_file(bytes)
+				count += 1
+		entry = dir.get_next()
+	dir.list_dir_end()
+	return count
 
 
 func _refresh_adaptive_label() -> void:

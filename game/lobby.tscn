@@ -239,14 +239,31 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 20
 text = "退出"
 
-[node name="Hint" type="Label" parent="UI/Root/Margin/Layout"]
+[node name="HintRow" type="HBoxContainer" parent="UI/Root/Margin/Layout"]
 layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Hint" type="Label" parent="UI/Root/Margin/Layout/HintRow"]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.9)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.6)
 theme_override_constants/shadow_offset_x = 1
 theme_override_constants/shadow_offset_y = 1
 theme_override_font_sizes/font_size = 15
 text = "拖动画面旋转镜头 · 滚轮缩放 · 车库与车辆都可以随时替换"
+horizontal_alignment = 2
+
+[node name="BuildStamp" type="Label" parent="UI/Root/Margin/Layout/HintRow"]
+unique_name_in_owner = true
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.55, 0.62, 0.72, 0.85)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.6)
+theme_override_constants/shadow_offset_x = 1
+theme_override_constants/shadow_offset_y = 1
+theme_override_font_sizes/font_size = 13
 horizontal_alignment = 2
 
 [node name="Loading" type="Control" parent="UI/Root"]

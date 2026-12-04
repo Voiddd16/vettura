@@ -13,6 +13,7 @@ extends Node3D
 ## 场景包围盒中心。
 
 const SafeArea := preload("res://game/safe_area.gd")
+const BuildInfo := preload("res://game/build_info.gd")
 const GarageMod := preload("res://game/garage_mod.gd")
 
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
@@ -51,7 +52,8 @@ const SPAWN_MARKERS := [
 @onready var _loading: Control = %Loading
 @onready var _loading_bar: ProgressBar = %LoadingBar
 @onready var _loading_label: Label = %LoadingLabel
-@onready var _hint: Label = $UI/Root/Margin/Layout/Hint
+@onready var _hint: Label = $UI/Root/Margin/Layout/HintRow/Hint
+@onready var _build_stamp: Label = $UI/Root/Margin/Layout/HintRow/BuildStamp
 
 var _garage_node: Node3D
 var _car_node: Node3D
@@ -91,6 +93,7 @@ var _root_prompted := false
 
 func _ready() -> void:
 	Log.set_phase("lobby")
+	_apply_build_stamp()
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_apply_safe_area)
 	_drive_button.pressed.connect(_on_drive_pressed)
@@ -816,6 +819,18 @@ func _on_language_changed(_locale: String) -> void:
 	_update_device_hint()
 	_update_info()
 	_refresh_drive_button()
+
+
+## 构建戳：只有 dev 构建显示（志愿者截图/录屏报 bug 时，画面角落自带版本凭据）。
+##
+## 节点常驻、只改 `visible`：`lobby.tscn` 只有一份，不能给两种 flavor 各导一套
+## 场景；release 下它不可见，视觉和以前完全一致。
+func _apply_build_stamp() -> void:
+	if _build_stamp == null:
+		return
+	_build_stamp.visible = BuildInfo.is_dev()
+	if _build_stamp.visible:
+		_build_stamp.text = BuildInfo.stamp_text()
 
 
 func _update_device_hint() -> void:

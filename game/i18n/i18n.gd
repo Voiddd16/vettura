@@ -487,6 +487,28 @@ const EN := {
 	"模组根目录已设为：%s": "Mods root set to: %s",
 	"模组目录：%s": "Mods folder: %s",
 
+	# ------------------------------------------------------------ 关于 / 构建
+	"关于": "About",
+	"构建信息": "Build",
+	"版本": "Version",
+	"构建风味": "Flavor",
+	"构建时间": "Built",
+	"提交": "Commit",
+	"分支": "Branch",
+	"工作区未提交": "Uncommitted changes",
+	"引擎": "Engine",
+	"运行环境": "Runtime",
+	"诊断": "Diagnostics",
+	"未启用": "Disabled",
+	"日志目录：%s": "Log folder: %s",
+	"导出诊断包": "Export diagnostics",
+	"已导出 %d 个文件：%s": "Exported %d files: %s",
+	"导出失败，请手动打包：%s": "Export failed. Please zip this folder manually: %s",
+	"开发构建：日志强制开启、大厅显示构建戳，方便收集问题现场。":
+			"Development build: logging is forced on and the lobby shows a build stamp so problems can be traced.",
+	"正式构建：日志默认只记录错误，可在 user://log.cfg 调整。":
+			"Release build: only errors are logged by default. Adjust it in user://log.cfg.",
+
 	# ------------------------------------------------------------ 其他
 	"车模库": "Car Library",
 }

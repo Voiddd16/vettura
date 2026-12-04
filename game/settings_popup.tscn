@@ -474,6 +474,66 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 10
 
+[node name="关于" type="ScrollContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs"]
+visible = false
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="AboutBox" type="VBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 12
+
+[node name="BuildTitle" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "构建信息"
+
+[node name="BuildRows" type="GridContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/h_separation = 28
+theme_override_constants/v_separation = 8
+columns = 2
+
+[node name="BuildNote" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.66, 0.72, 0.82, 1)
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 2
+
+[node name="LogTitle" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "诊断"
+
+[node name="LogPathLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.66, 0.72, 0.82, 1)
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 2
+
+[node name="ExportRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="ExportButton" type="Button" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox/ExportRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(160, 44)
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "导出诊断包"
+
+[node name="ExportNote" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/关于/AboutBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 2
+
 [node name="Footer" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body"]
 layout_mode = 2
 theme_override_constants/separation = 12
