@@ -15,10 +15,12 @@
 pub mod car;
 pub mod error;
 pub mod physics_mapping;
+pub mod setup;
 pub mod track;
 
 pub use car::{CarData, CarFolder, DataSource};
 pub use error::{AssetError, Result};
+pub use setup::{SetupItem, setup_items, setup_items_from_text, tyre_compounds};
 pub use track::{
     DEFAULT_SPAWN_SPACING_M, SPAWN_CLEARANCE_HEIGHT_M, SPAWN_CLEARANCE_RADIUS_M,
     SPAWN_MAX_HEIGHT_VARIATION_M, SPAWN_MAX_LINE_HEIGHT_M, SPAWN_MAX_SLOPE, SPAWN_SNAP_RADIUS_M,
