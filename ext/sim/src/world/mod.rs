@@ -832,24 +832,16 @@ impl WorldBody {
         }
     }
 
-    /// 导入一份赛规文件（绝对路径、`res://`、`user://` 都行），落到
-    /// `<软件根目录>/config/rulesets/<id>.toml`（没有根目录时落 `user://`）。
+    /// 导入一份赛规：`source` 可以是**整个赛规包目录**（`ruleset.toml` + Lua）
+    /// 或单个 `.toml`。落到 `<软件根目录>/config/rulesets/<id>/`。
     ///
-    /// 与 [`Self::import_weekend`] 对称：移动端从系统选择器里挑一个 `.toml`
-    /// 就能装进来，不必让用户自己去翻目录。
+    /// 返回 false 有两种情况，warn 里能分清：格式不合法 / 导入成功但带 Lua
+    /// 脚本（当前版本没有脚本运行时，选中会被拒绝加载）。
     #[func]
     pub fn import_ruleset(&mut self, source: GString) -> bool {
-        let path = native_path(&source);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) => {
-                godot_warn!("WorldBody.import_ruleset: 读不到 {path}：{error}");
-                return false;
-            }
-        };
-        match ruleset::install(&text) {
+        match ruleset::install_from_path(&source) {
             Ok(id) => {
-                godot_print!("WorldBody: ruleset `{id}` imported from {path}");
+                godot_print!("WorldBody: ruleset `{id}` imported");
                 true
             }
             Err(error) => {
@@ -1148,6 +1140,11 @@ impl WorldBody {
         })
     }
 
+    /// 全部可用赛规 id：内置 + `config/rulesets/<id>/`（也认摊平的 `<id>.toml`）。
+    ///
+    /// 注意这是**装了哪些**，不是**哪些能用**：带 Lua 脚本的包、id 与目录名不一致
+    /// 的包都会出现在这里，选中时由 [`Self::set_race_ruleset`] 报出具体原因。
+    /// 藏起来只会让人不知道"我明明放进去了"。
     #[func]
     pub fn race_rulesets(&self) -> PackedStringArray {
         PackedStringArray::from(
