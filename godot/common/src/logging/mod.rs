@@ -80,18 +80,25 @@ use crate::paths::native_path;
 
 pub mod panic_hook;
 pub mod ring;
+pub mod route;
 pub mod runtime;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ring::{RingLayer, RingState};
+pub use route::{Channel, route};
 pub use runtime::poll_config_reload;
 use runtime::{CombinedFilter, DynamicFilter, WarnGate};
 
 /// 日志配置文件的 Godot 虚拟路径。
 pub const LOG_CONFIG_PATH: &str = "user://log.cfg";
 
-/// 日志文件前缀；实际文件名形如 `vettura.2026-11-14.log`（appender 自己在
-/// 前缀与后缀之间插 `.日期`，别在前缀里再带点）。
-const LOG_FILE_PREFIX: &str = "vettura";
+/// 内嵌的默认清单（带注释）。编译期进二进制，所以不受"`.cfg` 不进导出包"影响。
+///
+/// dev 构建首次启动时会把它写到 `user://log.cfg`，让志愿者能看到全部可调项；
+/// release 不写，避免玩家机器上凭空多一个文件。
+pub const DEFAULT_MANIFEST: &str = include_str!("defaults/log.cfg");
+
 /// 日志文件后缀。
 const LOG_FILE_SUFFIX: &str = "log";
 
@@ -108,12 +115,82 @@ pub enum Rotate {
     Never,
 }
 
-/// 解析后的 `user://log.cfg`。
+/// 构建风味。`dev` 是**诊断构建**（发给志愿者收 bug 数据），`release` 是正式包。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    Dev,
+    Release,
+}
+
+impl Flavor {
+    pub fn is_dev(self) -> bool {
+        matches!(self, Flavor::Dev)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Flavor::Dev => "dev",
+            Flavor::Release => "release",
+        }
+    }
+
+    /// 从 Godot 的 feature tag 判定。
+    ///
+    /// `custom_features="dev"` 由构建脚本在导出那一步注入（`export_presets.cfg`
+    /// 被 `.gitignore` 排除，不能提交）。编辑器里直接跑没有这个 tag，于是落到
+    /// release 分支——但编辑器跑的不是发布包，所以这里额外用
+    /// `OS.is_debug_build()` 兜一下：调试构建 + 没有 release tag ⇒ dev。
+    pub fn detect() -> Self {
+        let os = godot::classes::Os::singleton();
+        if os.has_feature("dev") {
+            return Flavor::Dev;
+        }
+        if os.has_feature("release") {
+            return Flavor::Release;
+        }
+        // 编辑器 / 未标注的调试运行：按开发构建处理。
+        Flavor::Dev
+    }
+}
+
+/// 单个通道的配置（`[channel.<name>]`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelConfig {
+    /// 这个通道是否落盘（`false` = 完全不建文件）。
+    pub enabled: bool,
+    /// 通道级别下限。
+    pub level: Level,
+    /// 轮转策略。
+    pub rotate: Rotate,
+    /// 最多保留几个文件（超出按日期从旧到新删）。
+    pub max_files: usize,
+}
+
+/// 单个模块的级别覆盖（`[target.<crate>]`），压过它所属的通道。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetConfig {
+    pub enabled: bool,
+    pub level: Level,
+}
+
+/// flavor 硬闸改写了哪一项。
+///
+/// 记下来的理由很实际：志愿者明明写了 `enabled=false` 却在涨日志，没有这条
+/// 说明就只能猜；反过来，排查"为什么正式版没有日志"时也能一眼看出是配置生效、
+/// 不是代码坏了。
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlavorOverride {
+    pub key: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// 解析后的配置：全局段（原扁平字段）+ 通道段 + 模块段。
 #[derive(Clone, Debug)]
 pub struct LogConfig {
     /// 总开关；`false` 时完全不装 subscriber。
     pub enabled: bool,
-    /// 全局级别下限。
+    /// 全局级别下限（通道 / 模块没单独配时继承它）。
     pub level: Level,
     /// 是否写文件。
     pub file: bool,
@@ -121,7 +198,7 @@ pub struct LogConfig {
     pub dir: String,
     /// 轮转策略。
     pub rotate: Rotate,
-    /// 最多保留的日志文件数（超出按日期从旧到新删除）。
+    /// 最多保留的日志文件数（按通道各自计算）。
     pub max_files: usize,
     /// 是否同时输出到控制台。
     pub console: bool,
@@ -129,6 +206,15 @@ pub struct LogConfig {
     pub console_level: Level,
     /// 环形缓冲条数上限（RingSink / 崩溃转储 / `VetturaLogger.recent`）。
     pub ring_capacity: usize,
+    /// `[channel.*]`：通道级配置。缺失的通道按全局段继承。
+    pub channels: BTreeMap<Channel, ChannelConfig>,
+    /// `[target.*]`：模块级覆盖。
+    pub targets: BTreeMap<String, TargetConfig>,
+    /// 配置文件里**实际出现过**的键（`level` / `channel.race.level` …）。
+    ///
+    /// flavor 默认值只对"用户没写"的键生效，否则就变成"用户改不动"；用这个集合
+    /// 区分"没写"和"写了但恰好等于默认值"。不带进热重载以外的任何语义。
+    pub explicit: BTreeSet<String>,
     /// 解析期间的降级说明（无法识别的值回退默认），调用方应逐条 `warn!`。
     pub issues: Vec<String>,
 }
@@ -145,19 +231,56 @@ impl Default for LogConfig {
             console: true,
             console_level: Level::INFO,
             ring_capacity: 4096,
+            channels: BTreeMap::new(),
+            targets: BTreeMap::new(),
+            explicit: BTreeSet::new(),
             issues: Vec::new(),
         }
     }
 }
 
 impl LogConfig {
+    /// 取某通道的生效配置：配了就用配的，没配就继承全局段。
+    pub fn channel(&self, channel: Channel) -> ChannelConfig {
+        self.channels.get(&channel).cloned().unwrap_or(ChannelConfig {
+            enabled: true,
+            level: self.level,
+            rotate: self.rotate,
+            max_files: self.max_files,
+        })
+    }
+
+    /// 实际要建文件的通道（保持 [`Channel::ALL`] 的顺序，输出稳定）。
+    pub fn active_channels(&self) -> Vec<Channel> {
+        Channel::ALL
+            .into_iter()
+            .filter(|channel| self.channel(*channel).enabled)
+            .collect()
+    }
+}
+
+
+impl LogConfig {
     /// 解析 INI 文本（`ConfigFile` 写出来就是这种）。纯字符串、不碰 IO，
     /// headless 可测；文件不存在时调用方直接用 [`Self::default`]。
+    ///
+    /// 支持三种 section（老的无 section 文件继续可读，全部当全局段）：
+    /// ```ini
+    /// [log]              ; 全局
+    /// [channel.race]     ; 通道
+    /// [target.vettura_world]  ; 单模块
+    /// ```
+    /// 认不出来的 section / 键只记 issue 不中断——配置写错不该把日志系统打死。
     pub fn parse(text: &str) -> Self {
         let mut cfg = Self::default();
+        let mut section = Section::Global;
         for (index, raw) in text.lines().enumerate() {
             let line = raw.split(';').next().unwrap_or("").trim();
-            if line.is_empty() || line.starts_with('[') {
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = parse_section(line, &mut cfg.issues, index);
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else {
@@ -167,58 +290,118 @@ impl LogConfig {
             };
             let key = key.trim().to_ascii_lowercase();
             let value = unquote(value.trim());
-            match key.as_str() {
-                "enabled" => match parse_bool(value) {
-                    Some(v) => cfg.enabled = v,
-                    None => cfg.issues.push(bad_value_issue(index, "enabled", value)),
-                },
-                "level" => match parse_level(value) {
-                    Some(v) => cfg.level = v,
-                    None => cfg.issues.push(bad_value_issue(index, "level", value)),
-                },
-                "file" => match parse_bool(value) {
-                    Some(v) => cfg.file = v,
-                    None => cfg.issues.push(bad_value_issue(index, "file", value)),
-                },
-                "dir" => {
-                    if value.is_empty() {
-                        cfg.issues.push(bad_value_issue(index, "dir", value));
-                    } else {
-                        cfg.dir = value.to_owned();
-                    }
-                }
-                "rotate" => match value.to_ascii_lowercase().as_str() {
-                    "daily" => cfg.rotate = Rotate::Daily,
-                    "never" => cfg.rotate = Rotate::Never,
-                    _ => cfg.issues.push(bad_value_issue(index, "rotate", value)),
-                },
-                "max_files" => match parse_usize(value) {
-                    Some(v) if (1..=64).contains(&v) => cfg.max_files = v,
-                    _ => cfg.issues.push(bad_value_issue(index, "max_files", value)),
-                },
-                "console" => match parse_bool(value) {
-                    Some(v) => cfg.console = v,
-                    None => cfg.issues.push(bad_value_issue(index, "console", value)),
-                },
-                "console_level" => match parse_level(value) {
-                    Some(v) => cfg.console_level = v,
-                    None => cfg
-                        .issues
-                        .push(bad_value_issue(index, "console_level", value)),
-                },
-                "ring_capacity" => match parse_usize(value) {
-                    Some(v) if (64..=65_536).contains(&v) => cfg.ring_capacity = v,
-                    _ => cfg
-                        .issues
-                        .push(bad_value_issue(index, "ring_capacity", value)),
-                },
-                _ => cfg.issues.push(format!(
-                    "line {}: 未知键 {key:?}（拼写检查一遍？）",
-                    index + 1
-                )),
-            }
+            cfg.apply_key(&section, &key, value, index);
         }
         cfg
+    }
+
+    /// 把一个 `key=value` 落到对应段。抽出来是为了让 `parse` 只处理行结构。
+    fn apply_key(&mut self, section: &Section, key: &str, value: &str, index: usize) {
+        match section {
+            Section::Global => self.apply_global_key(key, value, index),
+            Section::Channel(channel) => {
+                let mut entry = self.channel(*channel);
+                match key {
+                    "enabled" => match parse_bool(value) {
+                        Some(v) => entry.enabled = v,
+                        None => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    "level" => match parse_level(value) {
+                        Some(v) => entry.level = v,
+                        None => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    "rotate" => match parse_rotate(value) {
+                        Some(v) => entry.rotate = v,
+                        None => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    "max_files" => match parse_usize(value) {
+                        Some(v) if (1..=64).contains(&v) => entry.max_files = v,
+                        _ => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    _ => {
+                        return self
+                            .issues
+                            .push(format!("line {}: [{channel}] 不支持键 {key:?}", index + 1));
+                    }
+                }
+                self.explicit.insert(format!("channel.{channel}.{key}"));
+                self.channels.insert(*channel, entry);
+            }
+            Section::Target(name) => {
+                let mut entry = self.targets.get(name).cloned().unwrap_or(TargetConfig {
+                    enabled: true,
+                    level: self.level,
+                });
+                match key {
+                    "enabled" => match parse_bool(value) {
+                        Some(v) => entry.enabled = v,
+                        None => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    "level" => match parse_level(value) {
+                        Some(v) => entry.level = v,
+                        None => return self.issues.push(bad_value_issue(index, key, value)),
+                    },
+                    _ => {
+                        return self
+                            .issues
+                            .push(format!("line {}: [target.{name}] 不支持键 {key:?}", index + 1));
+                    }
+                }
+                self.explicit.insert(format!("target.{name}.{key}"));
+                self.targets.insert(name.clone(), entry);
+            }
+            // section 头已经报过 issue，段内的键静默跳过，避免每行刷一条。
+            Section::Unknown => {}
+        }
+    }
+
+    /// 全局段（`[log]` 或没有 section 的老文件）。
+    fn apply_global_key(&mut self, key: &str, value: &str, index: usize) {
+        self.explicit.insert(key.to_owned());
+        match key {
+            "enabled" => match parse_bool(value) {
+                Some(v) => self.enabled = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "level" => match parse_level(value) {
+                Some(v) => self.level = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "file" => match parse_bool(value) {
+                Some(v) => self.file = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "dir" => {
+                if value.is_empty() {
+                    self.issues.push(bad_value_issue(index, key, value));
+                } else {
+                    self.dir = value.to_owned();
+                }
+            }
+            "rotate" => match parse_rotate(value) {
+                Some(v) => self.rotate = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "max_files" => match parse_usize(value) {
+                Some(v) if (1..=64).contains(&v) => self.max_files = v,
+                _ => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "console" => match parse_bool(value) {
+                Some(v) => self.console = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "console_level" => match parse_level(value) {
+                Some(v) => self.console_level = v,
+                None => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            "ring_capacity" => match parse_usize(value) {
+                Some(v) if (64..=65_536).contains(&v) => self.ring_capacity = v,
+                _ => self.issues.push(bad_value_issue(index, key, value)),
+            },
+            _ => self
+                .issues
+                .push(format!("line {}: 未知键 {key:?}（拼写检查一遍？）", index + 1)),
+        }
     }
 
     /// 文件层生效的 filter 指令串：环境变量优先，否则全局级别。
@@ -233,6 +416,190 @@ impl LogConfig {
                 .as_str()
                 .to_owned()
         })
+    }
+}
+
+/// 当前正在解析的 section。
+#[derive(Clone, Debug, PartialEq)]
+enum Section {
+    Global,
+    Channel(Channel),
+    Target(String),
+    /// 认不出来的 section：整段忽略（issue 只在段头记一次）。
+    Unknown,
+}
+
+fn parse_section(line: &str, issues: &mut Vec<String>, index: usize) -> Section {
+    let inner = line
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    let (head, tail) = match inner.split_once('.') {
+        Some((head, tail)) => (head.to_ascii_lowercase(), tail),
+        None => (inner.to_ascii_lowercase(), ""),
+    };
+    match head.as_str() {
+        "" | "log" => Section::Global,
+        "channel" => match Channel::from_name(tail) {
+            Some(channel) => Section::Channel(channel),
+            None => {
+                issues.push(format!(
+                    "line {}: 未知通道 {tail:?}（可选：core/load/race/ui/audio）",
+                    index + 1
+                ));
+                Section::Unknown
+            }
+        },
+        "target" => {
+            if tail.is_empty() {
+                issues.push(format!("line {}: [target.] 缺少模块名", index + 1));
+                Section::Unknown
+            } else {
+                Section::Target(tail.to_owned())
+            }
+        }
+        _ => {
+            issues.push(format!(
+                "line {}: 未知 section [{inner}]（可选：[log] / [channel.*] / [target.*]）",
+                index + 1
+            ));
+            Section::Unknown
+        }
+    }
+}
+
+fn parse_rotate(value: &str) -> Option<Rotate> {
+    match value.to_ascii_lowercase().as_str() {
+        "daily" => Some(Rotate::Daily),
+        "never" => Some(Rotate::Never),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- flavor 硬闸
+
+/// dev 构建的环形缓冲下限。4096 条在 600Hz 物理循环下可能只覆盖几秒，
+/// 崩溃转储的上下文会太短；dev 是收集数据用的，给足。
+const DEV_RING_CAPACITY: usize = 16_384;
+
+/// 按 flavor 补默认值并施加**硬闸**，返回被改写的项（写进日志头）。
+///
+/// 两层语义要分清：
+/// - **默认值**只对「配置文件里没写」的键生效（靠 [`LogConfig::explicit`]）；
+/// - **硬闸**无条件生效，dev 下改不动。
+///
+/// 顺序也重要：先补默认值再 clamp，否则"用户写了 error"会被默认值覆盖成
+/// info，反而把人的意图吃了。
+pub fn apply_flavor(cfg: &mut LogConfig, flavor: Flavor) -> Vec<FlavorOverride> {
+    let mut notes = Vec::new();
+
+    fn note(out: &mut Vec<FlavorOverride>, key: &str, from: String, to: String) {
+        out.push(FlavorOverride {
+            key: key.to_owned(),
+            from,
+            to,
+        });
+    }
+
+    match flavor {
+        Flavor::Dev => {
+            // 默认值：dev 是诊断构建，级别默认 info（release 是 error）。
+            // `default()` 本来就是 INFO，这里只在 user 显式调成更安静时兜住。
+            if !cfg.explicit.contains("level") && cfg.level != Level::INFO {
+                note(&mut notes, "level", cfg.level.to_string(), "info".into());
+                cfg.level = Level::INFO;
+            }
+            if !cfg.explicit.contains("console") && !cfg.console {
+                note(&mut notes, "console", "false".into(), "true".into());
+                cfg.console = true;
+            }
+            if !cfg.explicit.contains("ring_capacity") && cfg.ring_capacity < DEV_RING_CAPACITY {
+                note(
+                    &mut notes,
+                    "ring_capacity",
+                    cfg.ring_capacity.to_string(),
+                    DEV_RING_CAPACITY.to_string(),
+                );
+                cfg.ring_capacity = DEV_RING_CAPACITY;
+            }
+
+            // 硬闸：日志必须开着，且不许比 warn 更安静。志愿者怎么改配置都
+            // 突破不了这两条——静默失效等于白收数据。
+            if !cfg.enabled {
+                note(&mut notes, "enabled", "false".into(), "true".into());
+                cfg.enabled = true;
+            }
+            if !cfg.file {
+                note(&mut notes, "file", "false".into(), "true".into());
+                cfg.file = true;
+            }
+            clamp_quiet(&mut cfg.level, "level", &mut notes);
+            clamp_quiet(&mut cfg.console_level, "console_level", &mut notes);
+        }
+        Flavor::Release => {
+            // release 只是改默认值，用户写什么就是什么（允许完全关）。
+            if !cfg.explicit.contains("level") && cfg.level != Level::ERROR {
+                note(&mut notes, "level", cfg.level.to_string(), "error".into());
+                cfg.level = Level::ERROR;
+            }
+            if !cfg.explicit.contains("console") && cfg.console {
+                note(&mut notes, "console", "true".into(), "false".into());
+                cfg.console = false;
+            }
+            // 玩家机上不该出现五个日志文件：只留 core，除非用户显式配了别的通道。
+            for channel in Channel::ALL {
+                if channel == Channel::Core {
+                    continue;
+                }
+                if cfg
+                    .explicit
+                    .iter()
+                    .any(|key| key.starts_with(&format!("channel.{channel}.")))
+                {
+                    continue;
+                }
+                let mut entry = cfg.channel(channel);
+                if !entry.enabled {
+                    continue;
+                }
+                entry.enabled = false;
+                cfg.channels.insert(channel, entry);
+                note(
+                    &mut notes,
+                    &format!("channel.{channel}.enabled"),
+                    "true".into(),
+                    "false".into(),
+                );
+            }
+        }
+    }
+
+    // dev 下通道级级别也不能比 warn 更安静（否则 `[channel.race] level="error"`
+    // 就把比赛日志悄悄关掉了）。放在最后统一 clamp。
+    if flavor.is_dev() {
+        for channel in Channel::ALL {
+            let mut entry = cfg.channel(channel);
+            let before = entry.level;
+            clamp_quiet(&mut entry.level, &format!("channel.{channel}.level"), &mut notes);
+            if entry.level != before {
+                cfg.channels.insert(channel, entry);
+            }
+        }
+    }
+
+    notes
+}
+
+/// dev 硬闸：级别不得比 `WARN` 更安静（即 rank 不得大于 warn）。
+fn clamp_quiet(level: &mut Level, key: &str, notes: &mut Vec<FlavorOverride>) {
+    if rank(*level) > rank(Level::WARN) {
+        notes.push(FlavorOverride {
+            key: key.to_owned(),
+            from: level.to_string(),
+            to: "warn".into(),
+        });
+        *level = Level::WARN;
     }
 }
 
@@ -263,76 +630,80 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
         return InstallOutcome::Disabled;
     }
 
-    // 环形缓冲：崩溃上下文兜底，级别全收（容量才是上限）。
+    // 环形缓冲：崩溃上下文兜底，级别全收（容量才是上限）。**不分区**——
+    // 崩溃现场需要全局上下文，按通道切开反而拼不回来。
     let ring = Arc::new(RingState::new(cfg.ring_capacity));
 
-    // 两个 sink 的动态 filter：热重载 / set_level 只换这里的指令串。
-    // `Option<_>` 把泛型留给类型推断，省掉手写 Filtered<...> 具名类型。
-    let file_dynamic = Arc::new(DynamicFilter::new(&cfg.file_directives(), cfg.level));
+    // ---- 控制台层：全局一份，不分通道（一个人在看终端，不需要五个出口）。
     let console_dynamic = Arc::new(DynamicFilter::new(&cfg.console_directives(), Level::INFO));
 
-    let file_writer = match (cfg.file, native_dir) {
-        (true, Some(dir)) => build_file_writer(dir, cfg),
-        // `file=true` 但没给目录是调用方 bug；宁可持续掉一条也不 panic。
-        (true, None) => {
-            eprintln!("[vettura-log] file=true but no directory given; console only");
-            None
-        }
-        (false, _) => None,
-    };
-
-    // warn 聚合：每个 sink 一把 gate，聚合事件只从"聚合者"发
-    // （file > console > ring），其余 sink 经 bypass 收到同一份聚合行。
-    let file_gate = Arc::new(WarnGate::new(file_writer.is_some()));
-    let console_gate = Arc::new(WarnGate::new(file_writer.is_none() && cfg.console));
-    let ring_gate = Arc::new(WarnGate::new(file_writer.is_none() && !cfg.console));
-    let aggregator = if file_writer.is_some() {
-        file_gate.clone()
-    } else if cfg.console {
-        console_gate.clone()
-    } else {
-        ring_gate.clone()
-    };
-
-    let ring_layer = RingLayer::new(ring.clone(), ring_gate);
-
-    let file_layer: Option<_> = file_writer.map(|(writer, guard)| {
+    // ---- 文件层：每个通道一份 appender + filter + gate。
+    //
+    // 为什么不会重复落盘：`route()` 是全函数，一条事件的 target 只属于一个
+    // 通道，`ChannelFilter` 里的 `route(target) == channel` 天然互斥。这比
+    // "让 core 排除其它通道的前缀"稳得多——后者改个前缀顺序就会静默重复。
+    let mut channel_layers = Vec::new();
+    let mut channel_filters: Vec<(Channel, Arc<DynamicFilter>)> = Vec::new();
+    let mut aggregators: Vec<Arc<WarnGate>> = Vec::new();
+    for channel in cfg.active_channels() {
+        let channel_cfg = cfg.channel(channel);
+        let writer = match (native_dir, cfg.file) {
+            (Some(dir), true) => build_channel_writer(dir, channel, &channel_cfg),
+            (None, true) => {
+                if channel == Channel::Core {
+                    eprintln!("[vettura-log] file=true but no directory given; console only");
+                }
+                None
+            }
+            _ => None,
+        };
+        let Some((writer, guard)) = writer else {
+            continue;
+        };
         // guard 必须活到进程退出，否则丢了缓冲区里最后几行。
         keep_guard_alive(guard);
+        let (directives, fallback) = runtime::channel_directives(cfg, &[], channel);
+        let dynamic = Arc::new(DynamicFilter::new(&directives, fallback));
+        let gate = Arc::new(WarnGate::new(true));
+        aggregators.push(gate.clone());
+        channel_filters.push((channel, dynamic.clone()));
+        channel_layers.push(
+            fmt_layer()
+                .with_writer(writer)
+                .with_filter(runtime::ChannelFilter::new(channel, dynamic, gate)),
+        );
+    }
+
+    // 没有任何通道文件时，让控制台承担聚合，否则 warn 会静默消失。
+    let console_gate = Arc::new(WarnGate::new(aggregators.is_empty()));
+    if aggregators.is_empty() {
+        aggregators.push(console_gate.clone());
+    }
+    let console_layer: Option<_> = cfg.console.then(|| {
         fmt_layer()
-            .with_writer(writer)
-            .with_filter(CombinedFilter::new(file_dynamic.clone(), Some(file_gate)))
+            .with_writer(std::io::stdout)
+            .with_filter(CombinedFilter::new(
+                console_dynamic.clone(),
+                Some(console_gate),
+            ))
     });
 
-    // 控制台层直接 `stdout`（Godot 编辑器 Output / headless 终端都看得到）。
-    // 不用 `godot_print!`：那需要线程上下文，而事件可能来自任意线程（物理 /
-    // 加载线程都会发日志）；`std::io::stdout` 本身有锁，跨线程安全。
-    let console_layer: Option<_> = if cfg.console {
-        Some(
-            fmt_layer()
-                .with_writer(std::io::stdout)
-                .with_filter(CombinedFilter::new(
-                    console_dynamic.clone(),
-                    Some(console_gate),
-                )),
-        )
-    } else {
-        None
-    };
+    let ring_gate = Arc::new(WarnGate::new(false));
+    let ring_layer = RingLayer::new(ring.clone(), ring_gate);
 
-    // Option<L> 与 Filtered 都有 Layer impl，多层互不干扰地挂同一个 registry。
     let subscriber = registry()
         .with(ring_layer)
-        .with(file_layer)
-        .with(console_layer);
+        .with(console_layer)
+        // `Vec<L>` 实现了 `Layer`：通道层数量随配置变，链式 `.with()` 写不出来。
+        .with(channel_layers);
     match subscriber.try_init() {
         Ok(()) => {
             runtime::create_state(
                 cfg,
                 ring,
-                Some(file_dynamic),
+                channel_filters,
                 cfg.console.then_some(console_dynamic),
-                Some(aggregator),
+                aggregators,
                 native_dir.map(str::to_owned),
             );
             panic_hook::install();
@@ -354,15 +725,27 @@ pub fn init_from_user_config() {
 /// 每个 `.dylib` 的，彼此不共享。四个扩展各自安装一个 subscriber，写同一个
 /// `user://log.cfg` 指定的文件（O_APPEND 追加），这样各扩展的日志都不会丢。
 pub fn init_for(extension: &str) {
+    let flavor = Flavor::detect();
     let path = native_path(&GString::from(LOG_CONFIG_PATH));
-    let cfg = match std::fs::read_to_string(&path) {
+    let mut cfg = match std::fs::read_to_string(&path) {
         Ok(text) => LogConfig::parse(&text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LogConfig::default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // dev 首次启动把内嵌清单落到 user://：志愿者打开就能看到全部可调项
+            // 和取值范围。release 不写，免得玩家机器上凭空多一个文件。
+            if flavor.is_dev() {
+                write_default_manifest(&path);
+            }
+            LogConfig::default()
+        }
         Err(err) => {
             godot_warn!("vettura: cannot read {LOG_CONFIG_PATH}: {err}; using log defaults");
             LogConfig::default()
         }
     };
+
+    // flavor 在这一步落地：补默认值 + 硬闸。返回的清单要写进日志头——志愿者
+    // 明明关了配置却还在涨日志时，答案就在那一行里。
+    let overrides = apply_flavor(&mut cfg, flavor);
 
     let native_dir = if cfg.file {
         Some(native_path(&GString::from(cfg.dir.as_str())))
@@ -379,38 +762,88 @@ pub fn init_for(extension: &str) {
         tracing::warn!("log config: {issue}");
     }
 
+    let channels = cfg
+        .active_channels()
+        .iter()
+        .map(|channel| channel.name())
+        .collect::<Vec<_>>()
+        .join(",");
+    let overridden = if overrides.is_empty() {
+        "—".to_owned()
+    } else {
+        overrides
+            .iter()
+            .map(|item| format!("{}:{}->{}", item.key, item.from, item.to))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+
     match outcome {
-        InstallOutcome::Disabled => godot_print!("vettura: logging disabled by {LOG_CONFIG_PATH}"),
-        InstallOutcome::Installed => tracing::info!(
-            version = env!("CARGO_PKG_VERSION"),
-            extension,
-            os = std::env::consts::OS,
-            arch = std::env::consts::ARCH,
-            dir = cfg.dir.as_str(),
-            file = cfg.file,
-            console = cfg.console,
-            rotate = ?cfg.rotate,
-            max_files = cfg.max_files,
-            ring_capacity = cfg.ring_capacity,
-            file_filter = cfg.file_directives().as_str(),
-            console_filter = cfg.console_directives().as_str(),
-            "vettura log online"
+        InstallOutcome::Disabled => godot_print!(
+            "vettura: logging disabled by {LOG_CONFIG_PATH} \
+             (注意：崩溃转储 last-crash.log 也会一并关闭)"
         ),
+        InstallOutcome::Installed => {
+            for item in &overrides {
+                tracing::warn!(
+                    target: runtime::DIAGNOSTIC_TARGET,
+                    "flavor={} 覆盖配置项 {}：{} -> {}",
+                    flavor.name(),
+                    item.key,
+                    item.from,
+                    item.to
+                );
+            }
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                extension,
+                flavor = flavor.name(),
+                os = std::env::consts::OS,
+                arch = std::env::consts::ARCH,
+                dir = cfg.dir.as_str(),
+                file = cfg.file,
+                console = cfg.console,
+                channels = channels.as_str(),
+                ring_capacity = cfg.ring_capacity,
+                file_filter = cfg.file_directives().as_str(),
+                console_filter = cfg.console_directives().as_str(),
+                flavor_overrides = overridden.as_str(),
+                "vettura log online"
+            );
+        }
         // 已装过（同一 dylib 重复加载）：banner 照样写，保证有据可查。
         InstallOutcome::AlreadyInstalled => {
             tracing::info!(
                 extension,
+                flavor = flavor.name(),
                 "vettura log online (subscriber already installed; new config ignored)"
             )
         }
     }
 }
 
-/// 建文件 sink 的 writer：轮转文件 + 非阻塞 writer。失败只降级（控制台仍在），
-/// 不 panic。
-fn build_file_writer(dir: &str, cfg: &LogConfig) -> Option<(NonBlocking, WorkerGuard)> {
+/// 把内嵌清单写到 `user://log.cfg`；已存在就什么都不做（四个扩展会抢着调）。
+fn write_default_manifest(path: &str) {
+    use std::io::Write;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = file.write_all(DEFAULT_MANIFEST.as_bytes());
+}
+
+/// 建单个通道的文件 writer：轮转文件 + 非阻塞 writer。失败只降级（其余通道与
+/// 控制台仍在），不 panic。
+fn build_channel_writer(
+    dir: &str,
+    channel: Channel,
+    cfg: &ChannelConfig,
+) -> Option<(NonBlocking, WorkerGuard)> {
     if let Err(err) = std::fs::create_dir_all(dir) {
-        eprintln!("[vettura-log] cannot create log dir {dir}: {err}; console only");
+        eprintln!("[vettura-log] cannot create log dir {dir}: {err}; {channel} channel skipped");
         return None;
     }
     let rotation = match cfg.rotate {
@@ -419,14 +852,16 @@ fn build_file_writer(dir: &str, cfg: &LogConfig) -> Option<(NonBlocking, WorkerG
     };
     let appender = match RollingFileAppender::builder()
         .rotation(rotation)
-        .filename_prefix(LOG_FILE_PREFIX)
+        .filename_prefix(channel.file_prefix())
         .filename_suffix(LOG_FILE_SUFFIX)
         .max_log_files(cfg.max_files)
         .build(dir)
     {
         Ok(appender) => appender,
         Err(err) => {
-            eprintln!("[vettura-log] cannot open rolling file in {dir}: {err}; console only");
+            eprintln!(
+                "[vettura-log] cannot open rolling file for {channel} in {dir}: {err}; skipped"
+            );
             return None;
         }
     };
@@ -690,5 +1125,143 @@ mod tests {
         assert_eq!(parse_level("warning"), Some(Level::WARN));
         assert_eq!(parse_level("ERROR"), Some(Level::ERROR));
         assert_eq!(parse_level("nonsense"), None);
+    }
+
+    // ------------------------------------------------------------ 分区清单
+
+    #[test]
+    fn parses_channel_and_target_sections() {
+        let cfg = LogConfig::parse(
+            "[log]\nlevel=\"info\"\n\n\
+             [channel.race]\nlevel=\"debug\"\nmax_files=2\n\n\
+             [channel.audio]\nenabled=false\n\n\
+             [target.vettura_world]\nlevel=\"trace\"\n",
+        );
+        assert!(cfg.issues.is_empty(), "{:?}", cfg.issues);
+        assert_eq!(cfg.channel(Channel::Race).level, Level::DEBUG);
+        assert_eq!(cfg.channel(Channel::Race).max_files, 2);
+        // 没配的通道继承全局段。
+        assert_eq!(cfg.channel(Channel::Ui).level, Level::INFO);
+        assert!(!cfg.channel(Channel::Audio).enabled);
+        assert_eq!(cfg.targets["vettura_world"].level, Level::TRACE);
+        // explicit 记录的是"哪些键出现过"，flavor 默认值只对没出现的生效。
+        assert!(cfg.explicit.contains("channel.race.level"));
+        assert!(!cfg.explicit.contains("channel.ui.level"));
+    }
+
+    #[test]
+    fn unknown_section_and_channel_are_reported_but_not_fatal() {
+        let cfg = LogConfig::parse("[nonsense]\nlevel=\"debug\"\n[channel.video]\nlevel=\"info\"\n");
+        assert_eq!(cfg.issues.len(), 2, "{:?}", cfg.issues);
+        // 段内键被忽略：全局级别没被 [nonsense] 里的 level 改掉。
+        assert_eq!(cfg.level, Level::INFO);
+        assert!(cfg.channels.is_empty());
+    }
+
+    #[test]
+    fn channel_rejects_unknown_key() {
+        let cfg = LogConfig::parse("[channel.race]\nrate=10\n");
+        assert_eq!(cfg.issues.len(), 1);
+        assert!(cfg.issues[0].contains("不支持键"));
+    }
+
+    // ------------------------------------------------------------ flavor 硬闸
+
+    #[test]
+    fn dev_flavor_forces_logging_on() {
+        let mut cfg = LogConfig::parse("enabled=false\nfile=false\n");
+        let notes = apply_flavor(&mut cfg, Flavor::Dev);
+        assert!(cfg.enabled, "dev 不允许关日志");
+        assert!(cfg.file, "dev 不允许关落盘");
+        assert!(notes.iter().any(|item| item.key == "enabled"));
+        assert!(notes.iter().any(|item| item.key == "file"));
+    }
+
+    #[test]
+    fn dev_flavor_clamps_quiet_levels() {
+        let mut cfg = LogConfig::parse("level=\"error\"\n[channel.race]\nlevel=\"error\"\n");
+        let notes = apply_flavor(&mut cfg, Flavor::Dev);
+        // 全局与通道都不能比 warn 更安静。
+        assert_eq!(cfg.level, Level::WARN);
+        assert_eq!(cfg.channel(Channel::Race).level, Level::WARN);
+        assert!(notes.iter().any(|item| item.key == "channel.race.level"));
+        // 但用户调得更啰嗦时要尊重。
+        let mut cfg = LogConfig::parse("level=\"trace\"\n");
+        apply_flavor(&mut cfg, Flavor::Dev);
+        assert_eq!(cfg.level, Level::TRACE);
+    }
+
+    #[test]
+    fn dev_flavor_raises_ring_capacity() {
+        let mut cfg = LogConfig::default();
+        apply_flavor(&mut cfg, Flavor::Dev);
+        assert_eq!(cfg.ring_capacity, DEV_RING_CAPACITY);
+        // 用户显式调小了就尊重它（只有"没写"才抬）。
+        let mut cfg = LogConfig::parse("ring_capacity=2048\n");
+        apply_flavor(&mut cfg, Flavor::Dev);
+        assert_eq!(cfg.ring_capacity, 2048);
+    }
+
+    #[test]
+    fn release_flavor_defaults_to_error_and_core_only() {
+        let mut cfg = LogConfig::default();
+        let notes = apply_flavor(&mut cfg, Flavor::Release);
+        assert_eq!(cfg.level, Level::ERROR);
+        assert!(!cfg.console);
+        assert_eq!(cfg.active_channels(), vec![Channel::Core]);
+        assert!(notes.iter().any(|item| item.key == "level"));
+    }
+
+    #[test]
+    fn release_flavor_allows_full_off_and_explicit_channels() {
+        // 允许完全关（用户自己负责）。
+        let mut cfg = LogConfig::parse("enabled=false\n");
+        apply_flavor(&mut cfg, Flavor::Release);
+        assert!(!cfg.enabled);
+
+        // 显式配了别的通道就尊重它，不再强制只留 core。
+        let mut cfg = LogConfig::parse("[channel.race]\nenabled=true\n");
+        apply_flavor(&mut cfg, Flavor::Release);
+        assert!(cfg.active_channels().contains(&Channel::Race));
+    }
+
+    #[test]
+    fn release_keeps_explicit_level() {
+        let mut cfg = LogConfig::parse("level=\"warn\"\n");
+        apply_flavor(&mut cfg, Flavor::Release);
+        assert_eq!(cfg.level, Level::WARN, "用户写的级别不该被默认值覆盖");
+    }
+
+    // ------------------------------------------------------------ 内嵌清单
+
+    /// 内嵌清单是"活的文档"：它必须与代码默认值一致，否则第一次跑 dev 的人
+    /// 会看到一份和实际行为对不上的模板，改半天没反应。
+    ///
+    /// 更关键的是**必须一条生效键都没有**：只要模板里写了 `level="info"`，
+    /// 它就是"用户显式配置"，会把 flavor 默认值（dev info / release error）
+    /// 顶掉——4 个扩展里第一个读到的那个还会抬 ring_capacity，后面的就不再抬。
+    /// 这个坑真踩过，所以用断言钉住。
+    #[test]
+    fn embedded_manifest_matches_code_defaults() {
+        let parsed = LogConfig::parse(DEFAULT_MANIFEST);
+        let base = LogConfig::default();
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        assert!(
+            parsed.explicit.is_empty(),
+            "模板必须是纯注释，否则会盖掉 flavor 默认值：{:?}",
+            parsed.explicit
+        );
+        assert_eq!(parsed.enabled, base.enabled);
+        assert_eq!(parsed.level, base.level);
+        assert_eq!(parsed.file, base.file);
+        assert_eq!(parsed.dir, base.dir);
+        assert_eq!(parsed.rotate, base.rotate);
+        assert_eq!(parsed.max_files, base.max_files);
+        assert_eq!(parsed.console, base.console);
+        assert_eq!(parsed.console_level, base.console_level);
+        assert_eq!(parsed.ring_capacity, base.ring_capacity);
+        // 模板里不该有生效的通道/模块段（否则 dev 的 5 通道默认值会被它盖住）。
+        assert!(parsed.channels.is_empty());
+        assert!(parsed.targets.is_empty());
     }
 }

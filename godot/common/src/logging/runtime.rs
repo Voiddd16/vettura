@@ -38,6 +38,7 @@ use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::{Context, Filter};
 
 use super::ring::RingState;
+use super::route::{Channel, route};
 use super::{LOG_CONFIG_PATH, LogConfig, env_directives, env_filter, strictest};
 
 /// 聚合/诊断事件的专用 target 前缀；gate 见到它直接放行（防递归）。
@@ -106,6 +107,36 @@ impl<S> Filter<S> for CombinedFilter {
         // 顺序很重要：级别先挡（被挡的事件不该计入聚合），gate 后挡。
         self.dynamic.enabled(metadata, ctx)
             && self.gate.as_ref().is_none_or(|gate| gate.allow(metadata))
+    }
+}
+
+/// 通道层的 filter：先按 target 路由（**一条事件只属于一个通道**），再过级别与
+/// 聚合 gate。
+///
+/// 路由放在最前面而不是靠"core 排除其它通道"：`route()` 是全函数且确定，
+/// `== channel` 天然互斥，不可能重复落盘；而前缀排除法一改前缀顺序就会静默
+/// 重复，那种 bug 在日志里根本看不出来（同一条出现两次，像是刷屏）。
+pub struct ChannelFilter {
+    channel: Channel,
+    dynamic: Arc<DynamicFilter>,
+    gate: Arc<WarnGate>,
+}
+
+impl ChannelFilter {
+    pub fn new(channel: Channel, dynamic: Arc<DynamicFilter>, gate: Arc<WarnGate>) -> Self {
+        Self {
+            channel,
+            dynamic,
+            gate,
+        }
+    }
+}
+
+impl<S> Filter<S> for ChannelFilter {
+    fn enabled(&self, metadata: &Metadata<'_>, ctx: &Context<'_, S>) -> bool {
+        route(metadata.target()) == self.channel
+            && self.dynamic.enabled(metadata, ctx)
+            && self.gate.allow(metadata)
     }
 }
 
@@ -304,10 +335,13 @@ pub struct LogState {
     pub cfg: Mutex<LogConfig>,
     /// `VetturaLogger.set_level` 的运行期覆盖（`target` 空 = 全局级别）。
     overrides: Mutex<Vec<LevelOverride>>,
-    file_filter: Option<Arc<DynamicFilter>>,
+    /// 每个通道一份动态 filter（热重载 / set_level 只换这里的指令串）。
+    channel_filters: Vec<(Channel, Arc<DynamicFilter>)>,
+    /// 控制台层的动态 filter（全局一份，不分通道）。
     console_filter: Option<Arc<DynamicFilter>>,
-    /// 聚合者 gate（file > console > ring 中存在的那把）。
-    aggregator: Option<Arc<WarnGate>>,
+    /// 聚合者 gate：每个通道一把（同一事件只命中一个通道，不会重复报数）；
+    /// 一个通道文件都没建时退化成控制台那把。
+    aggregators: Vec<Arc<WarnGate>>,
     pub ring: Arc<RingState>,
     /// 日志目录的原生路径（panic hook 直接用，绕开 Godot API）。
     pub native_dir: Option<String>,
@@ -339,9 +373,9 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn create_state(
     cfg: &LogConfig,
     ring: Arc<RingState>,
-    file_filter: Option<Arc<DynamicFilter>>,
+    channel_filters: Vec<(Channel, Arc<DynamicFilter>)>,
     console_filter: Option<Arc<DynamicFilter>>,
-    aggregator: Option<Arc<WarnGate>>,
+    aggregators: Vec<Arc<WarnGate>>,
     native_dir: Option<String>,
 ) {
     let cfg_path = native_path_of(LOG_CONFIG_PATH);
@@ -351,9 +385,9 @@ pub fn create_state(
     let state = Arc::new(LogState {
         cfg: Mutex::new(cfg.clone()),
         overrides: Mutex::new(Vec::new()),
-        file_filter,
+        channel_filters,
         console_filter,
-        aggregator,
+        aggregators,
         ring,
         native_dir,
         cfg_path,
@@ -407,14 +441,52 @@ pub fn build_directives(
     (directives, fallback)
 }
 
-/// 把当前指令串应用到两个 sink 的动态 filter。
-fn refresh_filters(state: &LogState) {
-    let (directives, fallback) = {
-        let overrides = lock(&state.overrides);
-        let cfg = lock(&state.cfg);
-        build_directives(env_directives(), &cfg, &overrides, false)
+/// 某通道的 filter 指令串。
+///
+/// 优先级：环境变量 > `[target.*]`（只取属于本通道的） > 通道级别（缺省继承
+/// `[log]`）> 运行期覆盖。`EnvFilter` 里后写的指令赢，所以 target 排在基准级别
+/// 之后。
+pub fn channel_directives(
+    cfg: &LogConfig,
+    overrides: &[LevelOverride],
+    channel: Channel,
+) -> (String, Level) {
+    let base = cfg.channel(channel).level;
+    let global_override = overrides
+        .iter()
+        .find(|entry| entry.target.is_empty())
+        .map(|entry| entry.level);
+    let fallback = global_override.unwrap_or(base);
+
+    let mut directives = match env_directives() {
+        Some(env) => env,
+        None => fallback.to_string(),
     };
-    if let Some(filter) = &state.file_filter {
+    // `[target.*]`：只把属于本通道的模块写进来，别的通道层不关心。
+    for (target, target_cfg) in &cfg.targets {
+        if route(target) != channel {
+            continue;
+        }
+        if target_cfg.enabled {
+            directives.push_str(&format!(",{target}={}", target_cfg.level));
+        } else {
+            directives.push_str(&format!(",{target}=off"));
+        }
+    }
+    for entry in overrides.iter().filter(|entry| !entry.target.is_empty()) {
+        directives.push_str(&format!(",{}={}", entry.target, entry.level));
+    }
+    (directives, fallback)
+}
+
+/// 把当前指令串应用到每个通道的动态 filter 与控制台 filter。
+fn refresh_filters(state: &LogState) {
+    for (channel, filter) in &state.channel_filters {
+        let (directives, fallback) = {
+            let overrides = lock(&state.overrides);
+            let cfg = lock(&state.cfg);
+            channel_directives(&cfg, &overrides, *channel)
+        };
         filter.replace(&directives, fallback);
     }
     let (console_directives, console_fallback) = {
@@ -488,11 +560,22 @@ pub fn reload_now(state: &LogState) {
         || old.dir != new_cfg.dir
         || old.rotate != new_cfg.rotate
         || old.max_files != new_cfg.max_files
-        || old.console != new_cfg.console;
+        || old.console != new_cfg.console
+        // 通道/模块的**级别变化**是热生效的；但启用集合与轮转策略变了要重建
+        // appender，这里一并报"需重启"，避免用户以为限流改了却在等。
+        || old
+            .active_channels()
+            .iter()
+            .map(|channel| (channel.name(), old.channel(*channel)))
+            .ne(new_cfg
+                .active_channels()
+                .iter()
+                .map(|channel| (channel.name(), new_cfg.channel(*channel))));
     if structure_changed {
         tracing::warn!(
             target: DIAGNOSTIC_TARGET,
-            "log config: sink 结构变化（enabled/file/dir/rotate/max_files/console）需重启生效，本次只热更级别"
+            "log config: sink 结构变化（enabled/file/dir/rotate/max_files/console/通道启用集合）\
+             需重启生效，本次只热更级别"
         );
     }
 
@@ -529,7 +612,7 @@ pub fn poll_config_reload() {
     }
 
     // 聚合 flush：先收过期窗口，再取 pending 发事件（锁已释放，无重入死锁）。
-    if let Some(gate) = &state.aggregator {
+    for gate in &state.aggregators {
         gate.poll_tick(now);
         for aggregate in gate.take_pending() {
             emit_aggregate(aggregate);
