@@ -205,5 +205,9 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 | [`docs/telemetry.md`](docs/telemetry.md) | 实时遥测：`telemetry.cfg` 配置全表、JSON 帧格式、UDP/TCP 输出 |
 | [`docs/kn5-format.md`](docs/kn5-format.md) / [`docs/ac-data.md`](docs/ac-data.md) | 格式逆向记录 |
 | [`docs/roadmap.md`](docs/roadmap.md) | 阶段进度（Phase 0–8）与非目标 |
+| [`docs/user-data.md`](docs/user-data.md) | 玩家的东西放哪儿：`mods/` `logs/` `config/` 的布局与归属 |
+| [`docs/ruleset-bundle.md`](docs/ruleset-bundle.md) | **写赛规包的教程**（含 Lua 逃生舱、沙箱、报错对照表） |
+| [`docs/weekend-plan.md`](docs/weekend-plan.md) | **写周末清单的教程**（分节、发车格、时刻表、常见错误） |
+| [`docs/logging-channels.md`](docs/logging-channels.md) | 日志分通道、清单 schema、时序保证 |
 | [`docs/plans/`](docs/plans/) | 方案文档（主项目方案 v1.0 等） |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变更与真机验证记录 |

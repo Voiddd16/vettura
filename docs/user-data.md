@@ -39,6 +39,9 @@
 | `<id>/ruleset.toml` + 可选 `*.lua` | 标准（完整赛规） |
 | `<id>.toml` | 兼容：只想改阈值的人不必建目录 |
 
+怎么写这两种文件：[`ruleset-bundle.md`](ruleset-bundle.md)（赛规包，含 Lua）、
+[`weekend-plan.md`](weekend-plan.md)（周末清单）。
+
 包里有 `ruleset.toml` 时，旁边多几个 `.toml`（用例、备注、旧版本）不影响；
 **没有** `ruleset.toml` 且存在多个 `.toml` 时报错——那种情况下"挑第一个"就是
 静默跑错赛规。

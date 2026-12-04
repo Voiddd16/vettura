@@ -672,7 +672,8 @@ impl WorldBody {
             self.weekend_id.clear();
             return true;
         }
-        // 先查内置再查 `user://weekends`——自定义清单和内置清单用同一套校验。
+        // 先查内置再查 `<软件根目录>/config/weekends`——自定义清单和内置清单
+        // 用同一套校验。
         match weekend::load_plan(&id) {
             Ok(_) => {
                 self.weekend_id = id;
@@ -690,7 +691,7 @@ impl WorldBody {
         GString::from(self.weekend_id.as_str())
     }
 
-    /// 全部可用周末清单 id：内置 + `user://weekends/*.toml`（设置页下拉用）。
+    /// 全部可用周末清单 id：内置 + `<根>/config/weekends/*.toml`（设置页下拉用）。
     #[func]
     pub fn weekend_plans(&self) -> PackedStringArray {
         PackedStringArray::from(
@@ -807,7 +808,8 @@ impl WorldBody {
         }
     }
 
-    /// 导入一份清单文件（绝对路径、`res://`、`user://` 都行），落到 `user://weekends/`。
+    /// 导入一份清单文件（绝对路径、`res://`、`user://` 都行），落到
+    /// `<根>/config/weekends/<id>.toml`。
     ///
     /// 校验不过、id 非法、撞内置 id 都返回 `false` 并打印原因；不会留下半个文件。
     #[func]

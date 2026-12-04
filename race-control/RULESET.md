@@ -1,5 +1,8 @@
 # 赛规配置规范（RuleSet Schema v1）
 
+> 第一次写赛规包？先看 [`docs/ruleset-bundle.md`](../docs/ruleset-bundle.md)
+> （从空文件夹到进游戏能跑的教程），本文是字段参考与求值语义。
+
 本文件是 `race-control/src/ruleset/mod.rs` 的**镜像**：结构体是唯一事实来源，这里是给人看的参考
 与升级手册。两者必须同步修改——`race-control/tests/ruleset_schema.rs` 会守住行为。
 

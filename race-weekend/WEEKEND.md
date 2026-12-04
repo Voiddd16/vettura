@@ -1,5 +1,8 @@
 # 比赛周末清单规范
 
+> 第一次写周末清单？先看 [`docs/weekend-plan.md`](../docs/weekend-plan.md)
+> （从空文件到跑起来的教程），本文是字段全表与时序规则。
+
 本文件是 `race-weekend/src/plan.rs` 的**镜像**：结构体是唯一事实来源，这里是给人看的
 参考。两者必须同步改——`race-weekend/tests/weekend.rs` 会守住行为。
 
