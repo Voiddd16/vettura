@@ -29,11 +29,13 @@ mod frame;
 mod hash;
 mod penalty;
 mod ruleset;
+mod script;
 mod view;
 
 pub use control::{RaceControl, SessionConfig};
 pub use frame::{CarFrame, CarId, Contact, TickFrame};
 pub use penalty::{ParsePenaltyError, PenaltyKind, PenaltyLedger, PenaltyStatus, PenaltyTicket};
+pub use script::{INSTRUCTION_BUDGET, ScriptCtx, ScriptHost, uses_scripts};
 pub use ruleset::{
     ClassificationMode, ClockRules, Condition, DetectKind, DetectRules, Effect, EventRules,
     FaultKind, FlagKind, LimitZones, OrderKind, PRESETS, PenaltyRules, PenaltyServingRules,

@@ -180,6 +180,8 @@ pub(super) struct RaceSession {
     locked_enums: Vec<Option<vettura_physics::CarSetupEnums>>,
     /// 本节是否启用围场锁定（`lock_at != never`）。
     setup_lock_enabled: bool,
+    /// 已经上报过几条脚本失效（增量上报用）。
+    reported_script_failures: usize,
 }
 
 impl RaceSession {
@@ -191,7 +193,9 @@ impl RaceSession {
         sector_count: u8,
         start: StartConfig,
     ) -> Result<Self, String> {
-        let rules = RuleSet::preset(ruleset_id).map_err(|error| error.to_string())?;
+        // 走包感知的加载器：`config/rulesets/<id>/` 里的 `.lua` 会挂到
+        // `RuleSet::scripts` 上，并因此进入摘要。
+        let rules = super::ruleset::load(ruleset_id)?;
         let hz = rules.clock.tick_hz.max(1);
         let control = RaceControl::new(rules.clone(), config).map_err(|error| error.to_string())?;
         Ok(Self {
@@ -205,6 +209,7 @@ impl RaceSession {
             elapsed_s: 0.0,
             length_m: length_m.max(1.0),
             sector_count: sector_count.max(1),
+            reported_script_failures: 0,
             laps: vec![0; car_count],
             prev_along: vec![0.0; car_count],
             pit: vec![PitState::default(); car_count],
@@ -552,6 +557,7 @@ impl RaceSession {
         if self.control.checkered() && self.checkered_at_s.is_none() {
             self.checkered_at_s = Some(self.elapsed_s() as f32);
         }
+        self.report_script_failures();
         self.ingest_events();
     }
 
@@ -619,6 +625,25 @@ impl RaceSession {
     }
 
     /// 把本 tick 的事件翻译成 HUD 的一句话 + 事件流条目。
+    /// 把运行期失效的脚本报一次。
+    ///
+    /// **不能静默**：脚本坏了意味着那条判定的罚则从此不再出现，玩家只会看到
+    /// "某条规则莫名其妙不生效"。这里按"新出现的"增量上报，不每帧刷屏。
+    fn report_script_failures(&mut self) {
+        let failures = self.control.script_failures();
+        if failures.len() <= self.reported_script_failures {
+            return;
+        }
+        for (function, reason) in &failures[self.reported_script_failures..] {
+            tracing::error!(
+                target: "vettura_race_control",
+                script = function.as_str(),
+                "赛规脚本失效，相关判定本场停用：{reason}"
+            );
+        }
+        self.reported_script_failures = failures.len();
+    }
+
     fn ingest_events(&mut self) {
         let now = self.elapsed_s;
         for event in self.control.events().iter().rev().take(1) {

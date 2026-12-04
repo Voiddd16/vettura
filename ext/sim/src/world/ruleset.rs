@@ -14,15 +14,14 @@
 //! 目录名就是赛规 id，必须与 `ruleset.toml` 里声明的 `id` 一致——不一致时下拉
 //! 显示 A、实际跑的是 B，这种错最难查。
 //!
-//! # 带脚本的包现在会被**拒绝加载**
+//! # 脚本怎么进来
 //!
-//! 项目还没接入嵌入解释器（`mlua` 自带 `lua54`/`luajit`/`luau` 后端，`vendored`
-//! 会把 Lua 编进二进制——所以"解释器"不是难点；难的是沙箱、指令数上限、确定性、
-//! 摘要口径这一层宿主契约）。在此之前，只加载 TOML、静默忽略脚本是最坏的失败
-//! 模式：判定少了一半，玩家看到的是"罚则莫名其妙不生效"，而且是在**比赛中**才
-//! 暴露。宁可在开局前报错，也不要跑一个残缺的赛规。
+//! 包里的 `.lua` 会被读出来挂到 `RuleSet::scripts`（相对路径 → 源码）。**它们
+//! 参与摘要**：改一个字节，摘要就变，联机握手直接拒绝——这是"两份不同的规则
+//! 不该被当成同一份"的唯一保障。
 //!
-//! 等宿主契约定了，[`Package::scripts`] 就是接入口（它已经收集好了脚本路径）。
+//! 脚本的沙箱、指令预算、确定性由 `vettura_race_control::ScriptHost` 负责，这里
+//! 只做文件 IO，不碰求值。
 //!
 //! # 兼容
 //!
@@ -47,7 +46,7 @@ const MANIFEST_NAME: &str = "ruleset.toml";
 /// 脚本子目录（`scripts/`）。放包根目录也认——两种都见过，没必要强迫。
 const SCRIPTS_SUBDIR: &str = "scripts";
 
-/// 一个自定义赛规包。`scripts` 现在只用于"拒绝加载"和报错信息；
+/// 一个自定义赛规包。`scripts` 是包内 `.lua` 的相对路径（已排序）；
 /// 包目录本身用 `manifest.parent()` 取。
 pub(super) struct Package {
     pub id: String,
@@ -234,6 +233,9 @@ fn find(id: &str) -> Result<(PathBuf, Vec<String>), String> {
 }
 
 /// 按 id 加载赛规：内置优先，其次 `config/rulesets`，最后老的 `user://rulesets`。
+///
+/// 包里有 `.lua` 就把源码一起挂到 `RuleSet::scripts`——**脚本参与摘要**，所以
+/// 加载顺序（按相对路径排序）必须稳定；`BTreeMap` 保证这点。
 pub(super) fn load(id: &str) -> Result<RuleSet, String> {
     if let Ok(ruleset) = RuleSet::preset(id) {
         return Ok(ruleset);
@@ -243,21 +245,13 @@ pub(super) fn load(id: &str) -> Result<RuleSet, String> {
             "赛规 id `{id}` 只能用字母、数字、`-`、`_`，且不超过 32 字符"
         ));
     }
-    let (manifest, scripts) = find(id).map_err(|error| {
+    let (manifest, script_files) = find(id).map_err(|error| {
         let available = vettura_race_control::preset_ids().join(", ");
         format!("未知赛规 `{id}`：内置的有 {available}；{error}")
     })?;
-    if !scripts.is_empty() {
-        return Err(format!(
-            "赛规 `{id}` 带 {} 个 Lua 脚本（{}），当前版本还没有脚本运行时；\
-             只加载声明式部分会得到与作者意图不同的判罚，所以拒绝加载",
-            scripts.len(),
-            scripts.join(", ")
-        ));
-    }
     let text = std::fs::read_to_string(&manifest)
         .map_err(|error| format!("读不到 {}：{error}", manifest.display()))?;
-    let ruleset =
+    let mut ruleset =
         RuleSet::from_toml(&text).map_err(|error| format!("{error}（{}）", manifest.display()))?;
     if ruleset.id != id {
         return Err(format!(
@@ -266,6 +260,14 @@ pub(super) fn load(id: &str) -> Result<RuleSet, String> {
             manifest.display(),
             ruleset.id
         ));
+    }
+
+    let dir = manifest.parent().unwrap_or(Path::new("."));
+    for relative in script_files {
+        let path = dir.join(&relative);
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| format!("读不到脚本 {}：{error}", path.display()))?;
+        ruleset.scripts.insert(relative, source);
     }
     Ok(ruleset)
 }
@@ -304,9 +306,7 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// 导入一份赛规：接受**整个包目录**或单个 `.toml`，落到
-/// `<根>/config/rulesets/<id>/`（包目录原样复制，脚本一起带过来）。
-///
-/// 带 Lua 的包也允许导入（先存起来），但会返回说明——选中它会被拒绝加载。
+/// `<根>/config/rulesets/<id>/`（包目录原样复制，`.lua` 一起带过来）。
 pub(super) fn install_from_path(source: &GString) -> Result<String, String> {
     let path = PathBuf::from(native_path(source));
     let (manifest, scripts) = if path.is_dir() {
@@ -344,15 +344,7 @@ pub(super) fn install_from_path(source: &GString) -> Result<String, String> {
         std::fs::write(target.join(MANIFEST_NAME), &text)
             .map_err(|error| format!("写入赛规 `{}` 失败：{error}", ruleset.id))?;
     }
-    if !scripts.is_empty() {
-        return Err(format!(
-            "赛规 `{}` 已导入，但它带 {} 个 Lua 脚本（{}）；当前版本还没有脚本运行时，\
-             选中它会被拒绝加载",
-            ruleset.id,
-            scripts.len(),
-            scripts.join(", ")
-        ));
-    }
+    let _ = scripts;
     Ok(ruleset.id)
 }
 

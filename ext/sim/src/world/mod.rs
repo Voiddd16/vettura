@@ -1080,16 +1080,23 @@ impl WorldBody {
     #[func]
     pub fn set_race_ruleset(&mut self, id: GString) -> bool {
         let id = id.to_string();
-        match ruleset::load(&id) {
-            Ok(_) => {
-                self.race_ruleset = id;
-                true
-            }
+        let rules = match ruleset::load(&id) {
+            Ok(rules) => rules,
             Err(error) => {
                 godot_warn!("WorldBody.set_race_ruleset: {error}");
-                false
+                return false;
             }
+        };
+        // 用到脚本就当场编译一遍：坏包在**选择时**就报出来，而不是等开赛后
+        // `RaceSession::new` 才炸（那时玩家已经在赛道上了）。
+        if vettura_race_control::uses_scripts(&rules)
+            && let Err(error) = vettura_race_control::ScriptHost::new(&rules)
+        {
+            godot_warn!("WorldBody.set_race_ruleset: {error}");
+            return false;
         }
+        self.race_ruleset = id;
+        true
     }
 
     /// 选择本地赛会的会话类型：`practice` / `qualifying` / `race` / `sprint`。

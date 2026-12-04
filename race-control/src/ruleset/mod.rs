@@ -78,6 +78,13 @@ pub struct RuleSet {
     /// 全部事件规则。**块名即事件 id**，按字典序存放，因此与文件里的书写顺序无关。
     #[serde(default, rename = "event")]
     pub events: BTreeMap<String, EventRules>,
+    /// Lua 脚本源码：脚本名 → 文本。
+    ///
+    /// **不来自 TOML**（TOML 里只有 `detect.script` 的引用），由加载方从赛规包目录
+    /// 读出来挂上。`#[serde(skip)]` 保证解析/序列化不受影响；但**摘要必须看到它**，
+    /// 否则改了脚本摘要不变，联机握手会放过两份不同的规则（见 [`RuleSet::digest`]）。
+    #[serde(skip)]
+    pub scripts: BTreeMap<String, String>,
 }
 
 /// 会话级时钟。圈数、赛道、参赛车属于 `SessionConfig`，不在赛规里。
@@ -479,6 +486,10 @@ pub struct DetectRules {
     pub advantage_s: Option<f64>,
     /// `car_behind_within`：判定 `blocking_long` 的持续时长，秒。
     pub blocking_s: Option<f64>,
+    /// `lua`：要调用的脚本函数名（脚本里定义的全局函数）。
+    ///
+    /// 只回答「这一 tick 成不成立」；罚什么仍由 `[[event.stage]]` 决定。
+    pub script: Option<String>,
 }
 
 /// 事件检出的种类（固定词表）。
@@ -510,6 +521,11 @@ pub enum DetectKind {
     MovedBeforeStart,
     /// 退赛数达到阈值。
     RetirementsAtLeast,
+    /// 自定义判定（Lua 脚本逃生舱，见 `crate::script`）。
+    ///
+    /// 它只替换**检出**这一步：脚本返回 `true` 之后，旗语与罚则阶梯仍由
+    /// `[[event.stage]]` 决定，所以判罚依旧可审计、可回放。
+    Lua,
 }
 
 /// 碰撞责任种类。
@@ -794,7 +810,20 @@ impl RuleSet {
             events: &self.events,
         };
         let bytes = serde_json::to_vec(&semantics).expect("规则集序列化不会失败");
-        fnv1a64(&bytes)
+        // 脚本源码也进摘要，否则「改了 Lua 但摘要不变」会让联机握手放过两份不同的
+        // 规则。**只在有脚本时追加**：没脚本的赛规摘要保持原值，不惊动已有握手。
+        //
+        // `BTreeMap` 的序列化顺序按 key 排序，所以两端拿到的字节流一致。
+        if self.scripts.is_empty() {
+            fnv1a64(&bytes)
+        } else {
+            let mut combined = bytes;
+            combined.extend_from_slice(b"\0scripts\0");
+            combined.extend_from_slice(
+                &serde_json::to_vec(&self.scripts).expect("脚本序列化不会失败"),
+            );
+            fnv1a64(&combined)
+        }
     }
 
     pub fn stamp(&self) -> RulesetStamp {
@@ -834,4 +863,7 @@ pub enum RulesetError {
     Invalid { id: String, issues: String },
     #[error("未知内置规则集 `{id}`，可用：{available}")]
     UnknownPreset { id: String, available: String },
+    /// 脚本装载/编译失败。**开局前**就报，不留到比赛中。
+    #[error("规则集 `{id}` 的脚本有问题：{message}")]
+    Script { id: String, message: String },
 }

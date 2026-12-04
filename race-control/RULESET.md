@@ -167,8 +167,72 @@ ladder = ["warning", "time:5", "time:10"]
 | `contact` | `fault`, `min_severity` | — | `fault` = `rear_end` / `sideswipe` / `rejoin` |
 | `moved_before_start` | `moved_m` | — | 发车前移动 |
 | `retirements_at_least` | `count` | — | 退赛数达到阈值 |
+| `lua` | `script` | — | 自定义判定（Lua 逃生舱，见 §3.1） |
 
 `zones`：`"all"`（全程）或 `"authored"`（只用赛道标注区间）。
+
+### 3.1 `kind = "lua"`：自定义判定
+
+固定词表表达不了的判定（带状态、任意组合条件）可以用 Lua 写，但**只替换
+「这一 tick 成不成立」这一步**——罚什么仍由 `[[event.stage]]` 决定，所以判罚
+依旧可审计、可回放。
+
+```toml
+[event.blocking-exit]
+name = "维修区出口挡人"
+[event.blocking-exit.detect]
+kind = "lua"
+script = "blocking_exit"          # 脚本里定义的全局函数名
+[[event.blocking-exit.stage]]
+[event.blocking-exit.stage.then]
+ladder = ["warning", "time:5"]
+```
+
+```lua
+-- config/rulesets/<id>/scripts/exit.lua
+function blocking_exit(ctx)
+  if ctx.car.in_pit then return false end
+  for _, other in ipairs(ctx.others) do
+    if other.speed_mps > ctx.car.speed_mps + 5
+       and other.progress_m - ctx.car.progress_m < 80 then
+      return true
+    end
+  end
+  return false
+end
+```
+
+`ctx` 字段（**契约**，改名字要同步本文与 `docs/`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `tick` / `hz` / `t` | 当前 tick、频率、秒 |
+| `flag` | `green` / `yellow` / `double_yellow` / `blue` / `red` |
+| `standing_start` | 是否静态发车 |
+| `car` | 本车事实（见下） |
+| `others` | 其余车，**按 id 升序的数组**（`ipairs` 顺序稳定） |
+
+车事实：`id`、`lap`、`progress_m`（自起跑累计里程，两车相减即间距）、`x`/`z`、
+`forward_x`/`forward_z`、`speed_mps`、`lateral_m`、`half_width_m`、`wheels_off`、
+`in_pit`、`retired`、`sector`。
+
+**沙箱**（`race-control/src/script.rs`）：
+
+- 只开 `string` / `table` / `math` / `utf8`；`os` / `io` / `package` / `debug` 不打开；
+- 抹掉 `load` / `loadfile` / `dofile` / `require` / `collectgarbage`；
+- 抹掉 `pairs` / `next`，改用 `keys_sorted(t)` —— Lua 5.4 的表哈希种子按进程
+  随机，`pairs` 顺序在两端天然不同，放出去就是一个只在联机时复现的判罚差异；
+- `math.random` 换成按 `(tick, car)` 播种的确定性 PRNG，`math.randomseed` 不可用；
+- 单次调用最多 20 万条 VM 指令（`ScriptHost::INSTRUCTION_BUDGET`），超了抛错。
+
+**出错策略**（必须二选一，这里选的是前者）：
+
+- **编译/绑定失败** → `RaceControl::new` 直接失败，**开局前**暴露；
+- **运行期出错或超预算** → 该脚本**整场停用**，记一条 error（`RaceControl::script_failures`
+  由 Godot 侧写进日志），比赛继续。
+
+不选"脚本出错就跳过这一条判定"：那样判罚会静默消失，玩家看到的是"规则莫名其妙
+不生效"，而且只在比赛中暴露。
 
 `"authored"` 读的是 `CarFrame.limit_zone`：调用方按赛道数据填「这里是不是白线区」。
 调用方没提供时该字段默认 `true`，等价于全程判——**缺数据不会变成一律不判**。
@@ -304,6 +368,10 @@ v1 是第一个落盘格式，所以没有 `migrate_0_to_1`；升到 2 时在
 
 所以：改显示名/注释 → 摘要不变；调阈值、调事件顺序 → 摘要必变。
 未来联机时两端 `RulesetStamp` 不一致直接拒绝开局。
+
+**脚本源码也进摘要**（按相对路径排序后追加，`RuleSet::scripts`）。只哈希文本、
+不哈希运行期行为：两端同 commit 同源码必然一致。没有脚本的赛规摘要**不变**
+（`script::tests::preset_digest_is_stable` 钉住了这一点）。
 
 ---
 

@@ -328,6 +328,8 @@ pub struct RaceControl {
     finish_count: u32,
     /// 绿旗那一刻的 tick，计时会话的时钟从这里起算。`None` = 还没发车。
     green_tick: Option<u64>,
+    /// 脚本宿主；赛规没用到 Lua 时是 `None`（不建解释器）。
+    scripts: Option<crate::script::ScriptHost>,
 }
 
 impl RaceControl {
@@ -344,6 +346,18 @@ impl RaceControl {
             .collect();
         thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
         thresholds.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+
+        // 只有真的用到脚本才建解释器：数学上不可能出错的事别让所有赛规都付代价。
+        let scripts = if crate::script::uses_scripts(&rules) {
+            Some(crate::script::ScriptHost::new(&rules).map_err(|message| {
+                RulesetError::Script {
+                    id: rules.id.clone(),
+                    message,
+                }
+            })?)
+        } else {
+            None
+        };
 
         Ok(Self {
             rules,
@@ -363,7 +377,18 @@ impl RaceControl {
             stop_thresholds: thresholds,
             finish_count: 0,
             green_tick: None,
+            scripts,
         })
+    }
+
+    /// 运行期被判定失效的脚本：`(函数名, 原因)`。
+    ///
+    /// 调用方（Godot 胶水）负责把它们记进日志；这里只给事实，不打印。
+    pub fn script_failures(&self) -> Vec<(String, String)> {
+        self.scripts
+            .as_ref()
+            .map(crate::script::ScriptHost::failures)
+            .unwrap_or_default()
     }
 
     pub fn rules(&self) -> &RuleSet {
@@ -507,6 +532,7 @@ impl RaceControl {
             cars: &self.cars,
             flags: &self.flags,
             standing_start: self.session.standing_start,
+            scripts: self.scripts.as_ref(),
         });
         self.reconcile(hits);
         self.fire_stages();

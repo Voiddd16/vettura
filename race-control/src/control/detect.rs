@@ -54,6 +54,8 @@ pub(crate) struct DetectCtx<'a> {
     pub cars: &'a BTreeMap<CarId, CarTrack>,
     pub flags: &'a Flags,
     pub standing_start: bool,
+    /// 脚本宿主；赛规没用到 Lua 时是 `None`（绝大多数情况，零开销）。
+    pub scripts: Option<&'a crate::script::ScriptHost>,
 }
 
 impl DetectCtx<'_> {
@@ -89,9 +91,71 @@ pub(crate) fn run(ctx: &DetectCtx<'_>) -> Vec<Hit> {
             DetectKind::Contact => contact(ctx, id, event, &mut hits),
             DetectKind::MovedBeforeStart => moved_before_start(ctx, id, event, &mut hits),
             DetectKind::RetirementsAtLeast => retirements(ctx, id, event, &mut hits),
+            DetectKind::Lua => scripted(ctx, id, event, &mut hits),
         }
     }
     hits
+}
+
+/// 脚本判定：对每台车调一次脚本，`true` 即触发。
+///
+/// 与其它 detector 的区别只有"谁做的判断"，纪律一样：只看本 tick 的事实，
+/// 不读判罚结果，同一个 `(event, car)` 只产出一条。
+///
+/// 脚本已失效（运行时出过错）就直接跳过——原因由控制层上报一次，不在这里刷屏。
+fn scripted(ctx: &DetectCtx<'_>, id: &str, event: &EventRules, hits: &mut Vec<Hit>) {
+    let Some(scripts) = ctx.scripts else {
+        return;
+    };
+    let Some(function) = event.detect.script.as_deref() else {
+        return;
+    };
+    if scripts.is_failed(function).is_some() {
+        return;
+    }
+    let flag = flag_name(ctx.flags);
+    for car in ctx.cars.keys() {
+        let Some(frame) = ctx.frame.car(*car) else {
+            continue;
+        };
+        // 按 `CarId` 升序（`BTreeMap` 保证），Lua 侧拿到的数组顺序稳定。
+        let others: Vec<&CarFrame> = ctx
+            .cars
+            .keys()
+            .filter(|other| *other != car)
+            .filter_map(|other| ctx.frame.car(*other))
+            .collect();
+        let sample = crate::script::ScriptCtx {
+            tick: ctx.tick,
+            hz: ctx.hz,
+            car: frame,
+            others: &others,
+            flag,
+            standing_start: ctx.standing_start,
+        };
+        match scripts.check(function, &sample) {
+            Ok(true) => hits.push(Hit {
+                event: id.to_owned(),
+                car: Some(*car),
+                other: None,
+                measures: Measures::default(),
+            }),
+            Ok(false) => {}
+            // 出错不写 hit：该事件本场已失效，下一次循环第一行就会短路。
+            Err(_) => break,
+        }
+    }
+}
+
+/// 当前全场旗的脚本文本。没有旗 = 绿旗。
+fn flag_name(flags: &Flags) -> &'static str {
+    match flags.top() {
+        None => "green",
+        Some(FlagKind::Yellow) => "yellow",
+        Some(FlagKind::DoubleYellow) => "double_yellow",
+        Some(FlagKind::Blue) => "blue",
+        Some(FlagKind::Red) => "red",
+    }
 }
 
 /// 车停住：速度持续低于阈值。

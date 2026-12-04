@@ -21,6 +21,9 @@ godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
 vettura-assets = { path = "../../assets" }
 vettura-audio = { path = "../../audio" }
 vettura-godot-common = { path = "../../godot/common" }
+# 直接发声（而不是只 godot_error! 到 stderr）：目标路由到 `race` 通道，
+# 会进日志文件。
+tracing = "0.1"
 vettura-godot-kn5 = { path = "../../godot/kn5" }
 vettura-kn5 = { path = "../../kn5" }
 vettura-physics = { path = "../../physics" }

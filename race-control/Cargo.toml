@@ -16,6 +16,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 toml = "0.8"
+# 自定义判定的逃生舱（见 `docs/plans/race-control-scripting.md` 与 `src/script.rs`）。
+# `lua54` + `vendored`：把 Lua 5.4 从源码编进二进制，**目标机上不需要装 Lua**。
+# `send`：让 `Lua` 可以被 `Mutex` 包起来放进 `RaceControl`（引擎可能换线程调）。
+mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
 
 [profile.dev]
 opt-level = 1

@@ -154,6 +154,8 @@ fn detect_fields(kind: DetectKind) -> (&'static [&'static str], &'static [&'stat
         DetectKind::Contact => (&["fault", "min_severity"], &["fault", "min_severity"]),
         DetectKind::MovedBeforeStart => (&["moved_m"], &["moved_m"]),
         DetectKind::RetirementsAtLeast => (&["count"], &["count"]),
+        // 脚本判定只需要一个函数名；其余阈值字段一律不许写（写了就是配错了）。
+        DetectKind::Lua => (&["script"], &["script"]),
     }
 }
 
@@ -162,7 +164,7 @@ fn check_detect(issues: &mut Vec<RuleIssue>, id: &str, event: &EventRules) {
     let base = format!("event[{id}].detect");
     let (allowed, required) = detect_fields(detect.kind);
 
-    let provided: [(&str, bool); 14] = [
+    let provided: [(&str, bool); 15] = [
         ("speed_mps", detect.speed_mps.is_some()),
         ("min_s", detect.min_s.is_some()),
         ("severity_at_least", detect.severity_at_least.is_some()),
@@ -177,6 +179,7 @@ fn check_detect(issues: &mut Vec<RuleIssue>, id: &str, event: &EventRules) {
         ("zones", detect.zones.is_some()),
         ("advantage_s", detect.advantage_s.is_some()),
         ("blocking_s", detect.blocking_s.is_some()),
+        ("script", detect.script.is_some()),
     ];
     for (name, present) in provided {
         if present && !allowed.contains(&name) {
@@ -196,6 +199,23 @@ fn check_detect(issues: &mut Vec<RuleIssue>, id: &str, event: &EventRules) {
                 issues,
                 &format!("{base}.{name}"),
                 format!("kind `{:?}` 必填", detect.kind),
+            );
+        }
+    }
+
+    // 脚本名必须是**裸标识符**：允许 `foo.bar` 就等于允许脚本用表下标去改全局表，
+    // 那已经越过"只回答成不成立"的边界了。
+    if let Some(name) = detect.script.as_deref() {
+        let mut chars = name.chars();
+        let head_ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !head_ok || !rest_ok || name.len() > 64 {
+            push(
+                issues,
+                &format!("{base}.script"),
+                "脚本函数名只能用字母/数字/下划线，且不能以数字开头".to_owned(),
             );
         }
     }
