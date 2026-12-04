@@ -466,13 +466,23 @@ def export_variant(variant: Variant, plan: Plan) -> None:
     target = preset_paths().get(variant.preset, "")
     if not target:
         raise SystemExit(f"预设「{variant.preset}」没有 export_path")
+    output = ROOT / target
+    # Godot 不会替我们建目标目录，缺了就直接失败。
+    output.parent.mkdir(parents=True, exist_ok=True)
     mode = plan.export_mode
     with android_script.Step(f"导出 {variant.preset}（{mode} · flavor={plan.flavor}）"):
         android_script.run([
             str(plan.godot), "--headless", "--path", str(ROOT),
-            f"--export-{mode}", variant.preset, str(ROOT / target),
+            f"--export-{mode}", variant.preset, str(output),
         ])
-        print(f"  产物：{ROOT / target}")
+        # **Godot 导出失败时退出码仍然是 0**（打印 ERROR 就返回了），所以必须
+        # 自己验产物。不验的话这里会"成功"地留下一片空白，等到装机才发现。
+        if not output.exists():
+            raise SystemExit(
+                f"导出失败：{output} 不存在。Godot 导出失败也只返回 0，"
+                f"往上翻它的 ERROR 行（常见：目标目录不存在、模板缺失、"
+                f"release 模板没配签名）")
+        print(f"  产物：{output}")
 
 
 def describe(plan: Plan) -> list[str]:
