@@ -42,6 +42,10 @@ var session_phase := ""
 var session_elapsed := 0.0
 var session_time_left := -1.0
 var session_armed := false
+## 起步阶段：0=待命，1..N=编队圈第几圈，-1=灯光等待，-2=已绿旗。
+var formation_lap := 0
+var formation_total := 0
+var start_mode := ""
 var _race_clock := 0.0
 var prev_best_before_event := -1.0
 
@@ -205,6 +209,9 @@ func _pull_race(delta: float) -> void:
 		session_elapsed = float(race.get("elapsed_s", 0.0))
 		session_time_left = float(race.get("time_left_s", -1.0))
 		session_armed = bool(race.get("armed", true))
+		formation_lap = int(race.get("formation_lap", 0))
+		formation_total = int(race.get("formation_total", 0))
+		start_mode = String(race.get("start_mode", ""))
 		var progress: Variant = race.get("weekend", {})
 		weekend = progress if progress is Dictionary else {}
 		weekend_opens_in = float(weekend.get("opens_in", -1.0)) if not weekend.is_empty() else -1.0
@@ -227,6 +234,16 @@ func session_label() -> String:
 		label += "  ·  " + format_clock(weekend_opens_in)
 	return label
 
+
+## 编队圈/灯光等待的提示文本；已经绿旗或未放行时返回空串。
+func formation_text() -> String:
+	if formation_total <= 0:
+		return ""
+	if formation_lap >= 1 and formation_lap <= formation_total:
+		return I18n.t("编队圈 {n}/{total}", [formation_lap, formation_total])
+	if formation_lap == -1:
+		return I18n.t("等待绿灯")
+	return ""
 
 ## 计时会话的倒计时文本（`-12:30`）；圈赛返回空串。
 func session_countdown() -> String:

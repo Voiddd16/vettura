@@ -21,6 +21,76 @@ use vettura_race_control::{
 /// 格旗之后等多久才结算。给 HUD 显示 CHEQUERED 的时间，也给最后一台车冲线的余量。
 const SETTLE_S: f32 = 5.0;
 
+/// 起步方式。与编队圈正交，判罚口径由 `SessionConfig.standing_start` 决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartMode {
+    Standing,
+    Rolling,
+    PitLane,
+}
+
+/// 起步程序参数。合成一个结构，避免 `RaceSession::new` 参数爆炸。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StartConfig {
+    pub mode: StartMode,
+    pub formation_laps: u32,
+    pub lights_delay_s: f32,
+}
+
+/// 绿旗之前的起步子状态。
+///
+/// `arm()` 之后不是直接开跑，而是先走编队圈 → 灯光延迟。
+/// 这段期间 `race-control` 完全不推进（不计时、不判罚、不记圈），
+/// 物理照常跑——车真的在赛道上绕圈。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StartPhase {
+    /// 还没 arm，格上待命。
+    Pending,
+    /// 编队圈进行中：`remaining` 是还剩几圈。
+    Formation { remaining: u32 },
+    /// 回格停稳，等灯光延迟（秒）。
+    LightsOut { wait_s: f32 },
+    /// 绿旗，赛会开始推进。
+    Racing,
+}
+
+impl StartPhase {
+    /// 一辆车跨过起点线：若已完成 `needed` 圈就记一次。
+    fn note_lap(&mut self, done: &mut u32, needed: u32) {
+        if let Self::Formation { remaining } = *self
+            && *done < remaining
+        {
+            *done = done.saturating_add(1).min(needed);
+        }
+    }
+
+    /// 所有车都跑完所需圈数 → 进入灯光等待。
+    /// `min_done` 是全场完成圈数的最小值，小于 `needed` 就还得等。
+    fn all_formation_done(&mut self, min_done: u32, needed: u32, lights_delay_s: f32) {
+        if matches!(self, Self::Formation { .. }) && needed > 0 && min_done >= needed {
+            *self = Self::LightsOut {
+                wait_s: lights_delay_s,
+            };
+        }
+    }
+
+    /// 推进灯光倒计时；返回是否已经绿旗。
+    fn tick_lights(&mut self, dt: f32) -> bool {
+        if let Self::LightsOut { wait_s } = *self {
+            let wait = wait_s - dt.max(0.0);
+            if wait <= 0.0 {
+                *self = Self::Racing;
+                true
+            } else {
+                *self = Self::LightsOut { wait_s: wait };
+                false
+            }
+        } else {
+            matches!(self, Self::Racing)
+        }
+    }
+}
+
 /// 模拟侧一辆车在本帧的采样。字段都是「引擎要什么就给什么」，不做判断。
 pub(super) struct Sample {
     pub position: glam::Vec3,
@@ -89,6 +159,16 @@ pub(super) struct RaceSession {
     ruleset_id: String,
     /// 第一次看到格旗的会话时刻，用来给「冲线后等几秒再结算」计时。
     checkered_at_s: Option<f32>,
+    /// 绿旗前的起步子状态。
+    start_phase: StartPhase,
+    /// 起步方式。
+    start_mode: StartMode,
+    /// 灯光延迟秒数。
+    lights_delay_s: f32,
+    /// 编队圈跨线计数：每车 `prev_along` 回绕一次记一圈。
+    formation_laps_done: Vec<u32>,
+    /// 编队圈总圈数。
+    formation_total: u32,
 }
 
 impl RaceSession {
@@ -98,6 +178,7 @@ impl RaceSession {
         car_count: usize,
         length_m: f32,
         sector_count: u8,
+        start: StartConfig,
     ) -> Result<Self, String> {
         let rules = RuleSet::preset(ruleset_id).map_err(|error| error.to_string())?;
         let hz = rules.clock.tick_hz.max(1);
@@ -121,19 +202,64 @@ impl RaceSession {
             message_until_s: 0.0,
             ruleset_id: ruleset_id.to_owned(),
             checkered_at_s: None,
+            start_phase: StartPhase::Pending,
+            start_mode: start.mode,
+            lights_delay_s: start.lights_delay_s.max(0.0),
+            formation_laps_done: vec![0; car_count],
+            formation_total: start.formation_laps,
         })
     }
 
     /// 赛程窗口到点：提前挥格旗，按当时的名次结算。
     ///
-    /// 幂等——已经在格旗状态时什么都不做。
+    /// 若还在起步程序（编队圈/灯光等待），先快进到绿旗——否则 `RaceControl`
+    /// 在 Formation 阶段会忽略格旗，窗口永远到不了点。快进只是让判罚生效，
+    /// 车的物理位置不动；此时按当时的名次结算是合理的（还没真正开跑）。
     pub(super) fn force_checkered(&mut self) {
+        if !matches!(self.start_phase, StartPhase::Racing) {
+            self.start_phase = StartPhase::Racing;
+        }
         self.control.force_checkered();
     }
 
-    /// 绿灯：从这一帧起推进 tick。重复调用无害。
+    /// 放行起步程序：有编队圈就先跑编队圈，否则直接进灯光延迟。
+    /// 重复调用无害。
     pub(super) fn arm(&mut self) {
         self.armed = true;
+        if self.start_phase != StartPhase::Pending {
+            return;
+        }
+        self.start_phase = if self.formation_total > 0 {
+            StartPhase::Formation {
+                remaining: self.formation_total,
+            }
+        } else {
+            StartPhase::LightsOut {
+                wait_s: self.lights_delay_s,
+            }
+        };
+    }
+
+    /// 当前起步阶段：`0` = 还没放行；`1..=N` = 编队圈第几圈；`-1` = 灯光等待；
+    /// `-2` = 已经绿旗。给 HUD 显示。
+    pub(super) fn formation_lap(&self) -> i32 {
+        match self.start_phase {
+            StartPhase::Pending => 0,
+            StartPhase::Formation { remaining } => {
+                (self.formation_total - remaining + 1).max(1) as i32
+            }
+            StartPhase::LightsOut { .. } => -1,
+            StartPhase::Racing => -2,
+        }
+    }
+
+    pub(super) fn formation_total(&self) -> u32 {
+        self.formation_total
+    }
+
+    /// 当前起步方式，给 HUD 显示（pit_lane 要提示"依次放出"）。
+    pub(super) fn start_mode(&self) -> StartMode {
+        self.start_mode
     }
 
     /// 会话时钟（绿旗起算）。编队圈不算，HUD 的倒计时读它。
@@ -230,6 +356,12 @@ impl RaceSession {
         global
     }
 
+    /// 编队圈期间的限速（m/s）。非编队圈为 `None`。
+    /// 限速让 AI 只能跟车，不会在编队圈里超车。
+    pub(super) fn formation_speed_limit_mps(&self) -> Option<f64> {
+        matches!(self.start_phase, StartPhase::Formation { .. }).then_some(22.0)
+    }
+
     /// AI 的节奏系数：黄旗/VSC 收油，完赛/退赛停车。
     pub(super) fn pace_scale(&self, index: usize) -> f32 {
         let view = self.control.view();
@@ -253,11 +385,55 @@ impl RaceSession {
         }
     }
 
+    /// 推进起步程序。返回 `true` 表示已经绿旗，赛会可以开始推进。
+    ///
+    /// 编队圈期间只更新每车的圈内位置（`prev_along`），不喂赛会、不记比赛圈数。
+    /// 这样 `RaceControl` 的计时、圈数、判罚都从绿旗那一帧起算。
+    fn advance_start(&mut self, samples: &[Sample], dt: f32) -> bool {
+        match self.start_phase {
+            StartPhase::Pending => false,
+            StartPhase::Formation { remaining } => {
+                let total = self.formation_total;
+                for (index, sample) in samples.iter().enumerate() {
+                    if index >= self.formation_laps_done.len() {
+                        continue;
+                    }
+                    // 与 build_frame 的跨圈检测同一口径：圈内位置回跳超过半圈。
+                    // 首次观测只记基准（车出生在格位上，prev_along 还是 0），
+                    // 否则会在第一帧误判跨圈。
+                    if index < self.prev_along.len()
+                        && self.prev_along[index] > 0.0
+                        && sample.along_m + self.length_m * 0.5 < self.prev_along[index]
+                    {
+                        self.start_phase
+                            .note_lap(&mut self.formation_laps_done[index], total);
+                    }
+                    self.prev_along[index] = sample.along_m;
+                }
+                // 每车都跑满 remaining 圈才放行；慢车不会被落下。
+                if !samples.is_empty()
+                    && samples.iter().enumerate().all(|(index, _)| {
+                        index >= self.formation_laps_done.len()
+                            || self.formation_laps_done[index] >= remaining
+                    })
+                {
+                    let min_done = self.formation_laps_done.iter().copied().min().unwrap_or(0);
+                    self.start_phase
+                        .all_formation_done(min_done, remaining, self.lights_delay_s);
+                }
+                false
+            }
+            StartPhase::LightsOut { .. } => self.start_phase.tick_lights(dt),
+            StartPhase::Racing => true,
+        }
+    }
+
     /// 推进赛会。`contacts` 是 `(a, b, severity)`，索引即车辆下标。
     ///
-    /// 未 `arm()` 时整场挂起：tick 不前进、会话时钟不走、进站流程也不动。
+    /// 未 `arm()` 时整场挂起；`arm()` 后先走编队圈与灯光延迟，绿旗之前
+    /// tick 不前进、会话时钟不走、进站流程也不动，但物理照常跑。
     pub(super) fn update(&mut self, samples: &[Sample], contacts: &[(usize, usize, f32)], dt: f32) {
-        if !self.armed {
+        if !self.armed || !self.advance_start(samples, dt) {
             return;
         }
         let step = 1.0 / f64::from(self.hz);
@@ -396,6 +572,17 @@ impl RaceSession {
         info.set("leader_lap", self.control.leader_lap() as i64);
         info.set("checkered", self.control.checkered());
         info.set("armed", self.armed);
+        // 起步阶段：0=待命，1..=N=编队圈，-1=灯光等待，-2=已绿旗。
+        info.set("formation_lap", self.formation_lap() as i64);
+        info.set("formation_total", i64::from(self.formation_total()));
+        info.set(
+            "start_mode",
+            match self.start_mode() {
+                StartMode::Standing => "standing",
+                StartMode::Rolling => "rolling",
+                StartMode::PitLane => "pit_lane",
+            },
+        );
         info.set("elapsed_s", self.elapsed_s());
         if let Some(left) = self.time_left_s() {
             info.set("time_left_s", left);
@@ -576,5 +763,57 @@ fn describe(event: &RaceEvent, rules: &RuleSet) -> Option<(String, &'static str)
         )),
         EventKind::Finish { position } => Some((format!("FINISHED P{position}"), "gain")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formation_waits_for_every_car_before_lights() {
+        let mut phase = StartPhase::Formation { remaining: 1 };
+        let mut done = [0u32, 0];
+        phase.note_lap(&mut done[0], 1);
+        assert_eq!(done, [1, 0]);
+        // 第二台车还没跑完，不进灯光。
+        phase.all_formation_done(done.iter().copied().min().unwrap_or(0), 1, 3.0);
+        assert!(matches!(phase, StartPhase::Formation { .. }));
+
+        phase.note_lap(&mut done[1], 1);
+        phase.all_formation_done(done.iter().copied().min().unwrap_or(0), 1, 3.0);
+        assert_eq!(phase, StartPhase::LightsOut { wait_s: 3.0 });
+    }
+
+    #[test]
+    fn lights_count_down_to_racing() {
+        let mut phase = StartPhase::LightsOut { wait_s: 3.0 };
+        assert!(!phase.tick_lights(1.0));
+        assert_eq!(phase, StartPhase::LightsOut { wait_s: 2.0 });
+        assert!(!phase.tick_lights(1.9));
+        assert!(phase.tick_lights(0.2));
+        assert_eq!(phase, StartPhase::Racing);
+    }
+
+    #[test]
+    fn note_lap_does_not_overflow_past_target() {
+        let mut phase = StartPhase::Formation { remaining: 2 };
+        let mut done = 0;
+        phase.note_lap(&mut done, 2);
+        phase.note_lap(&mut done, 2);
+        phase.note_lap(&mut done, 2);
+        assert_eq!(done, 2, "跑多了也不能超过目标圈数");
+    }
+
+    #[test]
+    fn start_modes_are_distinct() {
+        assert_ne!(StartMode::Standing, StartMode::Rolling);
+        assert_ne!(StartMode::Rolling, StartMode::PitLane);
+        let config = StartConfig {
+            mode: StartMode::PitLane,
+            formation_laps: 0,
+            lights_delay_s: 2.0,
+        };
+        assert_eq!(config.mode, StartMode::PitLane);
     }
 }

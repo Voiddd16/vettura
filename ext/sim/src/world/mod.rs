@@ -40,8 +40,19 @@ mod track_mesh;
 mod track_models;
 mod weekend;
 
-use race_session::{RaceSession, Sample};
+use race_session::{RaceSession, Sample, StartConfig, StartMode};
 use weekend::WeekendRun;
+
+/// 单节模式的默认起步参数：比赛类一圈编队圈 + 静止发车，其余滚动、不跑编队圈。
+/// 周末模式用清单里的显式值，不走这里。
+fn default_start(kind: vettura_race_control::SessionKind) -> (StartMode, u32) {
+    use vettura_race_control::SessionClass;
+    match kind.class() {
+        SessionClass::Race => (StartMode::Standing, 1),
+        SessionClass::Sprint => (StartMode::Standing, 0),
+        SessionClass::Practice | SessionClass::Qualifying => (StartMode::Rolling, 0),
+    }
+}
 
 /// 发车格长度（米）。`TrackModule` 自己会做坡度、净空、路面检查，这里只是告诉它
 /// 想要几排。
@@ -446,9 +457,10 @@ impl WorldBody {
             standing_start: true,
         };
         let ruleset = self.race_ruleset_id().to_owned();
+        let (start_mode, formation_laps) = default_start(kind);
         // 单节模式：设置里的赛规/赛制说了算，周末状态必须清掉。
         self.weekend = None;
-        self.begin_race(&ruleset, config, true)
+        self.begin_race(&ruleset, config, true, start_mode, formation_laps, 3.0)
     }
 
     /// 按 `ruleset` + `config` 起一场赛会。`armed = false` 时先在发车格待命，
@@ -458,6 +470,9 @@ impl WorldBody {
         ruleset: &str,
         config: vettura_race_control::SessionConfig,
         armed: bool,
+        start_mode: StartMode,
+        formation_laps: u32,
+        lights_delay_s: f32,
     ) -> bool {
         let Some(length) = self.ai_line.as_ref().map(AiSpline::lap_length_m) else {
             godot_warn!("WorldBody.begin_race: no ai line, race control disabled");
@@ -476,6 +491,11 @@ impl WorldBody {
             self.vehicles.len(),
             length,
             sectors.min(255) as u8,
+            StartConfig {
+                mode: start_mode,
+                formation_laps,
+                lights_delay_s,
+            },
         ) {
             Ok(race) => race,
             Err(error) => {
@@ -596,7 +616,26 @@ impl WorldBody {
         if !self.arrange_grid_slice(&setup.grid) {
             godot_warn!("WorldBody: 发车格摆不下 {}", setup.grid.len());
         }
-        self.begin_race(&setup.ruleset, setup.config, false)
+        let start_mode = match setup.start_mode {
+            vettura_race_weekend::StartMode::Standing => StartMode::Standing,
+            vettura_race_weekend::StartMode::Rolling => StartMode::Rolling,
+            vettura_race_weekend::StartMode::PitLane => {
+                // 逐车放出需要运行时重定位车辆，world 目前没有这个接口；
+                // 暂按滚动起步运行，并明确告知，不静默降级。
+                godot_warn!(
+                    "WorldBody: pit_lane 起步的逐车放出尚未实现，本局按滚动起步运行"
+                );
+                StartMode::PitLane
+            }
+        };
+        self.begin_race(
+            &setup.ruleset,
+            setup.config,
+            false,
+            start_mode,
+            setup.formation_laps,
+            setup.lights_delay_s as f32,
+        )
     }
 
     /// 是否有周末在跑（不是「选了清单但还没开工」）。
@@ -1240,10 +1279,13 @@ impl WorldBody {
             driver.set_surface_grip(surface_grip);
             driver.update_view(view)
         };
-        // 赛会限速：黄旗/VSC/进站/完赛。玩家自己承担踏板，AI 直接按规则收油。
+        // 赛会限速：编队圈 / 黄旗 / VSC / 进站 / 完赛。
+        // 玩家自己承担踏板，AI 直接按规则收油。
         if let Some(race) = self.race.as_ref() {
             let pace = race.pace_scale(slot);
-            if let Some(limit) = race.speed_limit_mps(slot) {
+            let formation_limit = race.formation_speed_limit_mps();
+            let limit = race.speed_limit_mps(slot).or(formation_limit);
+            if let Some(limit) = limit {
                 if input.throttle > 0.0 && f64::from(view.snapshot.speed_mps) > limit + 2.0 {
                     input.throttle = 0.0;
                     input.brake = input.brake.max(0.55);

@@ -62,6 +62,10 @@ func _ready() -> void:
 	_expect(int(info.get("total", 0)) >= 3, "至少 3 节，实际 %s" % info.get("total"))
 	_expect(bool(feed.get("armed", false)), "第一节应该已经放行")
 	_expect(bool(feed.get("active", false)), "race_info 应该是 active")
+	# 起步字段：练习赛不跑编队圈，但 HUD 必须读得到这两个字段。
+	_expect(feed.has("formation_lap") and feed.has("formation_total"),
+			"race_info 缺少起步字段：%s" % feed.keys())
+	_expect(int(feed.get("formation_total", -1)) == 0, "练习赛不该有编队圈")
 	# 第一节是计时会话：必须带得上时长，否则永远不结束。
 	_expect(float(feed.get("duration_s", 0.0)) > 0.0, "计时会话没带时长：%s" % feed.get("duration_s"))
 

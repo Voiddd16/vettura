@@ -98,6 +98,9 @@ func _draw_race(font: Font) -> void:
 		text = "CHEQUERED"
 		colour = Color(0.6, 0.35, 1.0, 0.95)
 	if text.is_empty():
+		# 编队圈/灯光等待优先于节次标签。
+		text = state.formation_text()
+	if text.is_empty():
 		# 没旗没罚单时，这条带子用来显示「第几节/共几节」。
 		text = state.session_label()
 	var penalty := float(player.get("penalty_s", 0.0))

@@ -156,6 +156,8 @@ const EN := {
 	"绕车": "Orbit",
 	"触屏转向：%s": "Touch steering: %s",
 	"第 %d 圈 · 本圈 %s": "Lap %d · Current %s",
+	"编队圈 {n}/{total}": "Formation lap {n}/{total}",
+	"等待绿灯": "Waiting for green",
 	"分段 %d/%d    ": "Sector %d/%d    ",
 	"%s上一圈 %s    最佳 %s": "%sLast %s    Best %s",
 	"ABS · TC · 自动挡": "ABS · TC · Auto",
