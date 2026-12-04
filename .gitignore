@@ -45,6 +45,9 @@ skills-lock.json
 # HUD 构建盖章（scripts/build.py --hud 生成，随构建变化）
 game/hud/build_manifest.cfg
 
+# 构建信息戳（scripts/build_info.py 生成；dev 直接跑编辑器时允许缺失，运行时降级）
+game/build_info.json
+
 # macOS / 编辑器杂项
 .DS_Store
 *.tmp

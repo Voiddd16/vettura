@@ -401,13 +401,17 @@ def step_lib(args: argparse.Namespace) -> None:
         run(["rustup", "target", "add", *targets])
 
     features = ["--features", "fmod"] if fmod_enabled(args) else []
+    # profile 由 `build.py` 按 flavor 传下来；单独跑 `android.py lib` 时默认 release
+    # （和以前的硬编码行为一致，不会静默改变命令行用法）。
+    profile = getattr(args, "profile", "release")
+    release_flag = ["--release"] if profile == "release" else []
     for abi in abis:
         target, _ = ABIS[abi]
         clang = clang_path(ndk, abi)
         if not clang.exists():
             raise RuntimeError(f"NDK clang 不存在：{clang}")
         with Step(f"编译扩展 {abi}（{target}）{' + fmod' if features else ''}"):
-            build = ROOT / "target" / target / "release"
+            build = ROOT / "target" / target / profile
             env = {
                 # oxijolt-sys 的 build.rs 用这三个变量之一定位 NDK。
                 "ANDROID_NDK_HOME": str(ndk),
@@ -446,7 +450,7 @@ def step_lib(args: argparse.Namespace) -> None:
                 tag = " + fmod" if crate_features else ""
                 print(f"  cargo build {crate}{tag}")
                 run(["cargo", "build", "--manifest-path", extensions.manifest(rel),
-                     "--release", "--target", target, *crate_features], env=env)
+                     *release_flag, "--target", target, *crate_features], env=env)
                 source = build / f"lib{lib}.so"
                 if not source.exists():
                     raise RuntimeError(f"编译产物缺失：{source}")
@@ -541,10 +545,13 @@ def step_export(args: argparse.Namespace) -> None:
                 f"{linked} 的 libvettura_ext_audio.so 依赖 libfmod.so，但导出没带 --fmod；"
                 "加上 --fmod 重新导出（或重编不带 fmod 的库）"
             )
+    # 导出模板跟随 flavor：dev 用 debug 模板（给志愿者），release 用 release 模板。
+    # 以前这里写死 `--export-debug`，导致「release 库 + debug 模板」的混合包。
+    mode = getattr(args, "export_mode", "debug")
     command = [
         godot, "--headless", "--path", str(ROOT), "--editor",
         "--install-android-build-template",
-        "--export-debug", PRESET_NAME, str(ROOT / APK_PATH),
+        f"--export-{mode}", PRESET_NAME, str(ROOT / APK_PATH),
     ]
     changed, _ = strip_mcp_autoload()
     if changed:

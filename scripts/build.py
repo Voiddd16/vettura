@@ -42,7 +42,15 @@ python3 scripts/build.py --list                # 看矩阵和能力（哪些能�
 
 ## 选项
 
-- `--release`：编 release profile（导出包必须）；
+- `--flavor dev|release`：构建风味，一条轴决定下面四件事的默认值（推荐用它）：
+  - `dev`（默认）：cargo `debug` profile + `--export-debug` 模板 + `custom_features="dev"`
+    + **日志强制开启**（`enabled` 锁 true、级别默认 info 且不高于 warn）+ 大厅右下角
+    显示构建戳。给志愿者收集 bug 数据用。
+  - `release`：cargo `release` profile + `--export-release` 模板 + 日志默认只落 error
+    （允许用户完全关闭）+ 大厅不显示构建戳，信息收进「设置 · 关于」。
+- `--release`：`--flavor release` 的旧写法，仍然有效；
+- `--profile debug|release`：单独覆盖 cargo profile（默认跟随 flavor）；
+- `--export-mode debug|release`：单独覆盖 Godot 导出模板（默认跟随 flavor）；
 - `--fmod`：Android 编译期开 `fmod` feature 并在导出后注入运行期 `.so`；
   桌面只在原生目标上链接 FMOD；
 - `--hud auto|gt7|telemetry|broadcast|retro|endurance|irdashies|h2h|classic|all`：本次构建包含的 HUD 风格，写入
@@ -66,12 +74,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import android as android_script  # noqa: E402
+import build_info  # noqa: E402
 import extensions  # noqa: E402
 import hud_build  # noqa: E402
 import tui  # noqa: E402
 
 ROOT = android_script.ROOT
-PROFILE_BY_RELEASE = {True: "release", False: "debug"}
+
+# flavor 是唯一入口：下面是它派生出的默认值。两个 override 只给特殊情况开口子
+# （比如「dev 语义 + release 模板」测性能），日常不需要动。
+PROFILE_BY_FLAVOR = {"dev": "debug", "release": "release"}
+EXPORT_MODE_BY_FLAVOR = {"dev": "debug", "release": "release"}
+FLAVOR_TITLES = {
+    "dev": "dev　　：debug 库 + debug 模板 · 强制日志 · 大厅显示构建戳",
+    "release": "release：release 库 + release 模板 · 日志只落 error · 信息进关于页",
+}
 
 PLATFORM_TITLES = {
     "macos": "macOS",
@@ -188,7 +205,10 @@ class Plan:
     export: bool = False
     check: bool = False
     test: bool = False
-    release: bool = False
+    flavor: str = "dev"
+    # None = 跟随 flavor；给了值就压过 flavor 派生出来的默认。
+    profile_override: str | None = None
+    export_mode_override: str | None = None
     fmod: bool = False
     hud: str = "auto"
     jobs: int = 0
@@ -198,7 +218,15 @@ class Plan:
 
     @property
     def profile(self) -> str:
-        return PROFILE_BY_RELEASE[self.release]
+        return self.profile_override or PROFILE_BY_FLAVOR[self.flavor]
+
+    @property
+    def export_mode(self) -> str:
+        return self.export_mode_override or EXPORT_MODE_BY_FLAVOR[self.flavor]
+
+    @property
+    def is_dev(self) -> bool:
+        return self.flavor == "dev"
 
 
 def parse_platforms(raw: list[str] | None, arches: list[str] | None) -> list[Variant]:
@@ -249,13 +277,28 @@ def parse_platforms(raw: list[str] | None, arches: list[str] | None) -> list[Var
     return ordered
 
 
+def resolve_flavor(args: argparse.Namespace) -> str:
+    """`--release` 是 `--flavor release` 的旧写法；两者都给以 `--release` 为准。"""
+    if getattr(args, "release", False):
+        return "release"
+    return getattr(args, "flavor", "dev") or "dev"
+
+
+def plan_overrides(args: argparse.Namespace) -> dict[str, str | None]:
+    """把 CLI 的 profile / export-mode 覆盖项取出来（None = 跟随 flavor）。"""
+    return {
+        "profile_override": getattr(args, "profile", None),
+        "export_mode_override": getattr(args, "export_mode", None),
+    }
+
+
 def legacy_plan(action: str, args: argparse.Namespace) -> Plan:
     """老的 `host|android|apk|all|check|test` 映射到同一份 Plan。"""
     host = [v for v in VARIANTS if is_native(v)][:1]
     android_all = [v for v in VARIANTS if v.platform == "android" and v.arch != "armv7"]
-    plan = Plan(release=args.release, fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+    plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
                 godot=Path(args.godot).expanduser(), dry_run=args.dry_run,
-                strict=args.strict)
+                strict=args.strict, **plan_overrides(args))
     if action == "host":
         plan.variants = host
     elif action == "android":
@@ -334,6 +377,10 @@ def android_namespace(plan: Plan, abis: list[str]) -> argparse.Namespace:
         ndk=False,
         fmod=plan.fmod,
         abis=abis,
+        # Android 那边也要跟着 flavor 走，否则会出现「release 库 + debug 模板」的怪包。
+        flavor=plan.flavor,
+        profile=plan.profile,
+        export_mode=plan.export_mode,
     )
 
 
@@ -359,7 +406,7 @@ def build_variant(variant: Variant, plan: Plan) -> dict[str, Path]:
     # 没有 workspace：逐个扩展用自己的 Cargo.toml 编；依赖由 cargo 自动带。
     for crate, rel, _lib in extensions.EXTENSIONS:
         command = ["cargo", "build", "--manifest-path", extensions.manifest(rel)]
-        if plan.release:
+        if profile == "release":
             command.append("--release")
         if plan.jobs:
             command += ["-j", str(plan.jobs)]
@@ -419,8 +466,8 @@ def export_variant(variant: Variant, plan: Plan) -> None:
     target = preset_paths().get(variant.preset, "")
     if not target:
         raise SystemExit(f"预设「{variant.preset}」没有 export_path")
-    mode = "release" if plan.release else "debug"
-    with android_script.Step(f"导出 {variant.preset}（{mode}）"):
+    mode = plan.export_mode
+    with android_script.Step(f"导出 {variant.preset}（{mode} · flavor={plan.flavor}）"):
         android_script.run([
             str(plan.godot), "--headless", "--path", str(ROOT),
             f"--export-{mode}", variant.preset, str(ROOT / target),
@@ -430,6 +477,12 @@ def export_variant(variant: Variant, plan: Plan) -> None:
 
 def describe(plan: Plan) -> list[str]:
     lines: list[str] = []
+    detail = f"cargo {plan.profile} · 导出 {plan.export_mode}"
+    if plan.flavor == "dev":
+        detail += " · 强制日志 + 大厅构建戳"
+    else:
+        detail += " · 日志只落 error"
+    lines.append(f"flavor：{plan.flavor}（{detail}）")
     if plan.variants:
         lines.append("平台 + 架构：" + "、".join(v.key for v in plan.variants))
     actions: list[str] = []
@@ -479,6 +532,9 @@ def execute(plan: Plan) -> int:
     for line in describe(plan):
         print(f"[plan] {line}")
     if plan.dry_run:
+        if plan.export:
+            preview = build_info.collect(plan.flavor, plan.godot)
+            print(f"[plan] 将写入构建信息：{build_info.summary(preview)}")
         return 0
 
     if plan.check:
@@ -500,19 +556,26 @@ def execute(plan: Plan) -> int:
         finalize_macos(plan, macos_artifacts)
 
     if plan.export:
-        # Android 只导一次，但要把**所有**选中的 ABI 一起交给导出/注入：
-        # FMOD 运行期库是按 ABI 注入的，漏一个那个 ABI 在真机上 dlopen 就会失败。
-        android_abis = [variant.abi for variant in plan.variants
-                        if variant.platform == "android"]
-        if android_abis:
-            android_script.step_export(android_namespace(plan, android_abis))
-        # 桌面同一个预设只导一次（macOS 的 universal 包不该按架构各导一遍）。
-        done: set[str] = set()
-        for variant in plan.variants:
-            if variant.platform == "android" or variant.preset in done:
-                continue
-            done.add(variant.preset)
-            export_variant(variant, plan)
+        # 构建信息必须在导出**之前**写好：它会跟着 res:// 进包，是运行时
+        # 判断 flavor、显示构建戳、填「关于」页的唯一来源。
+        info = build_info.stamp(plan.flavor, plan.godot)
+        print(f"[build] 构建信息 → {build_info.INFO_PATH.relative_to(ROOT)}"
+              f"：{build_info.summary(info)}")
+        # custom_features 只在这段窗口里被改写，导完立刻还原用户的预设文件。
+        with build_info.flavor_features(plan.flavor):
+            # Android 只导一次，但要把**所有**选中的 ABI 一起交给导出/注入：
+            # FMOD 运行期库是按 ABI 注入的，漏一个那个 ABI 在真机上 dlopen 就会失败。
+            android_abis = [variant.abi for variant in plan.variants
+                            if variant.platform == "android"]
+            if android_abis:
+                android_script.step_export(android_namespace(plan, android_abis))
+            # 桌面同一个预设只导一次（macOS 的 universal 包不该按架构各导一遍）。
+            done: set[str] = set()
+            for variant in plan.variants:
+                if variant.platform == "android" or variant.preset in done:
+                    continue
+                done.add(variant.preset)
+                export_variant(variant, plan)
     return 0
 
 
@@ -577,21 +640,24 @@ def run_tui(plan: Plan) -> Plan | None:
     plan.test = 3 in action_picks
 
     if plan.build_lib or plan.export:
-        options = [
-            "release profile（导出包必须；debug 只够编辑器/冒烟用）",
-            "接 FMOD（Android：编译开 feature 并注入 APK；桌面：原生目标才链接）",
-        ]
-        # 选项页允许空选：不选 release、不接 FMOD 也是合法构建（debug 库）。
-        option_picks = tui.multi_select("构建选项", options,
-                                        preselected=[0] if plan.export else [],
-                                        allow_empty=True)
+        flavors = [FLAVOR_TITLES["dev"], FLAVOR_TITLES["release"]]
+        flavor_pick = tui.single_select("构建 flavor（dev 给志愿者收数据 · release 给玩家）",
+                                        flavors, default=0 if plan.is_dev else 1)
+        if flavor_pick is None:
+            return None
+        plan.flavor = "dev" if flavor_pick == 0 else "release"
+
+        option_picks = tui.multi_select(
+            "构建选项",
+            ["接 FMOD（Android：编译开 feature 并注入 APK；桌面：原生目标才链接）"],
+            preselected=[], allow_empty=True)
         if option_picks is None:
             return None
-        plan.release = 0 in option_picks
-        plan.fmod = 1 in option_picks
+        plan.fmod = 0 in option_picks
 
-    if plan.export and not plan.release:
-        print("\x1b[33m提示：debug 导出用的是 debug 模板，正式发版请选 release。\x1b[0m")
+    if plan.export and plan.flavor == "dev":
+        print("\x1b[33m提示：dev 用 debug 模板导出，适合给志愿者收集数据；"
+              "正式发版请选 release。\x1b[0m")
 
     if not tui.confirm("准备执行", describe(plan)):
         print("已取消。")
@@ -636,7 +702,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="平台或平台+架构，可逗号分隔、可重复：macos+arm64,android+arm64")
     parser.add_argument("--arch", "-a", action="append", metavar="架构",
                         help="只在这些架构里挑：arm64,x86_64（配合 --platform 用）")
-    parser.add_argument("--release", action="store_true", help="编译 release profile")
+    parser.add_argument("--flavor", choices=list(build_info.FLAVORS), default="dev",
+                        help="构建风味（默认 dev）：dev = debug 库 + debug 模板"
+                             " + 强制日志 + 大厅构建戳；release = release 库 + release 模板"
+                             " + 日志只落 error")
+    parser.add_argument("--release", action="store_true",
+                        help="等同于 --flavor release（旧写法，保留）")
+    parser.add_argument("--profile", choices=["debug", "release"], default=None,
+                        help="单独覆盖 cargo profile（默认跟随 flavor）")
+    parser.add_argument("--export-mode", choices=["debug", "release"], default=None,
+                        dest="export_mode",
+                        help="单独覆盖 Godot 导出模板（默认跟随 flavor）")
     parser.add_argument("--export", action="store_true", help="编译后导出游戏包")
     parser.add_argument("--check", action="store_true", help="先跑 cargo check + clippy")
     parser.add_argument("--test", action="store_true", help="逐个 crate 跑 cargo test")
@@ -668,9 +744,9 @@ def main() -> None:
         plan.test = plan.test or args.test
         raise SystemExit(execute(plan))
 
-    plan = Plan(release=args.release, fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+    plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
                 godot=Path(args.godot).expanduser(), check=args.check,
-                test=args.test, dry_run=args.dry_run)
+                test=args.test, dry_run=args.dry_run, **plan_overrides(args))
 
     if args.arch and not args.platform:
         raise SystemExit("--arch 需要配合 --platform 用，例如 --platform macos --arch arm64")
@@ -696,7 +772,8 @@ def main() -> None:
             raise SystemExit(execute(plan))
         parser.print_help()
         print("\n非交互环境：请用 --platform/--arch 指定目标，例如\n"
-              "  python3 scripts/build.py --platform macos+arm64 --release --export --yes\n"
+              "  python3 scripts/build.py --platform macos+arm64 --flavor dev --export --yes\n"
+              "  python3 scripts/build.py --platform macos+arm64 --flavor release --export --yes\n"
               "  或先看矩阵：python3 scripts/build.py --list")
         return
 
