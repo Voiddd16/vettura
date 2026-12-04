@@ -21,8 +21,9 @@ extends Node
 ## 约定：
 ## - 根目录本身必须是**空文件夹**（或已经是当前根目录、或里面只有 `mods/`），
 ##   避免用户误选 `Download` 这种塞满东西的目录，让扫描跑到无关文件上；
-## - 游戏只在根目录里创建 `mods/`（导入的车模落 `mods/imported_cars/`），
-##   不写其它文件，用户随时可以整目录搬走。
+## - 游戏只往根目录里写两个子目录：`mods/`（导入的车模落 `mods/imported_cars/`）
+##   与 `logs/`（日志 / 崩溃转储 / 诊断包——移动端 `user://` 用户进不去，
+##   所以日志也落在这一层）。不建其它文件，用户随时可以整个目录搬走。
 
 signal root_changed(path: String)
 ## 系统选择器回来时发一次：`apply_selected_path()` 的结果，用户取消时
@@ -34,6 +35,9 @@ const SECTION := "mods"
 const KEY_ROOT := "root"
 const MODS_DIR_NAME := "mods"
 const IMPORT_DIR_NAME := "imported_cars"
+## 日志目录名。日志默认落在软件根目录下的 `logs/`（与 `mods/` 同级），
+## 因为移动端 `user://` 用户进不去。校验根目录时必须把它算作"自己的目录"。
+const LOGS_DIR_NAME := "logs"
 ## Android 内部共享存储；SD 卡是 `/storage/<UUID>/`，由 `browsable_roots()` 补。
 const ANDROID_SHARED_ROOT := "/storage/emulated/0"
 ## 与 `export_presets.cfg` 的 `package/unique_name` 保持一致：
@@ -345,9 +349,15 @@ func validate_root(path: String) -> Dictionary:
 	var files: PackedStringArray = DirAccess.get_files_at(target)
 	var total := dirs.size() + files.size()
 	# 允许三种情况：空目录、已经是当前根目录（里面自然有 mods/）、
-	# 只有 mods/ 子目录（重新选同一个根目录，或用户手动建好了）。
-	var only_mods := total == 1 and dirs.size() == 1 and dirs[0] == MODS_DIR_NAME
-	if total > 0 and target != root() and not only_mods:
+	# 或只含**本程序自己会创建**的子目录（`mods/` 与 `logs/`）——最后这条很实际：
+	# 日志默认落在 `<根目录>/logs`，不认它的话，用户清掉设置后重选同一个目录
+	# 会被判"非空"，指着自家生成的两个文件夹骂人。
+	var only_ours := files.size() == 0 and dirs.size() > 0
+	for name in dirs:
+		if name != MODS_DIR_NAME and name != LOGS_DIR_NAME:
+			only_ours = false
+			break
+	if total > 0 and target != root() and not only_ours:
 		return _result(ERR_NOT_EMPTY, total, dirs.size(), files.size())
 	if not _can_write(target):
 		return _result(ERR_NOT_WRITABLE, total, dirs.size(), files.size())

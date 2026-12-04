@@ -407,28 +407,45 @@ func _fill_about_tab() -> void:
 	_export_button.text = I18n.t("导出诊断包")
 
 
-## 把本次会话的日志目录打成 zip 放到桌面。
+## 把本次会话的日志目录打成 zip。
 ##
-## 志愿者报障时"把日志发我"这句话的完成率极低——不是不愿意，是找不到
-## `user://logs` 在哪。所以这一步必须是一键的。
+## 志愿者报障时"把日志发我"这句话的完成率极低——不是不愿意，是找不到日志在
+## 哪。所以这一步必须是一键的，而且**落点必须是用户能看见的地方**：桌面端放
+## 桌面，移动端放在 `logs/`（与 `mods/` 同级，文件管理器可达）。
 func _on_export_diagnostics() -> void:
-	var source := ""
+	var raw := ""
 	if ClassDB.class_exists("VetturaLogger"):
-		source = ProjectSettings.globalize_path(VetturaLogger.new().log_dir())
-	var target_dir := OS.get_system_dir(OS.SYSTEM_DIR_DESKTOP)
-	if target_dir.is_empty() or not DirAccess.dir_exists_absolute(target_dir):
-		target_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
-	if target_dir.is_empty():
-		target_dir = ProjectSettings.globalize_path("user://")
+		raw = VetturaLogger.new().log_dir()
+	var source := _absolute(raw)
+	var target_dir := _export_dir(source)
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-")
-	var target := "%s/vettura-diagnostics-%s.zip" % [target_dir, stamp]
+	var target := target_dir.path_join("vettura-diagnostics-%s.zip" % stamp)
 	var count := _zip_dir(source, target)
 	if count < 0:
 		_export_note.text = I18n.t("导出失败，请手动打包：%s", [source])
-		Log.ui_error("导出诊断包失败：%s" % source)
+		Log.ui_error("导出诊断包失败：%s → %s" % [source, target])
 		return
 	_export_note.text = I18n.t("已导出 %d 个文件：%s", [count, target])
 	Log.info("诊断包已导出：%s（%d 个文件）" % [target, count], "core")
+
+
+## `VetturaLogger.log_dir()` 给的是原生绝对路径；只有虚拟路径才需要 globalize。
+static func _absolute(path: String) -> String:
+	if path.begins_with("user://") or path.begins_with("res://"):
+		return ProjectSettings.globalize_path(path)
+	return path
+
+
+## 诊断包放哪：桌面端优先放桌面；移动端没有可用的"桌面"，就放在日志目录的
+## 上一层——也就是软件根目录下的 `logs/`，与 `mods/` 同级。
+static func _export_dir(source: String) -> String:
+	var desktop := OS.get_system_dir(OS.SYSTEM_DIR_DESKTOP)
+	if desktop != "" and DirAccess.dir_exists_absolute(desktop):
+		return desktop
+	var logs_base := source.get_base_dir()
+	if logs_base != "" and DirAccess.dir_exists_absolute(logs_base):
+		return logs_base
+	return ProjectSettings.globalize_path("user://")
 
 
 ## 递归打包一个目录；返回打包的文件数，失败返回 -1。

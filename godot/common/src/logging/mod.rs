@@ -105,6 +105,32 @@ pub const DEFAULT_MANIFEST: &str = include_str!("defaults/log.cfg");
 /// 日志文件后缀。
 const LOG_FILE_SUFFIX: &str = "log";
 
+/// 软件根目录的设置在 `settings.cfg` 里的位置（与 `game/mod_roots.gd` 对齐）。
+const SETTINGS_PATH: &str = "user://settings.cfg";
+const MODS_SECTION: &str = "mods";
+const MODS_ROOT_KEY: &str = "root";
+
+/// 日志根目录是从哪儿来的（写进 banner，排查"日志怎么跑那儿去了"）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirSource {
+    /// `[log] dir` 显式配置。
+    Config,
+    /// 软件根目录下的 `logs/`（与 `mods/` 同级）。
+    AppRoot,
+    /// 兜底 `user://logs`。
+    Fallback,
+}
+
+impl DirSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            DirSource::Config => "config",
+            DirSource::AppRoot => "app_root",
+            DirSource::Fallback => "fallback",
+        }
+    }
+}
+
 /// 当前 dylib 对应的扩展名（`kn5` / `sim` / `audio` / `render`）。
 ///
 /// 为什么要记：四个扩展各自静态链接了一份本 crate，`seq` 计数器因此是**每扩展
@@ -518,7 +544,75 @@ fn parse_rotate(value: &str) -> Option<Rotate> {
     }
 }
 
-// ---------------------------------------------------------------- flavor 硬闸
+// ---------------------------------------------------------------- 目录解析
+
+/// 从 `settings.cfg` 的文本里取 `[mods] root`。纯字符串，可测。
+///
+/// 为什么 Rust 要读 GDScript 的设置文件：日志初始化发生在 `InitStage::Scene`，
+/// 比任何 autoload 都早，这时没法问 `ModRoots`。而"用户在上一局选过哪个根目录"
+/// 是**已经落盘的事实**，直接读文件最省事。
+///
+/// 只读这一个键、且读不到就返回 `None`——不要把它变成第二个设置系统。
+fn parse_app_root(text: &str) -> Option<String> {
+    let mut in_mods = false;
+    for raw in text.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_mods = line
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .eq_ignore_ascii_case(MODS_SECTION);
+            continue;
+        }
+        if !in_mods {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case(MODS_ROOT_KEY)
+        {
+            let value = unquote(value.trim());
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 读当前配置的软件根目录；没有配置或读不到返回 `None`。
+fn app_root_from_settings() -> Option<String> {
+    let path = native_path(&GString::from(SETTINGS_PATH));
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_app_root(&text)
+}
+
+/// 解析日志根目录。
+///
+/// 1. `[log] dir` 显式配置 → 原样使用（用户说了算）；
+/// 2. 软件根目录已配置且**仍然存在** → `<root>/logs`；
+/// 3. 兜底 `user://logs`。
+///
+/// 第 2 条是移动端适配的核心：`user://` 在 Android 上是
+/// `/data/data/<包名>/files`，文件管理器进不去，报障时根本拿不到日志。放进用户
+/// 自己选的软件根目录（与 `mods/` 同级），用文件管理器就能拷出来。
+///
+/// 要求根目录**已经存在**才用：避免用户删掉根目录后又被我们凭空建回来。
+pub fn resolve_base_dir(cfg: &LogConfig, app_root: Option<&str>) -> (String, DirSource) {
+    if cfg.explicit.contains("dir") {
+        return (cfg.dir.clone(), DirSource::Config);
+    }
+    if let Some(root) = app_root {
+        let root = root.trim_end_matches('/');
+        if !root.is_empty() && std::path::Path::new(root).is_dir() {
+            return (format!("{root}/logs"), DirSource::AppRoot);
+        }
+    }
+    (cfg.dir.clone(), DirSource::Fallback)
+}
 
 /// dev 构建的环形缓冲下限。4096 条在 600Hz 物理循环下可能只覆盖几秒，
 /// 崩溃转储的上下文会太短；dev 是收集数据用的，给足。
@@ -799,9 +893,25 @@ pub fn init_for(extension: &str) {
     // 明明关了配置却还在涨日志时，答案就在那一行里。
     let overrides = apply_flavor(&mut cfg, flavor);
 
-    let native_dir = cfg
-        .file
-        .then(|| prepare_session_dir(&native_path(&GString::from(cfg.dir.as_str())), cfg.max_files));
+    // 目录解析要在 install 之前：banner、panic hook、VetturaLogger.log_dir
+    // 全都用它的结果。
+    let (resolved_base, resolved_source) =
+        resolve_base_dir(&cfg, app_root_from_settings().as_deref());
+    let base_native = native_path(&GString::from(resolved_base.as_str()));
+    let fallback_native = native_path(&GString::from(cfg.dir.as_str()));
+    let (native_dir, base, dir_source) = match cfg.file {
+        true => {
+            let (dir, fell_back) =
+                prepare_session_dir(&base_native, &fallback_native, cfg.max_files);
+            if fell_back {
+                // banner 必须报实际生效的那个目录。
+                (Some(dir), cfg.dir.clone(), DirSource::Fallback)
+            } else {
+                (Some(dir), resolved_base, resolved_source)
+            }
+        }
+        false => (None, resolved_base, resolved_source),
+    };
     if cfg.enabled && !cfg.file && !cfg.console {
         godot_warn!("vettura: log config has file=false and console=false; logging is a no-op");
     }
@@ -850,7 +960,8 @@ pub fn init_for(extension: &str) {
                 flavor = flavor.name(),
                 os = std::env::consts::OS,
                 arch = std::env::consts::ARCH,
-                dir = cfg.dir.as_str(),
+                dir = base.as_str(),
+                dir_source = dir_source.name(),
                 file = cfg.file,
                 console = cfg.console,
                 channels = channels.as_str(),
@@ -885,7 +996,7 @@ fn write_default_manifest(path: &str) {
     let _ = file.write_all(DEFAULT_MANIFEST.as_bytes());
 }
 
-/// 一次运行一个目录：`<dir>/<YYYY-MM-DD>_<pid>/`，并把旧的会话目录按
+/// 一次运行一个目录：`<base>/<YYYY-MM-DD>_<pid>/`，并把旧的会话目录按
 /// `max_files` 修剪掉。
 ///
 /// 为什么不是所有进程共用一个目录：
@@ -896,18 +1007,44 @@ fn write_default_manifest(path: &str) {
 ///
 /// 目录名用「日期 + pid」而不是精确启动时刻：四个扩展各自初始化一次时钟，
 /// 毫秒级差异会让它们各建一个目录，把一次运行拆成四份。
-fn prepare_session_dir(base: &str, keep: usize) -> String {
+///
+/// `primary` 建不出来（典型：Android 上「所有文件访问」被撤销、或 SD 卡拔了）
+/// 就退到 `fallback`——日志宁可落在看不见的 `user://`，也不能因为权限问题直接
+/// 没有日志。
+/// 返回 `(会话目录, 是否退到了 fallback)`。
+///
+/// 第二个返回值必须回传给调用方：banner 要报**实际生效**的目录。否则会出现
+/// "日志里写着 A 路径、文件其实在 B 路径"——这种自相矛盾的日志比没有更糟。
+fn prepare_session_dir(primary: &str, fallback: &str, keep: usize) -> (String, bool) {
     let name = clock::init().dir_name();
-    let dir = std::path::Path::new(base).join(name);
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!(
-            "[vettura-log] cannot create session dir {}: {err}; falling back to {base}",
-            dir.display()
-        );
-        return base.to_owned();
+    // primary == fallback 时只试一次，别把同一个错误打两遍。
+    let candidates: &[&str] = if primary == fallback {
+        &[primary]
+    } else {
+        &[primary, fallback]
+    };
+    for (index, base) in candidates.iter().enumerate() {
+        let dir = std::path::Path::new(base).join(name);
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => {
+                if index > 0 {
+                    eprintln!(
+                        "[vettura-log] cannot write under {primary}; falling back to {base}"
+                    );
+                }
+                prune_session_dirs(base, keep, name);
+                return (dir.to_string_lossy().into_owned(), index > 0);
+            }
+            Err(err) => {
+                eprintln!(
+                    "[vettura-log] cannot create session dir {}: {err}",
+                    dir.display()
+                );
+            }
+        }
     }
-    prune_session_dirs(base, keep, name);
-    dir.to_string_lossy().into_owned()
+    // 两处都失败：返回 primary，让后续 appender 自己降级（控制台仍在）。
+    (primary.to_owned(), true)
 }
 
 /// 只删**形状严格匹配**的会话目录（`clock::is_session_dir`），且永远跳过当前
@@ -1260,6 +1397,58 @@ mod tests {
         assert_eq!(parse_level("warning"), Some(Level::WARN));
         assert_eq!(parse_level("ERROR"), Some(Level::ERROR));
         assert_eq!(parse_level("nonsense"), None);
+    }
+
+    // ------------------------------------------------------------ 目录解析
+
+    #[test]
+    fn parse_app_root_reads_mods_section() {
+        let text = "[audio]\nvolume=0.8\n\n[mods]\nroot=\"/storage/emulated/0/vettura\"\n";
+        assert_eq!(
+            parse_app_root(text).as_deref(),
+            Some("/storage/emulated/0/vettura")
+        );
+    }
+
+    #[test]
+    fn parse_app_root_ignores_other_sections_and_empty_root() {
+        // 别的 section 里的同名键不算。
+        assert_eq!(parse_app_root("[video]\nroot=\"/tmp/x\"\n"), None);
+        // 空字符串 = 用户清掉了根目录设置。
+        assert_eq!(parse_app_root("[mods]\nroot=\"\"\n"), None);
+        assert_eq!(parse_app_root(""), None);
+    }
+
+    #[test]
+    fn explicit_dir_beats_app_root() {
+        let cfg = LogConfig::parse("dir=\"/tmp/custom-logs\"\n");
+        let (dir, source) = resolve_base_dir(&cfg, Some("/storage/emulated/0/vettura"));
+        assert_eq!(source, DirSource::Config);
+        assert_eq!(dir, "/tmp/custom-logs");
+    }
+
+    /// 软件根目录存在 → 落到 `<root>/logs`（与 `mods/` 同级）。
+    #[test]
+    fn app_root_yields_sibling_logs_dir() {
+        let root = std::env::temp_dir().join(format!("vettura-root-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root_text = root.to_string_lossy().to_string();
+        let (dir, source) = resolve_base_dir(&LogConfig::default(), Some(&root_text));
+        assert_eq!(source, DirSource::AppRoot);
+        assert_eq!(dir, format!("{root_text}/logs"));
+    }
+
+    /// 根目录被删掉/没权限时不能凭空建回来，直接兜底到 user://。
+    #[test]
+    fn missing_app_root_falls_back() {
+        let (dir, source) =
+            resolve_base_dir(&LogConfig::default(), Some("/nonexistent/vettura-root"));
+        assert_eq!(source, DirSource::Fallback);
+        assert_eq!(dir, "user://logs");
+
+        // 完全没配置根目录时同样兜底。
+        let (_, source) = resolve_base_dir(&LogConfig::default(), None);
+        assert_eq!(source, DirSource::Fallback);
     }
 
     // ------------------------------------------------------------ 分区清单

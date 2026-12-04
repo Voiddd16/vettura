@@ -21,6 +21,7 @@ func _ready() -> void:
 
 	_test_missing_and_file()
 	_test_not_empty()
+	_test_own_dirs_only()
 	_test_empty_root_flow()
 	_test_reselect_and_clear()
 	_test_resolve_selected_path()
@@ -59,6 +60,25 @@ func _test_not_empty() -> void:
 	_expect_code("非空目录", result, ModRoots.ERR_NOT_EMPTY)
 	if int(result.get("entries", 0)) != 2:
 		_fail("非空目录条目数应为 2，实际 %d" % int(result.get("entries", 0)))
+
+
+## 只含本程序自己创建的子目录（`mods/` + `logs/`）时，必须仍被接受。
+##
+## 回归用：日志默认落在 `<根目录>/logs`，如果校验只认 `mods/`，用户清掉设置后
+## 重选同一个目录会被判"非空"——指着自家生成的两个文件夹报错。
+func _test_own_dirs_only() -> void:
+	var root := _dir("own_dirs")
+	DirAccess.make_dir_recursive_absolute(root.path_join("mods"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("logs"))
+	var result := ModRoots.validate_root(root)
+	if not bool(result.get("ok", false)):
+		_fail("只含 mods/ + logs/ 的目录不该被判为无效：%s" % ModRoots.describe(result))
+	# 多一个陌生目录就要拒绝：这条防的是"误选 Download"。
+	var strange := _dir("own_dirs_strange")
+	DirAccess.make_dir_recursive_absolute(strange.path_join("mods"))
+	DirAccess.make_dir_recursive_absolute(strange.path_join("logs"))
+	DirAccess.make_dir_recursive_absolute(strange.path_join("photos"))
+	_expect_code("含陌生目录", ModRoots.validate_root(strange), ModRoots.ERR_NOT_EMPTY)
 
 
 ## 空目录 → 设为根目录 → 自动建 mods/ → ModLibrary 能扫到里面的车。

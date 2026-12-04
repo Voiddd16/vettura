@@ -75,7 +75,7 @@ section：`[log]` 全局、`[channel.*]` 通道、`[target.*]` 单模块；老�
 enabled=true
 level="info"          ; trace|debug|info|warn|error，全局默认
 file=true             ; 落盘开关
-dir="user://logs"     ; 日志根目录（每次运行在其下建 <日期>_<pid>/ 子目录）
+dir="user://logs"     ; 日志根目录。不写时：软件根目录/logs（与 mods/ 同级）→ user://logs
 rotate="daily"        ; daily|never
 max_files=7           ; 每个通道保留几份；同时是"保留几份会话目录"
 console=true          ; 是否同时打到 Godot 控制台（stdout）
@@ -275,6 +275,8 @@ backtrace:
 | 跨扩展 `seq` | 每扩展独立 + `ext:` 前缀 | 四个 dylib 各静态链接一份，`static` 不共享；跨扩展看墙钟 |
 | 乱序 / 丢行 | 都计数并在退出时报出 | 「日志里没有」≠「没发生」，不记账就是自欺 |
 | 会话目录 | `<日期>_<pid>/`，不是精确启动时刻 | 四个扩展各自初始化时钟，毫秒差异会把一次运行拆成四份 |
+| 日志根目录 | 软件根目录/logs → `user://logs` | 移动端 `user://` 用户进不去，报障时拿不到；与 `mods/` 同级才拷得出来 |
+| `log.cfg` 位置 | 仍留 `user://` | 它的位置不能依赖 `dir` 的值（先有鸡还是先有蛋）；且属于程序侧配置，不是用户资产 |
 
 ## 10. 验证
 

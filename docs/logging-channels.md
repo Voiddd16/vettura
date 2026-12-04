@@ -70,7 +70,7 @@ vettura_gd::<channel>（GDScript 显式指定）                                
 enabled=true
 level="info"
 file=true
-dir="user://logs"
+dir="user://logs"          ; 日志根目录。不写时按"软件根目录/logs → user://logs"解析（见 §5）
 rotate="daily"             ; daily|never
 max_files=7                ; 按通道各自计算；同时是"保留几份会话目录"
 console=true
@@ -223,7 +223,7 @@ section > 条目级标注（一行，机械可判）。现在只有 6 个差异�
 ### 一会话一目录
 
 ```
-user://logs/2026-12-04_41234/
+<日志根目录>/2026-12-04_41234/
     vettura-core.2026-12-04.log
     vettura-load.…
     vettura-race.…
@@ -231,6 +231,37 @@ user://logs/2026-12-04_41234/
     vettura-audio.…
     last-crash.log          ← panic 转储
 ```
+
+#### 日志根目录在哪（移动端适配）
+
+| 优先级 | 条件 | 根目录 |
+| --- | --- | --- |
+| 1 | `[log] dir` 显式配置 | 原样使用 |
+| 2 | 软件根目录已配置且仍然存在 | `<软件根目录>/logs`（**与 `mods/` 同级**） |
+| 3 | 以上都没有 | `user://logs` |
+
+第 2 条是移动端适配的关键：`user://` 在 Android 上是
+`/data/data/com.vettura.game/files`，**文件管理器进不去**，报障时根本拿不到日志。
+放进用户自己选的软件根目录（`mods/` 的父目录），用文件管理器就能拷出来，也正好
+和 `mods/` 放一起——"这个 app 的东西都在这一层"。
+
+配套细节：
+
+- Rust 在 `InitStage::Scene` 读 `settings.cfg` 的 `[mods] root`（只读这一个键），
+  因为那时还问不到 `ModRoots` autoload；
+- 根目录**必须已经存在**才会用（`is_dir()`）——不能让"用户删掉根目录"变成
+  "我们把它凭空建回来"；
+- 写不进去（Android「所有文件访问」被撤销、SD 卡拔了）就**退到 `user://logs`**，
+  并在 banner 里把 `dir` / `dir_source` 报成实际生效的那一个。日志宁可落在看不
+  见的地方，也不能因为权限问题直接没有日志；
+- banner 的 `dir_source` 取值：`config` / `app_root` / `fallback`，一眼能看出
+  "日志为什么在那儿"；
+- 目录在**启动时**解析一次，所以移动端首次选完根目录后要重启一次才生效。
+
+`last-crash.log` 跟会话目录走；`log.cfg` 仍留在 `user://`（它的位置不能依赖
+`dir` 的值，否则是先有鸡还是先有蛋）。
+
+#### 为什么一次运行一个目录
 
 一举四得：
 
@@ -243,7 +274,7 @@ user://logs/2026-12-04_41234/
 毫秒级差异会让它们各建一个目录，把一次运行拆成四份。
 
 裁剪只删**形状严格匹配** `YYYY-MM-DD_<数字>` 的目录，且永远跳过当前那个——
-`dir` 指向用户自己的目录时，宁可留垃圾也不能误删。
+根目录指向用户自己的目录时，宁可留垃圾也不能误删。
 
 ### 采样层与聚合的关系
 

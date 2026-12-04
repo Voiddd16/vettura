@@ -64,23 +64,20 @@ impl VetturaLogger {
         );
     }
 
-    /// 日志目录（Godot 虚拟路径）。落在文件上时带上本次会话的子目录，
-    /// 因为一次运行一个目录（`user://logs/2026-12-04_41234`）。
+    /// 本次会话的日志目录，**原生绝对路径**（如
+    /// `/storage/emulated/0/vettura/logs/2026-12-04_41234`）。
+    ///
+    /// 返回绝对路径而不是 `user://` 形式，是因为移动端 `user://` 对用户不可达，
+    /// 「关于」页要显示的是一个能照着找的地址。落盘关闭时退回归属的基目录。
     #[func]
     pub fn log_dir(&self) -> GString {
         let Some(state) = runtime::state() else {
             return GString::new();
         };
-        let (base, file) = {
-            let cfg = runtime::lock(&state.cfg);
-            (cfg.dir.clone(), cfg.file)
-        };
-        if file
-            && let Some(session) = vettura_godot_common::logging::clock::session()
-        {
-            return GString::from(format!("{base}/{}", session.dir_name()).as_str());
+        if let Some(dir) = &state.native_dir {
+            return GString::from(dir.as_str());
         }
-        GString::from(base.as_str())
+        GString::from(runtime::lock(&state.cfg).dir.as_str())
     }
 
     /// 切换运行阶段（`boot` / `lobby` / `loading` / `drive` / `showroom`）。
