@@ -102,6 +102,7 @@ func has_car() -> bool:
 	return _car_root != null
 
 func _ready() -> void:
+	Log.set_phase("showroom")
 	_settings_button.pressed.connect(_on_settings_button_pressed)
 	_lobby_button.pressed.connect(_on_lobby_button_pressed)
 	GameSettings.changed.connect(_on_setting_changed)

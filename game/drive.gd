@@ -91,6 +91,7 @@ var _engine_event := ""
 
 
 func _ready() -> void:
+	Log.set_phase("drive")
 	# 远平面 = 引擎的“距离 + 视锥”剔除边界；碰撞在 Jolt，不受影响。
 	DisplayPipeline.apply_view_distance(_camera)
 	_apply_safe_area()

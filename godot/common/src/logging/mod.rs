@@ -78,6 +78,8 @@ use tracing_subscriber::{Registry, registry};
 
 use crate::paths::native_path;
 
+pub mod clock;
+pub mod layout;
 pub mod panic_hook;
 pub mod ring;
 pub mod route;
@@ -85,6 +87,7 @@ pub mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use layout::{ClockFormat, ClockGate, ClockLayer};
 use ring::{RingLayer, RingState};
 pub use route::{Channel, route};
 pub use runtime::poll_config_reload;
@@ -101,6 +104,44 @@ pub const DEFAULT_MANIFEST: &str = include_str!("defaults/log.cfg");
 
 /// 日志文件后缀。
 const LOG_FILE_SUFFIX: &str = "log";
+
+/// 当前 dylib 对应的扩展名（`kn5` / `sim` / `audio` / `render`）。
+///
+/// 为什么要记：四个扩展各自静态链接了一份本 crate，`seq` 计数器因此是**每扩展
+/// 独立**的，同一个 `core.log` 里会出现四个都从 1 开始的序列。把扩展名写进
+/// `seq` 字段（`seq=sim:41`）才能区分来源；跨扩展的先后看墙钟。
+static EXTENSION: OnceLock<String> = OnceLock::new();
+
+/// 本 dylib 的扩展名；未初始化时返回 `?`（单测路径）。
+pub fn extension_name() -> &'static str {
+    EXTENSION.get().map(String::as_str).unwrap_or("?")
+}
+
+/// 已知运行阶段。写进每条日志，用来回答"这条是在大厅还是比赛里发生的"。
+const PHASES: [&str; 6] = ["boot", "lobby", "loading", "drive", "showroom", "other"];
+
+/// 当前阶段下标。
+///
+/// 用 `AtomicU8` 而不是 `Mutex<String>`：这是每条日志都要读的**热路径**，
+/// 600Hz 物理循环下不能每行抢一次锁。阶段是有限集合，下标足够。
+static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 切换阶段（不认识的按 `other` 记，不报错——这是诊断字段，不该打断流程）。
+pub fn set_phase(phase: &str) {
+    use std::sync::atomic::Ordering;
+    let index = PHASES
+        .iter()
+        .position(|known| *known == phase)
+        .unwrap_or(PHASES.len() - 1);
+    PHASE.store(index as u8, Ordering::Relaxed);
+}
+
+/// 当前阶段名。
+pub fn phase() -> &'static str {
+    use std::sync::atomic::Ordering;
+    let index = PHASE.load(Ordering::Relaxed) as usize;
+    PHASES[index.min(PHASES.len() - 1)]
+}
 
 /// 存放 writer 线程的 `WorkerGuard`：drop 会 flush 并 join，必须活到进程退出。
 static GUARDS: OnceLock<Mutex<Vec<WorkerGuard>>> = OnceLock::new();
@@ -645,6 +686,7 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
     let mut channel_layers = Vec::new();
     let mut channel_filters: Vec<(Channel, Arc<DynamicFilter>)> = Vec::new();
     let mut aggregators: Vec<Arc<WarnGate>> = Vec::new();
+    let mut drop_counters = Vec::new();
     for channel in cfg.active_channels() {
         let channel_cfg = cfg.channel(channel);
         let writer = match (native_dir, cfg.file) {
@@ -667,6 +709,8 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
         let gate = Arc::new(WarnGate::new(true));
         aggregators.push(gate.clone());
         channel_filters.push((channel, dynamic.clone()));
+        // 队列满时 tracing-appender 会丢行；计数器要留到会话结束时报出来。
+        drop_counters.push((channel, writer.error_counter()));
         channel_layers.push(
             fmt_layer()
                 .with_writer(writer)
@@ -691,7 +735,12 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
     let ring_gate = Arc::new(WarnGate::new(false));
     let ring_layer = RingLayer::new(ring.clone(), ring_gate);
 
+    // ClockLayer 必须是第一个 `.with()`：`Layered` 是 inner 先执行，所以它会在
+    // 所有 sink 之前采一次点，后面各层共用同一个 (seq, mono)。顺序反了不会报错，
+    // 只会让同一条日志在文件/控制台/ring 里带着三个不同的 seq。
+    let clock_level = most_verbose_level(cfg);
     let subscriber = registry()
+        .with(ClockLayer.with_filter(ClockGate::new(clock_level)))
         .with(ring_layer)
         .with(console_layer)
         // `Vec<L>` 实现了 `Layer`：通道层数量随配置变，链式 `.with()` 写不出来。
@@ -704,6 +753,7 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
                 channel_filters,
                 cfg.console.then_some(console_dynamic),
                 aggregators,
+                drop_counters,
                 native_dir.map(str::to_owned),
             );
             panic_hook::install();
@@ -725,6 +775,8 @@ pub fn init_from_user_config() {
 /// 每个 `.dylib` 的，彼此不共享。四个扩展各自安装一个 subscriber，写同一个
 /// `user://log.cfg` 指定的文件（O_APPEND 追加），这样各扩展的日志都不会丢。
 pub fn init_for(extension: &str) {
+    // 只有第一个扩展能设上；同一 dylib 重复 init 时保留原值。
+    let _ = EXTENSION.set(extension.to_owned());
     let flavor = Flavor::detect();
     let path = native_path(&GString::from(LOG_CONFIG_PATH));
     let mut cfg = match std::fs::read_to_string(&path) {
@@ -747,11 +799,9 @@ pub fn init_for(extension: &str) {
     // 明明关了配置却还在涨日志时，答案就在那一行里。
     let overrides = apply_flavor(&mut cfg, flavor);
 
-    let native_dir = if cfg.file {
-        Some(native_path(&GString::from(cfg.dir.as_str())))
-    } else {
-        None
-    };
+    let native_dir = cfg
+        .file
+        .then(|| prepare_session_dir(&native_path(&GString::from(cfg.dir.as_str())), cfg.max_files));
     if cfg.enabled && !cfg.file && !cfg.console {
         godot_warn!("vettura: log config has file=false and console=false; logging is a no-op");
     }
@@ -835,6 +885,61 @@ fn write_default_manifest(path: &str) {
     let _ = file.write_all(DEFAULT_MANIFEST.as_bytes());
 }
 
+/// 一次运行一个目录：`<dir>/<YYYY-MM-DD>_<pid>/`，并把旧的会话目录按
+/// `max_files` 修剪掉。
+///
+/// 为什么不是所有进程共用一个目录：
+/// - 开发时同时开编辑器 + 导出包 + headless 冒烟是常态，两个进程追加同一个
+///   文件会交错，读起来像鬼打墙；
+/// - 一次运行的五个通道文件放在同一目录里，跨通道按 `seq` 对齐才有可能；
+/// - 「导出诊断包」正好就是打包这个目录，不用挑文件。
+///
+/// 目录名用「日期 + pid」而不是精确启动时刻：四个扩展各自初始化一次时钟，
+/// 毫秒级差异会让它们各建一个目录，把一次运行拆成四份。
+fn prepare_session_dir(base: &str, keep: usize) -> String {
+    let name = clock::init().dir_name();
+    let dir = std::path::Path::new(base).join(name);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "[vettura-log] cannot create session dir {}: {err}; falling back to {base}",
+            dir.display()
+        );
+        return base.to_owned();
+    }
+    prune_session_dirs(base, keep, name);
+    dir.to_string_lossy().into_owned()
+}
+
+/// 只删**形状严格匹配**的会话目录（`clock::is_session_dir`），且永远跳过当前
+/// 这个。`dir` 指向用户自己的目录时，宁可留垃圾也不能误删。
+fn prune_session_dirs(base: &str, keep: usize, current: &str) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    let mut sessions: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name != current && clock::is_session_dir(&name)
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+    if sessions.len() <= keep {
+        return;
+    }
+    sessions.sort_by_key(|(modified, _)| *modified);
+    // 最新的 keep 个留下，剩下的从最旧开始删。
+    let remove = sessions.len() - keep;
+    for (_, path) in sessions.into_iter().take(remove) {
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
 /// 建单个通道的文件 writer：轮转文件 + 非阻塞 writer。失败只降级（其余通道与
 /// 控制台仍在），不 panic。
 fn build_channel_writer(
@@ -880,26 +985,33 @@ fn keep_guard_alive(guard: WorkerGuard) {
 // 两个注意点：
 // 1. 返回值必须是具体类型而不是 `impl Layer`——`with_writer` 是 `fmt::Layer`
 //    的固有方法，经 `impl Trait` 返回会被屏蔽；
-// 2. `S` 保持泛型不钉死：`fmt::Layer<Registry>` 只能挂到 Registry 上，而两个
-//    sink 是叠两层（console 在 file 之上），S 必须由链接处推断。
+// 2. `S` 保持泛型不钉死：`fmt::Layer<Registry>` 只能挂到 Registry 上，而多个
+//    sink 是叠起来的，S 必须由链接处推断。
+type BaseFormat = tracing_subscriber::fmt::format::Format<
+    tracing_subscriber::fmt::format::Full,
+    tracing_subscriber::fmt::time::SystemTime,
+>;
+
 type FmtLayer<S = Registry> = tracing_subscriber::fmt::Layer<
     S,
     tracing_subscriber::fmt::format::DefaultFields,
-    tracing_subscriber::fmt::format::Format<
-        tracing_subscriber::fmt::format::Full,
-        tracing_subscriber::fmt::time::SystemTime,
-    >,
+    ClockFormat<BaseFormat>,
     fn() -> std::io::Stdout,
 >;
 
 /// 各层共用的格式：无 ANSI（Godot 输出面板不渲染转义序列）、带线程名 /
-/// 文件名 / 行号 / span 上下文——出错时的定位线索全在这里。
-fn fmt_layer<S>() -> FmtLayer<S> {
-    tracing_subscriber::fmt::layer()
+/// 文件名 / 行号 / span 上下文——出错时的定位线索全在这里；最前面再加
+/// `seq` 与相对会话时间（见 `layout.rs`）。
+fn fmt_layer<S>() -> FmtLayer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let format = tracing_subscriber::fmt::format::Format::default()
         .with_ansi(false)
         .with_thread_names(true)
         .with_file(true)
-        .with_line_number(true)
+        .with_line_number(true);
+    tracing_subscriber::fmt::layer().event_format(ClockFormat::new(format))
 }
 
 /// 把指令串编译成 `EnvFilter`；非法串降级成级别默认值（别让配置错误打死日志）。
@@ -938,6 +1050,29 @@ fn rank(level: Level) -> u8 {
         Level::WARN => 3,
         Level::ERROR => 4,
     }
+}
+
+/// 所有 sink 里**最啰嗦**的级别（rank 最小）。用来决定采样层的级别门：
+/// 比它还安静的日志根本不会写给任何地方，采样层也就不该被唤醒。
+fn most_verbose_level(cfg: &LogConfig) -> Level {
+    let mut level = cfg.level;
+    let mut consider = |candidate: Level| {
+        if rank(candidate) < rank(level) {
+            level = candidate;
+        }
+    };
+    if cfg.console {
+        consider(cfg.console_level);
+    }
+    for channel in cfg.active_channels() {
+        consider(cfg.channel(channel).level);
+    }
+    for target in cfg.targets.values() {
+        if target.enabled {
+            consider(target.level);
+        }
+    }
+    level
 }
 
 fn bad_value_issue(index: usize, key: &str, value: &str) -> String {

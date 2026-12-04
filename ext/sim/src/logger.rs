@@ -64,12 +64,39 @@ impl VetturaLogger {
         );
     }
 
-    /// 日志目录（Godot 虚拟路径，如 `user://logs`）。
+    /// 日志目录（Godot 虚拟路径）。落在文件上时带上本次会话的子目录，
+    /// 因为一次运行一个目录（`user://logs/2026-12-04_41234`）。
     #[func]
     pub fn log_dir(&self) -> GString {
-        runtime::state()
-            .map(|state| GString::from(runtime::lock(&state.cfg).dir.as_str()))
-            .unwrap_or_default()
+        let Some(state) = runtime::state() else {
+            return GString::new();
+        };
+        let (base, file) = {
+            let cfg = runtime::lock(&state.cfg);
+            (cfg.dir.clone(), cfg.file)
+        };
+        if file
+            && let Some(session) = vettura_godot_common::logging::clock::session()
+        {
+            return GString::from(format!("{base}/{}", session.dir_name()).as_str());
+        }
+        GString::from(base.as_str())
+    }
+
+    /// 切换运行阶段（`boot` / `lobby` / `loading` / `drive` / `showroom`）。
+    /// 阶段会打进每条日志的前缀，用来区分"这条是在大厅还是比赛里发生的"。
+    /// 不认识的阶段按 `other` 记，不报错。
+    #[func]
+    pub fn set_phase(&self, phase: GString) {
+        vettura_godot_common::logging::set_phase(&phase.to_string());
+    }
+
+    /// 一句人话的运行期统计：目录 / 丢弃条数 / 乱序条数 / 缓冲条数。
+    ///
+    /// 丢弃与乱序都必须能问出来——「日志里没有」不等于「没发生」。
+    #[func]
+    pub fn stats(&self) -> GString {
+        GString::from(runtime::stats_report().as_str())
     }
 
     /// 环形缓冲最近 `count` 条（时间正序；`count <= 0` = 全部）。

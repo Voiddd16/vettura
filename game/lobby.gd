@@ -90,6 +90,7 @@ var _root_prompted := false
 
 
 func _ready() -> void:
+	Log.set_phase("lobby")
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_apply_safe_area)
 	_drive_button.pressed.connect(_on_drive_pressed)

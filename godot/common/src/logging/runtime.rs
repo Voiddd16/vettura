@@ -37,6 +37,7 @@ use tracing::metadata::Metadata;
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::{Context, Filter};
 
+use super::clock;
 use super::ring::RingState;
 use super::route::{Channel, route};
 use super::{LOG_CONFIG_PATH, LogConfig, env_directives, env_filter, strictest};
@@ -161,6 +162,8 @@ struct GateEntry {
     shown: bool,
     /// 窗口内已抑制的条数。
     suppressed: u32,
+    /// 窗口开始那条事件的 `seq`——聚合行要报区间，而不是把 N 条伪造成"此刻"。
+    first_seq: u64,
     window_start: Instant,
     snapshot: MetaSnapshot,
 }
@@ -180,6 +183,9 @@ struct MetaSnapshot {
 pub struct Aggregate {
     snapshot: MetaSnapshot,
     suppressed: u32,
+    /// 被抑制区间的首尾 `seq`（含被放行的首条与最后一条重复）。
+    first_seq: u64,
+    last_seq: u64,
 }
 
 impl WarnGate {
@@ -206,6 +212,7 @@ impl WarnGate {
 
     fn allow_at(&self, metadata: &Metadata<'_>, now: Instant) -> bool {
         let mut inner = lock(&self.inner);
+        let seq = clock::current().seq;
         let snapshot = MetaSnapshot {
             target: metadata.target().to_owned(),
             level: *metadata.level(),
@@ -222,6 +229,7 @@ impl WarnGate {
                     GateEntry {
                         shown: true,
                         suppressed: 0,
+                        first_seq: seq,
                         window_start: now,
                         snapshot,
                     },
@@ -256,6 +264,8 @@ impl WarnGate {
                             inner.pending.push(Aggregate {
                                 snapshot: entry.snapshot.clone(),
                                 suppressed: entry.suppressed,
+                                first_seq: entry.first_seq,
+                                last_seq: seq,
                             });
                         }
                         inner.entries.insert(
@@ -263,6 +273,7 @@ impl WarnGate {
                             GateEntry {
                                 shown: true,
                                 suppressed: 0,
+                                first_seq: seq,
                                 window_start: now,
                                 snapshot,
                             },
@@ -291,9 +302,12 @@ impl WarnGate {
                 && self.aggregator
                 && entry.suppressed > 0
             {
+                let last_seq = clock::current().seq;
                 inner.pending.push(Aggregate {
                     snapshot: entry.snapshot,
                     suppressed: entry.suppressed,
+                    first_seq: entry.first_seq,
+                    last_seq,
                 });
             }
         }
@@ -342,6 +356,8 @@ pub struct LogState {
     /// 聚合者 gate：每个通道一把（同一事件只命中一个通道，不会重复报数）；
     /// 一个通道文件都没建时退化成控制台那把。
     aggregators: Vec<Arc<WarnGate>>,
+    /// 每通道的"丢行"计数（`non_blocking` 队列满时会丢，不记账就等于假装没发生）。
+    drop_counters: Vec<(Channel, tracing_appender::non_blocking::ErrorCounter)>,
     pub ring: Arc<RingState>,
     /// 日志目录的原生路径（panic hook 直接用，绕开 Godot API）。
     pub native_dir: Option<String>,
@@ -376,6 +392,7 @@ pub fn create_state(
     channel_filters: Vec<(Channel, Arc<DynamicFilter>)>,
     console_filter: Option<Arc<DynamicFilter>>,
     aggregators: Vec<Arc<WarnGate>>,
+    drop_counters: Vec<(Channel, tracing_appender::non_blocking::ErrorCounter)>,
     native_dir: Option<String>,
 ) {
     let cfg_path = native_path_of(LOG_CONFIG_PATH);
@@ -388,6 +405,7 @@ pub fn create_state(
         channel_filters,
         console_filter,
         aggregators,
+        drop_counters,
         ring,
         native_dir,
         cfg_path,
@@ -395,6 +413,31 @@ pub fn create_state(
         next_poll: Mutex::new(None),
     });
     let _ = STATE.set(state);
+}
+
+/// 一句人话的运行期统计，给 `VetturaLogger.stats()` / 退出时那条收尾日志用。
+///
+/// 三个数字各有含义：
+/// - `丢弃`：`non_blocking` 队列满被丢掉的条数（不记就等于假装没发生）；
+/// - `乱序`：写出的 `seq` 比已见的更小的次数（写序 ≠ 发生时序，见 `clock.rs`）；
+/// - `缓冲`：环形缓冲当前条数。
+pub fn stats_report() -> String {
+    let Some(state) = STATE.get() else {
+        return "日志未安装（log.cfg enabled=false）".to_owned();
+    };
+    let dropped: usize = state
+        .drop_counters
+        .iter()
+        .map(|(_, counter)| counter.dropped_lines())
+        .sum();
+    let out_of_order = super::clock::session()
+        .map(super::clock::SessionClock::out_of_order)
+        .unwrap_or(0);
+    let dir = state.native_dir.clone().unwrap_or_else(|| "—".to_owned());
+    format!(
+        "日志统计：目录={dir} 丢弃={dropped} 乱序={out_of_order} 缓冲={} 条",
+        state.ring.len()
+    )
 }
 
 /// 配置文件的原生路径。安装期调用（有 Godot 单例）；
@@ -629,6 +672,9 @@ pub fn poll_config_reload() {
 }
 
 /// 发一条聚合事件：`vettura_log` 前缀 target 保证各 sink 的 gate 都 bypass。
+///
+/// 报的是**区间**而不是"此刻"：如果只写"抑制了 N 条"，等于把 N 个事件伪造到
+/// 汇总时刻，读时间线的人会被骗（"为什么 12:00 突然刷了 300 条告警"）。
 fn emit_aggregate(aggregate: Aggregate) {
     let snapshot = aggregate.snapshot;
     tracing::warn!(
@@ -638,7 +684,11 @@ fn emit_aggregate(aggregate: Aggregate) {
         file = snapshot.file.as_deref().unwrap_or(""),
         line = snapshot.line.unwrap_or(0),
         suppressed = aggregate.suppressed,
-        "同类日志聚合：5s 窗口内抑制了 {} 条", aggregate.suppressed,
+        seq_range = format!("{}..{}", aggregate.first_seq, aggregate.last_seq).as_str(),
+        "同类日志聚合：5s 窗口 [seq {}..{}] 内抑制了 {} 条",
+        aggregate.first_seq,
+        aggregate.last_seq,
+        aggregate.suppressed,
     );
 }
 

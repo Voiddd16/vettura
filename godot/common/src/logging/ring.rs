@@ -42,8 +42,19 @@ pub struct RingState {
 }
 
 struct RingInner {
-    lines: VecDeque<String>,
+    lines: VecDeque<Entry>,
     capacity: usize,
+    /// 因容量滚出了多少条（转储时标出来，免得把"没发生"当成"没记录"）。
+    evicted: u64,
+}
+
+/// 一条缓冲记录：`seq` 用于**转储时排序**。
+///
+/// 为什么必须排：环形缓冲是 `Mutex` 保护的，写入顺序 = 抢锁顺序，未必等于
+/// `seq` 顺序；崩溃转储如果不排序，读起来就是乱序的时间线。
+struct Entry {
+    seq: u64,
+    line: String,
 }
 
 impl RingState {
@@ -53,6 +64,7 @@ impl RingState {
             inner: Mutex::new(RingInner {
                 lines: VecDeque::with_capacity(capacity.min(4096)),
                 capacity,
+                evicted: 0,
             }),
         }
     }
@@ -63,39 +75,68 @@ impl RingState {
         inner.capacity = capacity;
         while inner.lines.len() > capacity {
             inner.lines.pop_front();
+            inner.evicted += 1;
         }
     }
 
-    pub fn push(&self, line: String) {
+    pub fn push(&self, seq: u64, line: String) {
         let mut inner = lock(&self.inner);
-        inner.lines.push_back(line);
+        inner.lines.push_back(Entry { seq, line });
         while inner.lines.len() > inner.capacity {
             inner.lines.pop_front();
+            inner.evicted += 1;
         }
     }
 
-    /// 最近 `count` 条，按时间正序（旧在前）。`usize::MAX` = 全部。
+    /// 最近 `count` 条，按 `seq` 正序（旧在前）。`usize::MAX` = 全部。
     pub fn recent(&self, count: usize) -> Vec<String> {
-        let inner = lock(&self.inner);
-        inner
-            .lines
-            .iter()
-            .rev()
-            .take(count)
-            .rev()
-            .cloned()
-            .collect()
+        let mut entries = self.sorted();
+        let keep_from = entries.len().saturating_sub(count);
+        entries.drain(..keep_from);
+        entries.into_iter().map(|entry| entry.line).collect()
     }
 
-    /// 全量转储，一行一条（不含结尾换行）。
+    /// 全量转储，一行一条（不含结尾换行），按 `seq` 排序。
     pub fn dump(&self) -> String {
+        let evicted = lock(&self.inner).evicted;
+        let mut text = String::new();
+        if evicted > 0 {
+            // 明确告诉读者"前面缺了 N 条"，比静默丢更可信。
+            let _ = writeln!(text, "--- 环形缓冲已回绕：最早 {evicted} 条被覆盖 ---");
+        }
+        text.push_str(
+            &self
+                .sorted()
+                .into_iter()
+                .map(|entry| entry.line)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        text
+    }
+
+    /// 当前缓冲条数。
+    pub fn len(&self) -> usize {
+        lock(&self.inner).lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 取快照并按 `seq` 排序（写序 ≠ seq 序，见 [`Entry`]）。
+    fn sorted(&self) -> Vec<Entry> {
         let inner = lock(&self.inner);
-        inner
+        let mut entries: Vec<Entry> = inner
             .lines
             .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
+            .map(|entry| Entry {
+                seq: entry.seq,
+                line: entry.line.clone(),
+            })
+            .collect();
+        entries.sort_by_key(|entry| entry.seq);
+        entries
     }
 }
 
@@ -126,17 +167,27 @@ where
         if !self.gate.allow(event.metadata()) {
             return;
         }
-        self.state.push(format_ring_line(event, &ctx));
+        let seq = super::clock::current().seq;
+        self.state.push(seq, format_ring_line(event, &ctx));
     }
 }
 
-/// 一条紧凑行：`时间 LEVEL target 消息 字段…  [span{字段} > span…]`。
+/// 一条紧凑行：`seq=.. +秒 时间 LEVEL target 消息 字段…  [span{字段} > span…]`。
 fn format_ring_line<S>(event: &Event<'_>, ctx: &Context<'_, S>) -> String
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     let meta = event.metadata();
+    let sample = super::clock::current();
     let mut line = String::new();
+    let _ = write!(
+        line,
+        "[{:<8}] seq={}:{:<5} +{:>9.6}s ",
+        super::phase(),
+        super::extension_name(),
+        sample.seq,
+        sample.mono_us as f64 / 1_000_000.0
+    );
     {
         let mut writer = FmtWriter::new(&mut line);
         // SystemTime 内部取 now()；写失败（时间倒流等）就留空，不因格式化打断记录。
@@ -239,18 +290,18 @@ mod tests {
     fn evicts_oldest_beyond_capacity() {
         let ring = RingState::new(3);
         for index in 0..5 {
-            ring.push(format!("line-{index}"));
+            ring.push(index as u64, format!("line-{index}"));
         }
         assert_eq!(ring.recent(usize::MAX).len(), 3);
         assert_eq!(ring.recent(10), vec!["line-2", "line-3", "line-4"]);
     }
 
-    /// recent 的顺序：旧在前、新在后（dump/recent 都按时间正序读）。
+    /// recent 的顺序：旧在前、新在后（dump/recent 都按 seq 正序读）。
     #[test]
     fn recent_returns_last_in_chronological_order() {
         let ring = RingState::new(10);
         for index in 0..4 {
-            ring.push(format!("line-{index}"));
+            ring.push(index as u64, format!("line-{index}"));
         }
         assert_eq!(ring.recent(2), vec!["line-2", "line-3"]);
         assert_eq!(ring.recent(0), Vec::<String>::new());
@@ -259,9 +310,34 @@ mod tests {
     #[test]
     fn dump_joins_all_lines() {
         let ring = RingState::new(10);
-        ring.push("a".to_owned());
-        ring.push("b".to_owned());
+        ring.push(1, "a".to_owned());
+        ring.push(2, "b".to_owned());
         assert_eq!(ring.dump(), "a\nb");
+    }
+
+    /// 写入顺序 ≠ seq 顺序时必须按 seq 排：环形缓冲是 Mutex 保护的，
+    /// 抢锁顺序反映的是"谁先拿到锁"，不是"谁先发生"。
+    #[test]
+    fn dump_sorts_by_seq_not_insertion() {
+        let ring = RingState::new(10);
+        ring.push(30, "third".to_owned());
+        ring.push(10, "first".to_owned());
+        ring.push(20, "second".to_owned());
+        assert_eq!(ring.dump(), "first\nsecond\nthird");
+    }
+
+    /// 回绕要让读者知道"前面缺了 N 条"，不能静默。
+    #[test]
+    fn dump_marks_wrap_around() {
+        let ring = RingState::new(2);
+        for index in 0..5 {
+            ring.push(index as u64, format!("line-{index}"));
+        }
+        let dump = ring.dump();
+        assert!(dump.starts_with("--- 环形缓冲已回绕：最早 3 条被覆盖 ---"), "{dump}");
+        // 容量 2，5 条里只剩最后两条。
+        assert!(dump.contains("line-3") && dump.contains("line-4"));
+        assert!(!dump.contains("line-2"));
     }
 
     /// 热重载换容量：保留最新的一段，旧的滚出。
@@ -269,13 +345,13 @@ mod tests {
     fn set_capacity_keeps_newest() {
         let ring = RingState::new(5);
         for index in 0..5 {
-            ring.push(format!("line-{index}"));
+            ring.push(index as u64, format!("line-{index}"));
         }
         ring.set_capacity(2);
         assert_eq!(ring.recent(usize::MAX).len(), 2);
         assert_eq!(ring.recent(10), vec!["line-3", "line-4"]);
         ring.set_capacity(8);
-        ring.push("new".to_owned());
+        ring.push(5, "new".to_owned());
         assert_eq!(ring.recent(10), vec!["line-3", "line-4", "new"]);
     }
 

@@ -33,6 +33,13 @@ func _ready() -> void:
 	info("日志出口就绪（phase=%s）" % phase, "core")
 
 
+func _exit_tree() -> void:
+	# 收尾必须报一次统计：丢弃与乱序不报，等于假装它们没发生。
+	var logger := _ensure_logger()
+	if logger != null:
+		info(logger.stats(), "core")
+
+
 func debug(message: String, channel: String = "ui") -> void:
 	_emit("debug", channel, message)
 
@@ -59,15 +66,25 @@ func set_phase(next_phase: String) -> void:
 		return
 	info("阶段切换 %s -> %s" % [phase, next_phase], "core")
 	phase = next_phase
+	var logger := _ensure_logger()
+	if logger != null:
+		logger.set_phase(next_phase)
 
 
-func _emit(level: String, channel: String, message: String) -> void:
+func _ensure_logger() -> Object:
 	if _logger == null:
 		# 扩展可能没加载（例如只跑纯 GDScript 的冒烟）；此时静默降级。
 		if not ClassDB.class_exists("VetturaLogger"):
-			return
+			return null
 		_logger = VetturaLogger.new()
-	_logger.log(level, channel, message)
+	return _logger
+
+
+func _emit(level: String, channel: String, message: String) -> void:
+	var logger := _ensure_logger()
+	if logger == null:
+		return
+	logger.log(level, channel, message)
 
 
 # ---------------------------------------------------------------- 通道便捷入口
