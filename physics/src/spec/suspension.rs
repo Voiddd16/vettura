@@ -37,6 +37,13 @@ pub struct SuspensionSpec {
     /// Static camber in degrees, negative leaning the tyre tops inward. AC's
     /// `STATIC_CAMBER`.
     pub static_camber_deg: f32,
+    /// 玩家调校的静态束角，弧度（`setup.ini` 的 `TOE_OUT_*`）。
+    ///
+    /// 由几何解出的 `steer_rad` 是硬点决定的，不能直接写；这个字段是叠加的
+    /// 静态偏移。Jolt 的 WheelSettings 暂无 toe 入口，当前供遥测与将来自研
+    /// 后端读取，不改变 Jolt 的转向输入。
+    #[serde(default)]
+    pub static_toe_rad: f32,
     /// Camber change per metre of compression, rad/m. A wishbone gains
     /// negative camber as the wheel moves up, which is what keeps the contact
     /// patch flat in a corner.
@@ -94,6 +101,7 @@ impl Default for SuspensionSpec {
             fast_rebound_damper_ns_per_m: 0.0,
             fast_rebound_threshold_mps: 0.0,
             static_camber_deg: 0.0,
+            static_toe_rad: 0.0,
             camber_gain_rad_per_m: -0.5,
             camber_thrust_coeff: 0.3,
             // A typical double-wishbone race axle: a few centimetres above the

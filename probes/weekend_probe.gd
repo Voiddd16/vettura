@@ -66,6 +66,12 @@ func _ready() -> void:
 	_expect(feed.has("formation_lap") and feed.has("formation_total"),
 			"race_info 缺少起步字段：%s" % feed.keys())
 	_expect(int(feed.get("formation_total", -1)) == 0, "练习赛不该有编队圈")
+	# 调校接口：从车模 setup.ini 读可调项（没有该文件的车返回空数组，不算错）。
+	var items: Array = world.setup_items(0)
+	_expect(items.size() >= 0, "setup_items 应返回数组")
+	var digest := String(world.setup_digest(0))
+	_expect(digest.length() == 16, "调校摘要应是 16 位十六进制：%s" % digest)
+	_expect(not world.setup_locked(0), "刚起步不该锁定调校")
 	# 第一节是计时会话：必须带得上时长，否则永远不结束。
 	_expect(float(feed.get("duration_s", 0.0)) > 0.0, "计时会话没带时长：%s" % feed.get("duration_s"))
 

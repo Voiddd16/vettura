@@ -35,6 +35,8 @@ pub(super) struct StartConfig {
     pub mode: StartMode,
     pub formation_laps: u32,
     pub lights_delay_s: f32,
+    /// 本节是否启用围场锁定。
+    pub setup_lock: bool,
 }
 
 /// 绿旗之前的起步子状态。
@@ -103,6 +105,8 @@ pub(super) struct Sample {
     pub wheels_off: u8,
     /// 进站线进度 `0..=1`；不在进站线上为 `None`。
     pub pit_progress: Option<f32>,
+    /// 离出生点的水平距离，米。用于判定"驶出车库"。
+    pub from_spawn_m: f32,
     pub tyre_wear: f32,
 }
 
@@ -118,6 +122,7 @@ impl Sample {
             lateral_m: 0.0,
             wheels_off: 0,
             pit_progress: None,
+            from_spawn_m: 0.0,
             tyre_wear: 0.0,
         }
     }
@@ -169,6 +174,12 @@ pub(super) struct RaceSession {
     formation_laps_done: Vec<u32>,
     /// 编队圈总圈数。
     formation_total: u32,
+    /// 围场锁定：每车一张调校快照。`None` = 还没出库。
+    locked_setups: Vec<Option<vettura_physics::CarSetup>>,
+    /// 围场锁定的枚举项（配方），与数值表分开。
+    locked_enums: Vec<Option<vettura_physics::CarSetupEnums>>,
+    /// 本节是否启用围场锁定（`lock_at != never`）。
+    setup_lock_enabled: bool,
 }
 
 impl RaceSession {
@@ -207,6 +218,9 @@ impl RaceSession {
             lights_delay_s: start.lights_delay_s.max(0.0),
             formation_laps_done: vec![0; car_count],
             formation_total: start.formation_laps,
+            locked_setups: vec![None; car_count],
+            locked_enums: vec![None; car_count],
+            setup_lock_enabled: start.setup_lock,
         })
     }
 
@@ -354,6 +368,68 @@ impl RaceSession {
             return Some(global.map_or(car_limit, |value| value.min(car_limit)));
         }
         global
+    }
+
+    // ------------------------------------------------------------ 围场锁定
+
+    /// 每帧检测"驶出车库"：车在赛道上（`pit_progress` 为 None）且离出生点
+    /// 超过 `threshold_m` 时，返回需要锁定的车索引。锁定后不再检测该车。
+    ///
+    /// 这条判据对两种出生位置都成立：维修区起步的车过出口线后 pit_progress
+    /// 变 None；格位出生的车一开始就是 None，动起来就算出库。
+    pub(super) fn detect_garage_exits(
+        &mut self,
+        samples: &[Sample],
+        threshold_m: f32,
+    ) -> Vec<usize> {
+        if !self.setup_lock_enabled {
+            return Vec::new();
+        }
+        samples
+            .iter()
+            .enumerate()
+            .filter(|(index, sample)| {
+                *index < self.locked_setups.len()
+                    && !self.setup_locked(*index)
+                    && sample.pit_progress.is_none()
+                    && sample.from_spawn_m >= threshold_m
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// 该车是否已经锁定（`lock_at != never` 且已出库）。
+    pub(super) fn setup_locked(&self, index: usize) -> bool {
+        self.setup_lock_enabled && self.locked_setups.get(index).is_some_and(Option::is_some)
+    }
+
+    /// 出库：把当前调校快照进锁定表。已经锁过就不再覆盖——
+    /// 同一节多次进出维修区，只锁第一次出库的值。
+    pub(super) fn lock_setup(
+        &mut self,
+        index: usize,
+        setup: &vettura_physics::CarSetup,
+        enums: &vettura_physics::CarSetupEnums,
+    ) -> bool {
+        if !self.setup_lock_enabled || self.setup_locked(index) {
+            return false;
+        }
+        if index >= self.locked_setups.len() {
+            return false;
+        }
+        self.locked_setups[index] = Some(setup.clone());
+        self.locked_enums[index] = Some(enums.clone());
+        true
+    }
+
+    /// 读取锁定快照（供跨节继承与联机 digest）。
+    pub(super) fn locked_setup(
+        &self,
+        index: usize,
+    ) -> Option<(&vettura_physics::CarSetup, &vettura_physics::CarSetupEnums)> {
+        let setup = self.locked_setups.get(index)?.as_ref()?;
+        let enums = self.locked_enums.get(index)?.as_ref()?;
+        Some((setup, enums))
     }
 
     /// 编队圈期间的限速（m/s）。非编队圈为 `None`。
@@ -813,6 +889,7 @@ mod tests {
             mode: StartMode::PitLane,
             formation_laps: 0,
             lights_delay_s: 2.0,
+            setup_lock: false,
         };
         assert_eq!(config.mode, StartMode::PitLane);
     }

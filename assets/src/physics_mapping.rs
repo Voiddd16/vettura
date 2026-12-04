@@ -109,6 +109,7 @@ pub(crate) fn spec_from_car(root: &Path, data: &CarData) -> Result<VehicleSpec> 
 
         let static_camber_deg = axle.static_camber.unwrap_or(0.0).clamp(-15.0, 15.0);
         let mut suspension = SuspensionSpec {
+            static_toe_rad: 0.0,
             spring_rate_n_per_m: axle.spring_rate.unwrap_or(80_000.0),
             damper_bump_ns_per_m: axle.damper_bump.unwrap_or(4_000.0),
             damper_rebound_ns_per_m: axle.damper_rebound.unwrap_or(6_000.0),

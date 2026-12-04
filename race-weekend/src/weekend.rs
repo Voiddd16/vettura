@@ -86,6 +86,12 @@ pub struct SessionSetup {
     pub lights_delay_s: u32,
     /// `pit_lane` 起步的放出间隔，秒。
     pub release_gap_s: u32,
+    /// 本节围场锁定策略。
+    pub setup_policy: crate::plan::SetupPolicy,
+    /// 锁定时机。
+    pub lock_at: crate::plan::LockAt,
+    /// 调校继承来源节 id。
+    pub inherit_from: Option<String>,
 }
 
 impl SessionSetup {
@@ -296,6 +302,9 @@ impl Weekend {
             } else {
                 2
             },
+            setup_policy: session.setup.policy,
+            lock_at: session.setup.lock_at,
+            inherit_from: session.setup.inherit_from.clone(),
         })
     }
 

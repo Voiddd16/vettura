@@ -128,6 +128,17 @@ pub struct WorldBody {
     weekend_id: String,
     /// 正在跑的周末；`None` = 单节模式或还没开工。
     weekend: Option<WeekendRun>,
+    /// 每车当前调校（模组 key → 值）。只存改过的项。
+    car_setups: Vec<vettura_physics::CarSetup>,
+    /// 每车枚举型调校（轮胎配方 id）。
+    car_setup_enums: Vec<vettura_physics::CarSetupEnums>,
+    /// 每车可调项声明（从车模 `setup.ini` 解析），与 `vehicles` 对齐。
+    setup_items: Vec<Vec<vettura_assets::SetupItem>>,
+    /// 上一节出库锁定的调校快照，换节时应用到下一节（parc fermé 继承）。
+    inherited_setups: Vec<Option<vettura_physics::CarSetup>>,
+    inherited_enums: Vec<Option<vettura_physics::CarSetupEnums>>,
+    /// 每车原厂规格（未应用调校），改调校时从这里重建再应用。
+    base_specs: Vec<vettura_physics::VehicleSpec>,
 }
 
 #[godot_api]
@@ -460,11 +471,20 @@ impl WorldBody {
         let (start_mode, formation_laps) = default_start(kind);
         // 单节模式：设置里的赛规/赛制说了算，周末状态必须清掉。
         self.weekend = None;
-        self.begin_race(&ruleset, config, true, start_mode, formation_laps, 3.0)
+        self.begin_race(
+            &ruleset,
+            config,
+            true,
+            start_mode,
+            formation_laps,
+            3.0,
+            false,
+        )
     }
 
     /// 按 `ruleset` + `config` 起一场赛会。`armed = false` 时先在发车格待命，
     /// 等 `arm_race()` 再开始判罚——周末换节和倒计时都靠它。
+    #[allow(clippy::too_many_arguments)]
     fn begin_race(
         &mut self,
         ruleset: &str,
@@ -473,6 +493,7 @@ impl WorldBody {
         start_mode: StartMode,
         formation_laps: u32,
         lights_delay_s: f32,
+        setup_lock: bool,
     ) -> bool {
         let Some(length) = self.ai_line.as_ref().map(AiSpline::lap_length_m) else {
             godot_warn!("WorldBody.begin_race: no ai line, race control disabled");
@@ -495,6 +516,7 @@ impl WorldBody {
                 mode: start_mode,
                 formation_laps,
                 lights_delay_s,
+                setup_lock,
             },
         ) {
             Ok(race) => race,
@@ -538,6 +560,120 @@ impl WorldBody {
         if let Some(race) = self.race.as_mut() {
             race.arm();
         }
+    }
+
+    // ---------------------------------------------------------------- 底盘调校
+
+    /// 某车可调项声明（`key/label/tab/min/max/step/show_clicks/pos_x/pos_y/help`）。
+    /// 调校页据此动态生成控件，代码里不写死任何字段名；空表 = 此车无可调项。
+    #[func]
+    pub fn setup_items(&self, car_index: i64) -> Array<Dictionary<Variant, Variant>> {
+        let mut out = Array::new();
+        let Some(items) = self.setup_items.get(car_index.max(0) as usize) else {
+            return out;
+        };
+        for item in items {
+            let mut entry = Dictionary::new();
+            entry.set("key", item.key.as_str());
+            entry.set("label", item.label.as_str());
+            entry.set("tab", item.tab.as_str());
+            entry.set("min", item.min);
+            entry.set("max", item.max);
+            entry.set("step", item.step);
+            entry.set("show_clicks", i64::from(item.show_clicks));
+            entry.set("pos_x", f64::from(item.pos_x));
+            entry.set("pos_y", f64::from(item.pos_y));
+            if let Some(help) = &item.help {
+                entry.set("help", help.as_str());
+            }
+            out.push(&entry);
+        }
+        out
+    }
+
+    /// 某车当前调校（key → 值）。
+    #[func]
+    pub fn setup_for(&self, car_index: i64) -> Dictionary<Variant, Variant> {
+        let mut out = Dictionary::new();
+        if let Some(setup) = self.car_setups.get(car_index.max(0) as usize) {
+            for (key, value) in setup {
+                out.set(key.as_str(), *value);
+            }
+        }
+        out
+    }
+
+    /// 设置一个调校项。锁定后拒绝（`false`），只允许改模组声明过的 key。
+    #[func]
+    pub fn set_setup(&mut self, car_index: i64, key: GString, value: f64) -> bool {
+        let index = car_index.max(0) as usize;
+        if self
+            .race
+            .as_ref()
+            .is_some_and(|race| race.setup_locked(index))
+        {
+            godot_warn!("WorldBody.set_setup: 围场已锁定，不能改调校");
+            return false;
+        }
+        let Some(item) = self
+            .setup_items
+            .get(index)
+            .and_then(|items| items.iter().find(|item| item.key == key.to_string()))
+        else {
+            return false;
+        };
+        if let Some(setup) = self.car_setups.get_mut(index) {
+            setup.insert(item.key.clone(), item.clamp_value(value));
+            // 从原厂规格重建再应用，避免多次改同一项时倍率累乘。
+            let Some(base) = self.base_specs.get(index).cloned() else {
+                return false;
+            };
+            let mut spec = base;
+            let enums = self.car_setup_enums.get(index).cloned().unwrap_or_default();
+            let (pressures, unknown) = vettura_physics::apply_setup(&mut spec, setup, &enums);
+            if !unknown.is_empty() {
+                godot_warn!("WorldBody.set_setup: 未实现的调校项 {:?}", unknown);
+            }
+            let applied = self.vehicles[index].bind_mut().setup_jolt_with_spec(spec);
+            if !pressures.is_empty() {
+                // world 目前只有整组 reset_tyres，没有逐轮设胎压的接口；
+                // 胎压项的数值仍进摘要与继承，物理应用等接口补齐后再接。
+                godot_warn!("WorldBody.set_setup: 逐轮胎压应用尚未接入（值已记录）");
+            }
+            applied
+        } else {
+            false
+        }
+    }
+
+    /// 该车是否已锁定调校（出库后为 `true`）。
+    #[func]
+    pub fn setup_locked(&self, car_index: i64) -> bool {
+        self.race
+            .as_ref()
+            .is_some_and(|race| race.setup_locked(car_index.max(0) as usize))
+    }
+
+    /// 出库锁定的调校摘要（16 位十六进制）；未锁定返回空串。
+    /// 联机时服务端用它比对"正赛 setup == 排位出库 setup"。
+    #[func]
+    pub fn locked_setup_digest(&self, car_index: i64) -> GString {
+        let Some(race) = self.race.as_ref() else {
+            return GString::new();
+        };
+        race.locked_setup(car_index.max(0) as usize)
+            .map_or_else(GString::new, |(setup, enums)| {
+                GString::from(vettura_physics::setup_digest_hex(setup, enums).as_str())
+            })
+    }
+
+    /// 当前调校的语义摘要（16 位十六进制），供联机比对。
+    #[func]
+    pub fn setup_digest(&self, car_index: i64) -> GString {
+        let index = car_index.max(0) as usize;
+        let setup = self.car_setups.get(index).cloned().unwrap_or_default();
+        let enums = self.car_setup_enums.get(index).cloned().unwrap_or_default();
+        GString::from(vettura_physics::setup_digest_hex(&setup, &enums).as_str())
     }
 
     // ---------------------------------------------------------------- 周末
@@ -616,15 +752,28 @@ impl WorldBody {
         if !self.arrange_grid_slice(&setup.grid) {
             godot_warn!("WorldBody: 发车格摆不下 {}", setup.grid.len());
         }
+        // parc fermé：本节策略要求继承时，把上一节出库快照应用到当前调校。
+        if setup.setup_policy != vettura_race_weekend::SetupPolicy::Free {
+            let inherited = self.inherited_setups.clone();
+            let inherited_enums = self.inherited_enums.clone();
+            for (index, target) in self.car_setups.iter_mut().enumerate() {
+                if let Some(Some(source)) = inherited.get(index) {
+                    *target = source.clone();
+                }
+            }
+            for (index, target) in self.car_setup_enums.iter_mut().enumerate() {
+                if let Some(Some(source)) = inherited_enums.get(index) {
+                    *target = source.clone();
+                }
+            }
+        }
         let start_mode = match setup.start_mode {
             vettura_race_weekend::StartMode::Standing => StartMode::Standing,
             vettura_race_weekend::StartMode::Rolling => StartMode::Rolling,
             vettura_race_weekend::StartMode::PitLane => {
                 // 逐车放出需要运行时重定位车辆，world 目前没有这个接口；
                 // 暂按滚动起步运行，并明确告知，不静默降级。
-                godot_warn!(
-                    "WorldBody: pit_lane 起步的逐车放出尚未实现，本局按滚动起步运行"
-                );
+                godot_warn!("WorldBody: pit_lane 起步的逐车放出尚未实现，本局按滚动起步运行");
                 StartMode::PitLane
             }
         };
@@ -635,6 +784,7 @@ impl WorldBody {
             start_mode,
             setup.formation_laps,
             setup.lights_delay_s as f32,
+            setup.lock_at != vettura_race_weekend::LockAt::Never,
         )
     }
 
@@ -834,6 +984,15 @@ impl WorldBody {
         let Some(run) = self.weekend.as_mut() else {
             return false;
         };
+        // 换节前先把上一节锁定的出库调校存下来，供下一节继承（parc fermé）。
+        if let Some(race) = self.race.as_ref() {
+            self.inherited_setups = (0..self.vehicles.len())
+                .map(|i| race.locked_setup(i).map(|(setup, _)| setup.clone()))
+                .collect();
+            self.inherited_enums = (0..self.vehicles.len())
+                .map(|i| race.locked_setup(i).map(|(_, enums)| enums.clone()))
+                .collect();
+        }
         match run.advance() {
             Ok(Some(_)) => self.start_weekend_session(),
             Ok(None) => {
@@ -1104,6 +1263,9 @@ impl WorldBody {
                     }
                 }
                 let forward = snapshot.orientation * glam::Vec3::new(0.0, 0.0, -1.0);
+                // 离出生点的水平距离：围场"出库"的空间判据。
+                let spawn = self.vehicles[index].bind().initial_pose().position;
+                let from_spawn_m = (position.x - spawn.x).hypot(position.z - spawn.z);
                 samples.push(Sample {
                     position,
                     forward,
@@ -1112,6 +1274,7 @@ impl WorldBody {
                     lateral_m: lateral,
                     wheels_off,
                     pit_progress,
+                    from_spawn_m,
                     tyre_wear: snapshot.tyre_wear.iter().copied().fold(0.0f32, f32::max),
                 });
             }
@@ -1137,6 +1300,17 @@ impl WorldBody {
             && run.window_closed()
         {
             race.force_checkered();
+        }
+
+        // 围场锁定：车驶出车库（在赛道上且离出生点 > 2 m）那一刻快照调校。
+        // 放在 update 之前，锁定与位移同帧生效。
+        let exits = race.detect_garage_exits(&samples, 2.0);
+        for index in exits {
+            let setup = self.car_setups.get(index).cloned().unwrap_or_default();
+            let enums = self.car_setup_enums.get(index).cloned().unwrap_or_default();
+            if race.lock_setup(index, &setup, &enums) {
+                godot_print!("WorldBody: car {index} left garage, setup locked");
+            }
         }
 
         race.update(&samples, &contacts, dt);
@@ -1638,7 +1812,7 @@ impl WorldBody {
         let optimal_tyre_c = spec.tyres.thermal.optimal_c;
         let handle = {
             let world = self.world.as_mut()?;
-            match world.add_vehicle(spec, pose) {
+            match world.add_vehicle(spec.clone(), pose) {
                 Ok(handle) => handle,
                 Err(err) => {
                     godot_error!("WorldBody.spawn_vehicle: {}", err);
@@ -1694,6 +1868,19 @@ impl WorldBody {
             driver
         });
         self.ai_drivers.push(driver);
+        // 调校状态与车同生命周期：从车模 setup.ini 解析可调项（没有该文件的车得到空表）。
+        let items = car
+            .bind()
+            .car()
+            .map(|car| vettura_assets::setup_items(car.data()))
+            .unwrap_or_default();
+        self.setup_items.push(items);
+        self.car_setups.push(vettura_physics::CarSetup::new());
+        self.car_setup_enums
+            .push(vettura_physics::CarSetupEnums::new());
+        self.inherited_setups.push(None);
+        self.inherited_enums.push(None);
+        self.base_specs.push(spec.clone());
         self.vehicles.push(body.clone());
         Some(body)
     }

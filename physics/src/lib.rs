@@ -10,6 +10,7 @@
 
 pub mod backend;
 pub mod backends;
+pub mod car_setup;
 pub mod controls;
 pub mod coords;
 pub mod simulation;
@@ -20,6 +21,7 @@ pub mod tyre_model;
 pub mod units;
 
 pub use backend::VehicleBackend;
+pub use car_setup::{CarSetup, CarSetupEnums, apply_setup, setup_digest, setup_digest_hex};
 // 全工作区共享的坐标系/单位约定（原 `vettura-core`）。
 #[cfg(feature = "chrono")]
 pub use backends::{ChronoBackend, ChronoError};
