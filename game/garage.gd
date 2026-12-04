@@ -219,7 +219,7 @@ func _refresh_liveries(car: GarageCar) -> void:
 			for skin: Dictionary in opened.liveries():
 				_liveries.append(skin)
 		else:
-			push_warning("[garage] 涂装列表打不开：%s" % car.path)
+			Log.ui_warn("[garage] 涂装列表打不开：%s" % car.path)
 
 	var current := GameSettings.skin_for_car(car.path)
 	var selected := 0
@@ -349,7 +349,7 @@ func _import_via_system_dialog() -> void:
 			PackedStringArray(),                 # filters：空 = 不筛类型
 			_on_system_dialog_result)
 	if error != OK:
-		push_warning("[garage] 系统文件选择器不可用（错误码 %d），回落内置对话框" % error)
+		Log.ui_warn("[garage] 系统文件选择器不可用（错误码 %d），回落内置对话框" % error)
 		_import_via_embedded_dialog()
 
 
@@ -412,7 +412,7 @@ func _unpack(archive: String, target: String) -> bool:
 			file.store_buffer(reader.read_file(entry.filename))
 			file.close()
 		else:
-			push_warning("[garage] 写入失败：%s" % where)
+			Log.ui_warn("[garage] 写入失败：%s" % where)
 	reader.close()
 	return true
 
@@ -551,7 +551,7 @@ func name_of(path: String) -> String:
 	return path.get_file()
 
 func _warn(message: String) -> void:
-	push_warning("[garage] " + message)
+	Log.ui_warn("[garage] " + message)
 	_info.text = "⚠ " + message
 
 func _human_bytes(bytes: int) -> String:

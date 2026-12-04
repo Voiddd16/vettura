@@ -6,6 +6,7 @@
 //!
 //! ```gdscript
 //! var logger := VetturaLogger.new()
+//! logger.log("warn", "race", "发车格不完整")   # GDScript -> tracing（落文件）
 //! logger.set_level("vettura_world", "debug")   # 运行期级别覆盖
 //! var tail := logger.recent(50)                 # 最近 50 行（崩溃排查入口）
 //! logger.dump_to_file("user://log-dump.txt")    # 全量导出
@@ -46,6 +47,21 @@ impl VetturaLogger {
         };
         runtime::apply_override(state, &target.to_string(), parsed);
         true
+    }
+
+    /// 写一条日志：`level` 取 `trace|debug|info|warn|error`，`channel` 取
+    /// `core|load|race|ui|audio`（不认识的通道按 `ui` 处理，不认识的级别按
+    /// `info` 处理——两者都只降级、不丢日志）。
+    ///
+    /// 这是 GDScript 侧唯一能进 tracing 的入口：`print()` 只到 stdout，
+    /// 包一关就没了，志愿者报障时拿不到任何页面上下文。
+    #[func]
+    pub fn log(&self, level: GString, channel: GString, message: GString) {
+        vettura_godot_common::logging::emit_gd(
+            &channel.to_string(),
+            &level.to_string(),
+            &message.to_string(),
+        );
     }
 
     /// 日志目录（Godot 虚拟路径，如 `user://logs`）。

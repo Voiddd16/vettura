@@ -38,7 +38,7 @@ static func font(file_name: String) -> Font:
 	var path := "%s/fonts/%s" % [ASSET_ROOT, file_name]
 	var loaded := load(path) as Font
 	if loaded == null:
-		push_warning("[gt7] 字体缺失：%s" % path)
+		Log.ui_warn("[gt7] 字体缺失：%s" % path)
 		loaded = ThemeDB.fallback_font
 	_fonts[file_name] = loaded
 	return loaded
@@ -50,7 +50,7 @@ static func tex(relative: String) -> Texture2D:
 	var path := "%s/img/%s" % [ASSET_ROOT, relative]
 	var loaded := load(path) as Texture2D
 	if loaded == null:
-		push_warning("[gt7] 贴图缺失：%s" % path)
+		Log.ui_warn("[gt7] 贴图缺失：%s" % path)
 	_textures[relative] = loaded
 	return loaded
 

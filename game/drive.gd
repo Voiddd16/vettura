@@ -247,7 +247,7 @@ func _spawn_hud(restart_countdown: bool) -> void:
 		_hud.queue_free()
 	_hud = HudManager.create_hud()
 	if _hud == null:
-		push_error("[drive] 没有可用的 HUD 风格")
+		Log.race_error("[drive] 没有可用的 HUD 风格")
 		return
 	_hud_host.add_child(_hud)
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -293,7 +293,7 @@ func _sync_local_race() -> void:
 			_world.arm_race()
 			_flash_hint(I18n.t("周末：%s · 第 1 节", [_world.weekend_info().get("name", weekend)]), 5.0)
 			return
-		push_warning("[drive] 周末清单没起来，退回单节比赛")
+		Log.race_warn("[drive] 周末清单没起来，退回单节比赛")
 		# 清单被删/改坏时清掉设置，别每次开局都撞一次同样的错。
 		GameSettings.set_value("race", "weekend", "")
 	var ruleset := String(GameSettings.get_value("race", "ruleset", "gt3"))
@@ -303,7 +303,7 @@ func _sync_local_race() -> void:
 	_world.set_race_ruleset(ruleset)
 	_world.set_race_session(session)
 	if not _world.start_race_ex(laps, minutes * 60.0):
-		push_warning("[drive] 本地赛会没有启动（缺 AI 线？）")
+		Log.race_warn("[drive] 本地赛会没有启动（缺 AI 线？）")
 
 
 ## 周末推进：一节跑完 → 停一会儿 → 换节 → 倒计时 → arm。
@@ -478,7 +478,7 @@ func _set_progress(value: float) -> void:
 
 
 func _show_error(message: String) -> void:
-	push_error("[drive] " + message)
+	Log.race_error("[drive] " + message)
 	_loading.visible = true
 	_loading_label.text = message
 	_loading_bar.value = 0.0
@@ -561,10 +561,10 @@ func _setup_audio(car_path: String) -> void:
 		_audio = null
 		return
 	if not _audio.start(64):
-		push_warning("[drive] FMOD 未启动：%s" % _audio.last_error())
+		Log.race_warn("[drive] FMOD 未启动：%s" % _audio.last_error())
 		return
 	if not _audio.load_car_path(car_path):
-		push_warning("[drive] 车模声效加载失败：%s" % _audio.last_error())
+		Log.race_warn("[drive] 车模声效加载失败：%s" % _audio.last_error())
 		return
 	var events := _audio.event_names()
 	var event := ENGINE_INT if _camera_mode == CAMERA_COCKPIT and events.has(ENGINE_INT) \
@@ -572,10 +572,10 @@ func _setup_audio(car_path: String) -> void:
 	if not events.has(event):
 		event = ENGINE_INT if events.has(ENGINE_INT) else ENGINE_EXT
 	if not events.has(event):
-		push_warning("[drive] 车模没有 engine_ext / engine_int，无引擎声")
+		Log.race_warn("[drive] 车模没有 engine_ext / engine_int，无引擎声")
 		return
 	if not _audio.play(event):
-		push_warning("[drive] 播放引擎声失败：%s" % _audio.last_error())
+		Log.race_warn("[drive] 播放引擎声失败：%s" % _audio.last_error())
 		return
 	_engine_event = event
 	_audio_ready = true

@@ -630,7 +630,7 @@ func _save_bindings() -> void:
 		config.set_value("bindings", action, _bindings.get(action, []))
 	var error := config.save(BINDINGS_PATH)
 	if error != OK:
-		push_warning("[game-input] 无法写入 %s（错误码 %d）" % [BINDINGS_PATH, error])
+		Log.ui_warn("[game-input] 无法写入 %s（错误码 %d）" % [BINDINGS_PATH, error])
 
 
 func _ensure_ui_gamepad() -> void:

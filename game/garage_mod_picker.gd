@@ -178,7 +178,7 @@ func _browse_android() -> void:
 			"", true, DisplayServer.FILE_DIALOG_MODE_OPEN_DIR,
 			PackedStringArray(), _on_system_dir_selected)
 	if error != OK:
-		push_warning("[garage-mod] 系统目录选择器不可用（%d），回落内置对话框" % error)
+		Log.load_warn("[garage-mod] 系统目录选择器不可用（%d），回落内置对话框" % error)
 		_browse_embedded()
 
 

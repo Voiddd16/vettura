@@ -36,7 +36,7 @@ func current_id() -> String:
 
 func set_style(id: String) -> bool:
 	if not Registry.is_available(id):
-		push_warning("[hud] 风格不可用：%s（可用：%s）" % [id, available_ids()])
+		Log.ui_warn("[hud] 风格不可用：%s（可用：%s）" % [id, available_ids()])
 		return false
 	GameSettings.set_value("ui", "hud_style", id)
 	GameSettings.save()
@@ -65,16 +65,16 @@ func create_hud(id: String = "") -> Control:
 	if not Registry.is_available(target):
 		target = Registry.default_id()
 	if target.is_empty():
-		push_error("[hud] 没有任何可用 HUD 风格")
+		Log.ui_error("[hud] 没有任何可用 HUD 风格")
 		return null
 	var info := Registry.find(target)
 	var script := load(String(info.get("script", ""))) as Script
 	if script == null:
-		push_error("[hud] 风格脚本加载失败：%s" % target)
+		Log.ui_error("[hud] 风格脚本加载失败：%s" % target)
 		return null
 	var node := script.new() as Control
 	if node == null:
-		push_error("[hud] 风格根节点不是 Control：%s" % target)
+		Log.ui_error("[hud] 风格根节点不是 Control：%s" % target)
 		return null
 	node.name = "Hud_" + target
 	node.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

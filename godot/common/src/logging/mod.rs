@@ -541,6 +541,58 @@ pub fn parse_level(value: &str) -> Option<Level> {
     }
 }
 
+
+/// 把一个「级别」展开成静态 callsite。
+///
+/// `tracing` 的宏会把 `target` 和 `level` 放进静态 `Metadata`，两者都必须是
+/// 编译期常量——所以不能 `tracing::event!(level: dynamic_level, ...)`。这里用
+/// 比较 + 五个静态 callsite 换掉动态 level，代价是几行代码，收益是零分配、
+/// 且每个 callsite 都能被 `route()` 静态识别。
+macro_rules! emit_to {
+    ($target:literal, $level:expr, $message:expr) => {{
+        let level = $level;
+        if level == Level::ERROR {
+            tracing::error!(target: $target, "{}", $message);
+        } else if level == Level::WARN {
+            tracing::warn!(target: $target, "{}", $message);
+        } else if level == Level::INFO {
+            tracing::info!(target: $target, "{}", $message);
+        } else if level == Level::DEBUG {
+            tracing::debug!(target: $target, "{}", $message);
+        } else {
+            tracing::trace!(target: $target, "{}", $message);
+        }
+    }};
+}
+
+/// GDScript 侧的日志出口（`VetturaLogger.log` 最终调到这里）。
+///
+/// `channel` 决定落哪个通道文件，`level` 取 `trace..error`。target 统一挂在
+/// `vettura_gd::<channel>` 前缀下，`route()` 靠这个前缀把 GDScript 事件归到
+/// 对应通道——这样 GDScript 不需要知道任何 crate 名。
+///
+/// 不认识的通道一律按 `ui` 处理（安全默认：漏配只是进错文件，不会丢日志）；
+/// 不认识的级别降级成 `info` 并留一条说明，同样不丢。
+pub fn emit_gd(channel: &str, level: &str, message: &str) {
+    let parsed = match parse_level(level) {
+        Some(level) => level,
+        None => {
+            tracing::warn!(
+                target: "vettura_gd::core",
+                "未知日志级别 {level:?}，按 info 处理"
+            );
+            Level::INFO
+        }
+    };
+    match channel {
+        "core" => emit_to!("vettura_gd::core", parsed, message),
+        "load" => emit_to!("vettura_gd::load", parsed, message),
+        "race" => emit_to!("vettura_gd::race", parsed, message),
+        "audio" => emit_to!("vettura_gd::audio", parsed, message),
+        _ => emit_to!("vettura_gd::ui", parsed, message),
+    }
+}
+
 fn parse_usize(value: &str) -> Option<usize> {
     value.trim().parse().ok()
 }

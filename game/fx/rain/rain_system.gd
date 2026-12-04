@@ -361,7 +361,7 @@ func _ready() -> void:
 	_rendering_method = RenderingServer.get_current_rendering_method()
 	if _rendering_method == "gl_compatibility":
 		_compat_fallback = true
-		push_warning("[RainSystem] gl_compatibility 后端：GPUParticles3D 会静默零粒子，"
+		Log.load_warn("[RainSystem] gl_compatibility 后端：GPUParticles3D 会静默零粒子，"
 			+ "已启用程序化屏幕雨痕降级；建议导出使用 mobile 渲染后端。")
 	if Engine.is_editor_hint():
 		_build()

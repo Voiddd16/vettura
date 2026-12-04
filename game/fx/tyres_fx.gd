@@ -121,4 +121,4 @@ func _warn_once(key: String, message: String) -> void:
 	if _warnings.has(key):
 		return
 	_warnings[key] = true
-	push_warning("[tyres-fx] " + message)
+	Log.load_warn("[tyres-fx] " + message)

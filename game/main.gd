@@ -217,14 +217,14 @@ func _load_default_car() -> void:
 	# 加载：预览页、其它冒烟场景和 `--install-android-build-template` 之类的
 	# 工程级命令都不该因为一台没下载的车把控制台刷成一片 ERROR。
 	if not DirAccess.dir_exists_absolute(path):
-		push_warning("[visual] 默认车目录不存在，跳过模型加载：%s\n" % path
+		Log.ui_warn("[visual] 默认车目录不存在，跳过模型加载：%s\n" % path
 				+ "（把车放进模组目录里的 mods/，或用左上角「导入车模」直接选一个）")
 		_update_hud()
 		return
 
 	# GDExtension 还没注册（例如首次打开、缓存未生成）时也不刷错误。
 	if not ClassDB.class_exists("AcCar"):
-		push_warning("[visual] GDExtension 未注册（AcCar 不存在），跳过模型加载")
+		Log.ui_warn("[visual] GDExtension 未注册（AcCar 不存在），跳过模型加载")
 		_update_hud()
 		return
 
@@ -234,14 +234,14 @@ func _load_default_car() -> void:
 func _load_car(path: String) -> bool:
 	var car := AcCar.new()
 	if not car.open(path):
-		push_error("[visual] AcCar.open failed: %s" % path)
+		Log.ui_error("[visual] AcCar.open failed: %s" % path)
 		return false
 	# 涂装按车目录记忆（大厅/展厅共用同一份设置）。
 	car.set_livery(GameSettings.skin_for_car(path))
 
 	var root := car.instantiate(_car_pivot)
 	if root == null:
-		push_error("[visual] AcCar.instantiate failed: %s" % path)
+		Log.ui_error("[visual] AcCar.instantiate failed: %s" % path)
 		return false
 
 	# 换车：先把上一台清干净，否则多个车模会叠在同一个 pivot 下。
@@ -264,7 +264,7 @@ func _load_car(path: String) -> bool:
 	for wheel_name in wheel_names:
 		var wheel := _car_root.find_child(wheel_name, true, false) as Node3D
 		if wheel == null:
-			push_warning("[visual] wheel dummy not found: %s" % wheel_name)
+			Log.ui_warn("[visual] wheel dummy not found: %s" % wheel_name)
 			continue
 		_wheels.append(wheel)
 		_wheel_rest.append(wheel.transform)
@@ -435,7 +435,7 @@ func _apply_shadows() -> void:
 
 
 func _warn_import(message: String) -> void:
-	push_warning("[visual] " + message)
+	Log.ui_warn("[visual] " + message)
 
 ## 油门/刹车 → 车轮角速度 + 前轮转向。浮空预览不做悬挂/打滑，只用来确认
 ## 键鼠、手柄、触屏、陀螺仪输入都真的进到了车上。

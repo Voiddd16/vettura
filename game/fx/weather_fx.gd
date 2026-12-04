@@ -28,7 +28,7 @@ func setup(world: WorldBody, _records: Array) -> void:
 	if _visuals == null:
 		var script := load("res://probes/weather_visuals.gd")
 		if script == null:
-			push_warning("[weather-fx] weather_visuals.gd 缺失，跳过天气视觉")
+			Log.load_warn("[weather-fx] weather_visuals.gd 缺失，跳过天气视觉")
 			return
 		_visuals = script.new()
 		_visuals.name = "WeatherVisuals"

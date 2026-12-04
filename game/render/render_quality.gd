@@ -34,7 +34,7 @@ var _cloud_accum := 0.0
 func _ready() -> void:
 	var env := load("res://game_environment.tres") as Environment
 	if env == null:
-		push_warning("[render-quality] 缺少 game_environment.tres")
+		Log.load_warn("[render-quality] 缺少 game_environment.tres")
 		return
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
 	if forward_plus:

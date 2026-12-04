@@ -184,7 +184,7 @@ func _boot() -> void:
 	var garage := _preferred_garage()
 	var garage_ok := await _load_garage(garage)
 	if not garage_ok and garage != GarageMod.DEFAULT_PATH:
-		push_warning("[lobby] 车库模组不可用，回退默认：%s" % GarageMod.DEFAULT_PATH)
+		Log.ui_warn("[lobby] 车库模组不可用，回退默认：%s" % GarageMod.DEFAULT_PATH)
 		garage_ok = await _load_garage(GarageMod.DEFAULT_PATH)
 	if garage_ok:
 		await _load_car(_preferred_car())
@@ -282,12 +282,12 @@ func _load_garage(path: String) -> bool:
 
 	var plan := GarageMod.visual_plan(path)
 	if plan.is_empty():
-		push_warning("[lobby] 无效车库模组：%s" % path)
+		Log.ui_warn("[lobby] 无效车库模组：%s" % path)
 		_loading_label.text = I18n.t("车库模组无效：%s", [path])
 		_update_info(I18n.t("车库模组无效，请重新选择。"))
 		return false
 	if not ClassDB.class_exists("Kn5SceneBuilder"):
-		push_warning("[lobby] GDExtension 未注册（Kn5SceneBuilder 不存在）")
+		Log.ui_warn("[lobby] GDExtension 未注册（Kn5SceneBuilder 不存在）")
 		_loading_label.text = I18n.t("GDExtension 未注册，无法加载车库模型。")
 		_update_info(I18n.t("GDExtension 未注册，无法加载车库。"))
 		return false
@@ -304,7 +304,7 @@ func _load_garage(path: String) -> bool:
 
 		var builder := Kn5SceneBuilder.new()
 		if not builder.start(entry.path):
-			push_warning("[lobby] KN5 打不开：%s" % entry.path)
+			Log.ui_warn("[lobby] KN5 打不开：%s" % entry.path)
 			wrapper.queue_free()
 			continue
 		while not builder.step(Kn5SceneBuilder.STEP_BUDGET, wrapper):
@@ -314,7 +314,7 @@ func _load_garage(path: String) -> bool:
 			_set_progress((float(index) + builder.progress()) / float(plan.size()))
 			await get_tree().process_frame
 		if builder.root() == null:
-			push_warning("[lobby] KN5 没有创建节点：%s" % entry.path)
+			Log.ui_warn("[lobby] KN5 没有创建节点：%s" % entry.path)
 			wrapper.queue_free()
 		else:
 			loaded += 1
@@ -340,25 +340,25 @@ func _load_car(path: String) -> bool:
 	_update_info(I18n.t("正在加载车辆…"))
 
 	if not DirAccess.dir_exists_absolute(path):
-		push_warning("[lobby] 车目录不存在：%s" % path)
+		Log.ui_warn("[lobby] 车目录不存在：%s" % path)
 		_loading_label.text = I18n.t("车目录不存在：%s", [path])
 		_update_info(I18n.t("车辆加载失败：目录不存在。"))
 		return false
 	if not ClassDB.class_exists("AcCar"):
-		push_warning("[lobby] GDExtension 未注册（AcCar 不存在）")
+		Log.ui_warn("[lobby] GDExtension 未注册（AcCar 不存在）")
 		_loading_label.text = I18n.t("GDExtension 未注册，无法加载车辆。")
 		_update_info(I18n.t("GDExtension 未注册，无法加载车辆。"))
 		return false
 
 	var car := AcCar.new()
 	if not car.open(path):
-		push_warning("[lobby] AcCar.open 失败：%s" % path)
+		Log.ui_warn("[lobby] AcCar.open 失败：%s" % path)
 		_loading_label.text = I18n.t("AcCar.open 失败：%s", [path])
 		_update_info(I18n.t("车辆数据打不开，请重新选择车辆。"))
 		return false
 	var model_path := car.model_path()
 	if model_path.is_empty():
-		push_warning("[lobby] 车模主 KN5 缺失：%s" % path)
+		Log.ui_warn("[lobby] 车模主 KN5 缺失：%s" % path)
 		_loading_label.text = I18n.t("车模主 KN5 缺失。")
 		_update_info(I18n.t("车模缺少主 KN5，请重新选择车辆。"))
 		return false
@@ -374,7 +374,7 @@ func _load_car(path: String) -> bool:
 			_livery_name = String(skin.get("name", ""))
 			break
 	if _livery_id.is_empty() and not wanted.is_empty():
-		push_warning("[lobby] 涂装不存在，回退原厂外观：%s / %s" % [path, wanted])
+		Log.ui_warn("[lobby] 涂装不存在，回退原厂外观：%s / %s" % [path, wanted])
 		GameSettings.set_skin_for_car(path, "")
 		GameSettings.save()
 
@@ -465,7 +465,7 @@ func _spawn_pose() -> Transform3D:
 	if bounds.has_volume():
 		var center := bounds.get_center()
 		center.y = bounds.position.y
-		push_warning("[lobby] 车库没有 AC_* 起跑点，车辆放到包围盒中心")
+		Log.ui_warn("[lobby] 车库没有 AC_* 起跑点，车辆放到包围盒中心")
 		return Transform3D(Basis.IDENTITY, center)
 	return Transform3D.IDENTITY
 

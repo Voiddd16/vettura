@@ -212,7 +212,7 @@ func save() -> void:
 	if error == OK:
 		_dirty = false
 	else:
-		push_warning("[settings] 无法写入 %s（错误码 %d）" % [CONFIG_PATH, error])
+		Log.core_warn("[settings] 无法写入 %s（错误码 %d）" % [CONFIG_PATH, error])
 
 
 func _load() -> void:

@@ -556,7 +556,7 @@ func _warn_once(key: String, message: String) -> void:
 	if _warned.has(key):
 		return
 	_warned[key] = true
-	push_warning(message)
+	Log.load_warn(message)
 
 
 # ---------------------------------------------------------------- 能力探测

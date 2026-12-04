@@ -73,7 +73,7 @@ func setup(world: WorldBody, records: Array, quality_name: String) -> void:
 	_create_multimeshes()
 	_collect_geometry()
 	if _chunks.is_empty():
-		push_warning("[grass-fx] 没有匹配到 GRASS_MATERIALS 的三角形，回退到 SurfaceMap 采样")
+		Log.load_warn("[grass-fx] 没有匹配到 GRASS_MATERIALS 的三角形，回退到 SurfaceMap 采样")
 	else:
 		print("[grass-fx] chunks=%d triangles=%d" % [_chunks.size(), _triangle_count])
 

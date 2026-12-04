@@ -187,7 +187,7 @@ func set_enabled(enabled: bool) -> void:
 ## 切换预设名（off / subtle / cinematic）。
 func set_preset(preset: String) -> void:
 	if not PRESETS.has(preset):
-		push_warning("[post-fx] unknown preset '%s'" % preset)
+		Log.load_warn("[post-fx] unknown preset '%s'" % preset)
 		return
 	_preset = preset
 	_apply_preset(preset)

@@ -19,6 +19,7 @@ config/icon="res://icon.svg"
 [autoload]
 
 MCPRuntimeProbe="*uid://bsg12huaf1u5i"
+Log="*res://game/log.gd"
 GameSettings="*res://game/game_settings.gd"
 ModRoots="*res://game/mod_roots.gd"
 HudManager="*res://game/hud/hud_manager.gd"

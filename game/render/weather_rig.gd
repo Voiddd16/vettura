@@ -734,7 +734,7 @@ func set_weather(kind: String) -> void:
 		"storm":
 			target_wetness = 1.0
 		_:
-			push_warning("[weather-rig] unknown weather '%s'" % kind)
+			Log.load_warn("[weather-rig] unknown weather '%s'" % kind)
 			return
 	_probe_timer = 0.0
 	_refresh_probe()
