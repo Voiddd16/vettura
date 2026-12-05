@@ -489,10 +489,10 @@ func _setup_audio() -> void:
 	if not _audio.start(64):
 		push_warning("[ai-lap] FMOD 未启动（%s），本圈无声" % _audio.last_error())
 		return
+	_audio.set_cache_dir(OS.get_cache_dir())
 	if not _audio.load_car_path(_car_dir):
 		push_warning("[ai-lap] 声效 bank 加载失败（%s），本圈无声" % _audio.last_error())
 		return
-	_audio.set_cache_dir(OS.get_cache_dir())
 	_audio.set_view(_view == "cockpit")
 
 	_audio_ready = true
