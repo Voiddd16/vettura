@@ -34,6 +34,7 @@ const BuildInfo := preload("res://game/build_info.gd")
 @onready var _scale_value: Label = %ScaleValue
 @onready var _upscaler_option: OptionButton = %UpscalerOption
 @onready var _vrs_option: OptionButton = %VrsOption
+@onready var _lod_option: OptionButton = %LodOption
 @onready var _target_fps_option: OptionButton = %TargetFpsOption
 @onready var _display_hint: Label = %DisplayHint
 @onready var _orbit_speed: HSlider = %OrbitSpeedSlider
@@ -95,6 +96,7 @@ func _ready() -> void:
 	_scale.value_changed.connect(_on_scale_changed)
 	_upscaler_option.item_selected.connect(_on_upscaler_selected)
 	_vrs_option.item_selected.connect(_on_vrs_selected)
+	_lod_option.item_selected.connect(_on_lod_selected)
 	_target_fps_option.item_selected.connect(_on_target_fps_selected)
 	_orbit_speed.value_changed.connect(_on_orbit_speed_changed)
 	_orbit_radius.value_changed.connect(_on_orbit_radius_changed)
@@ -208,7 +210,6 @@ func _load_values() -> void:
 	_fullscreen.disabled = OS.has_feature("mobile")
 	_borderless.disabled = OS.has_feature("mobile")
 	_adaptive_check.button_pressed = bool(GameSettings.get_value("video", "fullscreen_adaptive", true))
-	_adaptive_check.disabled = OS.has_feature("mobile")
 	_vsync.button_pressed = bool(GameSettings.get_value("video", "vsync", true))
 	_shadows.button_pressed = bool(GameSettings.get_value("video", "shadows", true))
 	_scale.value = roundf(float(GameSettings.get_value("video", "render_scale", 1.0)) * 100.0)
@@ -413,7 +414,34 @@ func _on_language_changed(_locale: String) -> void:
 func _fill_display_options() -> void:
 	_fill_upscaler_option()
 	_fill_vrs_option()
+	_fill_lod_option()
 	_fill_target_fps_option()
+
+
+## 几何细节（网格 LOD 档位）。
+##
+## 桌面默认 `auto` 解析成「关闭」（不生成 LOD、载入最快）；移动端解析成
+## 「平衡」。选项里显式写出来的档位在两边都能选，桌面选了也会真的生成。
+func _fill_lod_option() -> void:
+	var requested := String(GameSettings.get_value("video", "lod", RenderTier.LOD_AUTO))
+	var resolved := RenderTier.resolve_lod_level(requested)
+	_lod_option.clear()
+	var selected := 0
+	for index in RenderTier.LOD_ORDER.size():
+		var id := String(RenderTier.LOD_ORDER[index])
+		var label := String(RenderTier.LOD_LABELS.get(id, id))
+		# 两段分别翻译：拼起来的整串不在词典里。
+		var text := I18n.t(label)
+		if id == RenderTier.LOD_AUTO:
+			text = "%s → %s" % [text,
+				I18n.t(String(RenderTier.LOD_LABELS.get(resolved, resolved)))]
+		_lod_option.add_item(text)
+		_lod_option.set_item_metadata(index, id)
+		if id == requested:
+			selected = index
+	_lod_option.select(selected)
+	_lod_option.tooltip_text = I18n.t(
+		"调低会减少远处网格的面数、提高帧率；改生成开关要等下次载入赛道/车模才生效。")
 
 
 func _fill_upscaler_option() -> void:
@@ -621,8 +649,14 @@ func _refresh_adaptive_label() -> void:
 	var min_scale := int(roundf(float(state.get("dynamic_min", 0.35)) * 100.0))
 	var max_scale := int(roundf(float(state.get("dynamic_max", 1.0)) * 100.0))
 	var target := int(roundf(float(state.get("target_fps", 60.0))))
-	if OS.has_feature("mobile"):
-		_adaptive_label.text = I18n.t("移动端：3D 缩放由雨/画质档位管理；上采样 %s。", [upscaler])
+	if RenderTier.is_mobile():
+		if not bool(GameSettings.get_value("video", "fullscreen_adaptive", true)):
+			_adaptive_label.text = I18n.t("移动端固定：3D 分辨率 %d%%，上采样 %s。", [
+				scale, upscaler])
+		else:
+			_adaptive_label.text = I18n.t(
+				"移动端动态：当前 3D %d%%（%s），目标 %d FPS，范围 %d%%~%d%%，上限 %d FPS。",
+				[scale, upscaler, target, min_scale, max_scale, int(state.get("fps_cap", 60))])
 	elif not GameSettings.is_fullscreen():
 		_adaptive_label.text = I18n.t("窗口模式：3D 分辨率 %d%%，上采样 %s；全屏可启用动态分辨率。", [
 			scale, upscaler])
@@ -690,6 +724,18 @@ func _on_vrs_selected(index: int) -> void:
 		return
 	var id := String(_vrs_option.get_item_metadata(index))
 	GameSettings.set_value("video", "vrs", id)
+	_refresh_adaptive_label()
+
+
+func _on_lod_selected(index: int) -> void:
+	if _syncing:
+		return
+	var id := String(_lod_option.get_item_metadata(index))
+	GameSettings.set_value("video", "lod", id)
+	# `auto` 的展示依赖平台解析结果，选完刷新一次标签（→ 平衡/关闭）。
+	_syncing = true
+	_fill_lod_option()
+	_syncing = false
 	_refresh_adaptive_label()
 
 

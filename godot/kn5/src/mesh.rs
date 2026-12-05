@@ -13,9 +13,11 @@
 
 use std::sync::Arc;
 
-use godot::classes::geometry_instance_3d::ShadowCastingSetting;
+use godot::classes::geometry_instance_3d::{ShadowCastingSetting, VisibilityRangeFadeMode};
 use godot::classes::mesh::{ArrayType, PrimitiveType};
-use godot::classes::{ArrayMesh, MeshInstance3D, Node, Node3D, Skeleton3D, Skin};
+use godot::classes::{
+    ArrayMesh, ImporterMesh, MeshInstance3D, Node, Node3D, Os, ProjectSettings, Skeleton3D, Skin,
+};
 use godot::prelude::*;
 use vettura_kn5::{Kn5, Mesh, MeshFlags, Node as Kn5Node, NodeKind, SkinnedMesh, Transform};
 
@@ -246,6 +248,7 @@ fn finish_instance(
 
     instance.set_mesh(&array_mesh);
     instance.set_visible(flags.is_visible);
+    apply_detail_cull(&mut instance);
     // 树叶/草是 alpha scissor 薄片，投到 120 m 的 CSM 里会随相机移动产生
     // 阴影 acne / 边缘抖动；树本身也没有可靠的阴影深度。直接关掉它们的
     // 投影，只保留其他静态物体的阴影。`AI_LAP_*` 录视频时尤其明显。
@@ -304,6 +307,57 @@ fn finish_instance(
     Some(instance)
 }
 
+/// 细碎几何的视距裁剪（Godot 的 visibility range，也就是文档里的 HLOD 机制）。
+///
+/// 规则：按 AABB 对角长度算“投影到屏幕只剩 `px` 个像素”的距离
+/// （`d = size · 514 / px`，由 720p、FOV 70°、`2·tan(35°) ≈ 1.4` 推出来的常数），
+/// 到那个距离就直接不画。
+///
+/// **只裁“小东西”**：算出来的距离 ≤ [`DETAIL_CULL_MAX_M`] 才生效。反过来说，
+/// 车身面板、看台、路面这些大块几何算出来是几百米到几公里，一律不裁 ——
+/// 那种裁剪会在晴天下肉眼可见地“凭空少一块”。
+///
+/// 为什么用 visibility range 而不是 AC 的 `lod_out`：`lod_out` 是“切到下一级
+/// LOD”，我们只加载了一份几何，按它裁会让整块网格消失（Daytona 看台悬空就是
+/// 这么来的，见 `finish_instance` 末尾的注释）。这里的距离由几何尺寸推出，
+/// 只在小到手屏幕投影不足几像素时才触发。
+fn apply_detail_cull(instance: &mut MeshInstance3D) {
+    let px = detail_cull_px();
+    if px <= 0.0 {
+        return;
+    }
+    let size = instance.get_aabb().size.length();
+    if size <= 0.001 {
+        return;
+    }
+    let end = size * 514.0 / px;
+    if end > DETAIL_CULL_MAX_M {
+        return;
+    }
+    instance.set_visibility_range_begin(0.0);
+    instance.set_visibility_range_end(end.max(DETAIL_CULL_MIN_M));
+    instance.set_visibility_range_fade_mode(VisibilityRangeFadeMode::DISABLED);
+}
+
+/// 细碎几何裁剪的“最小可见像素数”设置；`0` 表示关闭。
+pub const DETAIL_CULL_SETTING: &str = "vettura/mesh_detail_cull_px";
+
+/// 只裁投影距离落在这个范围内的物件（米）。上限保证大块几何不受影响。
+const DETAIL_CULL_MAX_M: f32 = 200.0;
+const DETAIL_CULL_MIN_M: f32 = 8.0;
+
+fn detail_cull_px() -> f32 {
+    let settings = ProjectSettings::singleton();
+    if !settings.has_setting(DETAIL_CULL_SETTING) {
+        return 0.0;
+    }
+    settings
+        .get_setting(DETAIL_CULL_SETTING)
+        .try_to::<f32>()
+        .unwrap_or(0.0)
+        .max(0.0)
+}
+
 /// 蒙皮网格：创建 `Skeleton3D` + `Skin`，并挂到该 `MeshInstance3D` 下。
 ///
 /// AC 的蒙皮是 `顶点位置 × (bind矩阵 · 动画矩阵)`；把 bind 矩阵同时作为骨骼的
@@ -338,9 +392,78 @@ fn shadow_setting(
 }
 
 fn surface_from_arrays(arrays: Array<Variant>) -> Gd<ArrayMesh> {
+    let lod_mesh = if mesh_lod_enabled() && index_count(&arrays) >= LOD_MIN_INDICES {
+        build_with_lods(&arrays)
+    } else {
+        None
+    };
+    if let Some(mesh) = lod_mesh {
+        return mesh;
+    }
     let mut array_mesh = ArrayMesh::new_gd();
     array_mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
     array_mesh
+}
+
+/// LOD 门槛（索引数）。900 索引 = 300 三角形：再小本身就是低模，简化省不下
+/// 顶点，却要付一次 meshopt 调用。
+pub(crate) const LOD_MIN_INDICES: usize = 900;
+
+/// GDScript 侧写入的运行时开关（`ProjectSettings` 的 `vettura/mesh_lod`）。
+///
+/// **为什么走 ProjectSettings 而不是进程内静态变量**：每个扩展各自链接一份
+/// 这份胶水库，`static` 是各 dylib 独立的 —— 在 `ext/kn5` 的类里置位，`ext/sim`
+/// 里的 `WorldBody` 读不到。`ProjectSettings` 属于引擎，所有扩展共享。
+pub const MESH_LOD_SETTING: &str = "vettura/mesh_lod";
+
+/// 是否为运行时构建的网格生成 LOD。
+///
+/// 判定顺序：`VETTURA_MESH_LOD`（开发 A/B，优先级最高）> `ProjectSettings`
+/// 的 `vettura/mesh_lod`（玩家在设置 → 画面 → 几何细节里选）>
+/// `VETTURA_FORCE_MOBILE` > 平台默认（移动端开、桌面关）。
+///
+/// 桌面默认关是因为 `generate_lods()` 是 CPU 端的 meshopt 简化，加载时按三角面
+/// 数量一次性付清，而桌面几何量本来吃得下（纽北实测见 `docs/rendering.md` 3.7）。
+pub(crate) fn mesh_lod_enabled() -> bool {
+    match std::env::var("VETTURA_MESH_LOD").ok().as_deref() {
+        Some("1") => return true,
+        Some("0") => return false,
+        _ => {}
+    }
+    let settings = ProjectSettings::singleton();
+    if settings.has_setting(MESH_LOD_SETTING) {
+        let value = settings.get_setting(MESH_LOD_SETTING);
+        if let Ok(enabled) = value.try_to::<bool>() {
+            return enabled;
+        }
+    }
+    static PLATFORM_DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PLATFORM_DEFAULT.get_or_init(|| {
+        if std::env::var("VETTURA_FORCE_MOBILE").ok().as_deref() == Some("1") {
+            return true;
+        }
+        Os::singleton().has_feature("mobile")
+    })
+}
+
+fn index_count(arrays: &Array<Variant>) -> usize {
+    arrays
+        .get(ArrayType::INDEX.ord() as usize)
+        .map(|value| value.to::<PackedInt32Array>().len())
+        .unwrap_or(0)
+}
+
+/// 用 `ImporterMesh` 建一个带 LOD 链的 `ArrayMesh`。
+///
+/// 角度取 Godot 导入器的默认值（`25°` 合并、`60°` 拆分法线）：车漆/玻璃是
+/// 光滑曲面，路缘和护墙是硬边，这一组默认值对两者都成立。
+fn build_with_lods(arrays: &Array<Variant>) -> Option<Gd<ArrayMesh>> {
+    let mut importer = ImporterMesh::new_gd();
+    importer
+        .add_surface_ex(PrimitiveType::TRIANGLES, arrays)
+        .done();
+    importer.generate_lods(25.0, 60.0, &Array::<Variant>::new());
+    importer.get_mesh()
 }
 
 /// 只填 `Variant::nil()` 的 surface 数组；Godot 要求 13 个槽位都写。

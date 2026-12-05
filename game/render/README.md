@@ -9,7 +9,8 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `render_quality.gd` | autoload `RenderQuality`：按 Forward+/Mobile 打开或关闭 SSAO/SSIL/SSR/体积雾参数；推进默认环境的云层漂移；把上采样/动态分辨率/VRS 委托给 `DisplayPipeline` |
+| `render_tier.gd` | `class_name RenderTier`：移动端判定（`VETTURA_FORCE_MOBILE` 可强制）与移动端档位常量（像素预算 1600 px、分辨率下限、阴影 2 级/64 m、glow 2 级、帧率上限、探针距离）。**其余模块只调用，不自己写数字** |
+| `render_quality.gd` | autoload `RenderQuality`：按 Forward+/Mobile 打开或关闭 SSAO/SSIL/SSR/体积雾参数；glow 级别、AA/debanding、移动端帧率上限；推进默认环境的云层漂移；把上采样/动态分辨率/VRS 委托给 `DisplayPipeline` |
 | `display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测与选择、动态分辨率、VRS 纹理/VRS_XR、引擎扩展 manifest |
 | `post_fx.gd` | autoload `RenderFX`：桌面完整后处理；移动端只挂廉价暗角 |
 | `post_fx.gdshader` | 桌面：暗角、径向色散、胶片颗粒、轻锐化、可选桶形畸变 |
@@ -33,8 +34,13 @@ VETTURA_POST_FX=0 godot --path . res://probes/fx_probe.tscn
 # 强制移动端后端，确认没有桌面专属警告
 godot --headless --rendering-method mobile --path . --quit-after 30 res://game/main.tscn
 
-# 显示管线冒烟（上采样回退 / 动态分辨率 / VRS 状态）
+# 桌面模拟移动端档位（像素预算 / 2 级 glow / 2 级 CSM / 帧率上限）
+VETTURA_FORCE_MOBILE=1 godot --path . res://game/drive.tscn
+VETTURA_FORCE_MOBILE=1 VETTURA_MOBILE_LOW_END=1 godot --path . res://game/lobby.tscn
+
+# 显示管线冒烟（上采样回退 / 动态分辨率 / VRS 状态 / 移动端档位）
 godot --headless --path . res://game/display_smoke.tscn
+VETTURA_FORCE_MOBILE=1 godot --headless --path . res://game/display_smoke.tscn
 ```
 
 运行期查看/切换：
@@ -44,6 +50,7 @@ print(DisplayPipeline.report())
 DisplayPipeline.set_upscaler("fsr2")   # 写 settings.cfg，RenderQuality 立即应用
 DisplayPipeline.set_vrs("texture")
 DisplayPipeline.set_dynamic(true, 60)
+DisplayPipeline.set_scale_cap(0.85)   # 画质档位给的分辨率上限（移动端唯一的写入口）
 ```
 
 运行期切换后处理预设：

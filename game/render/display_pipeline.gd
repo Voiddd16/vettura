@@ -170,18 +170,24 @@ func refresh() -> void:
 func apply_profile() -> void:
 	if _viewport == null:
 		_viewport = get_viewport()
-	var mobile := OS.has_feature("mobile")
+	var mobile := RenderTier.is_mobile()
 	var fullscreen := GameSettings.is_fullscreen()
+	var adaptive := bool(GameSettings.get_value("video", "fullscreen_adaptive", true))
 	configure({
 		"fullscreen": fullscreen,
 		"requested_upscaler": String(GameSettings.get_value("video", "upscaler", UPSCALER_AUTO)),
 		"vrs": String(GameSettings.get_value("video", "vrs", VRS_AUTO)),
 		"render_scale": clampf(float(GameSettings.get_value("video", "render_scale", 1.0)), 0.5, 1.0),
-		"dynamic": bool(GameSettings.get_value("video", "fullscreen_adaptive", true)) \
-			and fullscreen and not mobile,
+		# 移动端没有“窗口/全屏”之分，自适应开关直接生效。手机是全场最需要
+		# 动态分辨率的地方（tile GPU 对像素数近乎线性敏感），旧实现在这里
+		# 恒为 false，等于把唯一能救帧率的旋钮锁死了。
+		"dynamic": adaptive and (fullscreen or mobile),
 		"target_fps": float(GameSettings.get_value("video", "dynamic_target_fps", 0)),
-		# 移动端的 3D scale 由 RainSystem 的画质档位管理；这里只换模式/VRS。
-		"apply_scale": not mobile,
+		# 移动端也由本 autoload 独占 `scaling_3d_scale`：RainSystem 的画质档位
+		# 通过 `set_scale_cap()` 只给上限，不再和这里抢同一个属性。
+		"apply_scale": true,
+		"min_scale": RenderTier.min_scale() if mobile else DEFAULT_MIN_SCALE,
+		"max_scale": RenderTier.MOBILE_MAX_SCALE if mobile else DEFAULT_MAX_SCALE,
 	})
 
 
@@ -289,6 +295,24 @@ func _set_scale(value: float) -> void:
 	pipeline_changed.emit(state())
 
 
+## 供画质档位（雨/草的 tier）设置“3D 分辨率上限”。
+##
+## 动态分辨率开启时它成为上限（`_dynamic_max`），静态时它就是固定比例；
+## 任何时候都不低于平台下限，所以低端机永远不会被档位压到糊成一团。
+## 这是 `RainSystem` 唯一被允许碰分辨率的方式 —— 直接写
+## `viewport.scaling_3d_scale` 会在下一次帧率采样时被覆盖。
+func set_scale_cap(value: float) -> void:
+	var cap := clampf(value, 0.1, 1.0)
+	_base_scale = cap
+	if _dynamic:
+		_dynamic_max = clampf(cap, _effective_min_scale(), DEFAULT_MAX_SCALE)
+		_set_scale(minf(_scale, _dynamic_max))
+	else:
+		_dynamic_max = DEFAULT_MAX_SCALE
+		_set_scale(cap)
+	_base_scale = _scale
+
+
 func _apply_scale() -> void:
 	if _viewport == null:
 		return
@@ -322,6 +346,17 @@ func _apply_mipmap_bias() -> void:
 
 
 func _initial_adaptive_scale() -> float:
+	# 移动端按“像素预算”起手：目标宽度 1600 px，而不是按窗口宽度乘比例。
+	# 2160 px 宽的手机开局就是 0.74，第一帧就省下 45% 的像素；之后由
+	# 帧率反馈在 [min, 1.0] 之间调整。
+	if RenderTier.is_mobile():
+		var screen := DisplayServer.window_get_size()
+		var width := maxf(float(screen.x), 1.0)
+		if width <= 1.0 and _viewport != null and _viewport.get_texture() != null:
+			width = maxf(_viewport.get_texture().get_size().x, 1.0)
+		var target := minf(width, RenderTier.MOBILE_TARGET_WIDTH)
+		return clampf(target / width, _effective_min_scale(), _dynamic_max)
+
 	var window_width := maxf(float(DisplayServer.window_get_size().x), 1280.0)
 	var texture_width := 0.0
 	if _viewport != null and _viewport.get_texture() != null:
@@ -403,8 +438,12 @@ func resolve_upscaler(requested: String) -> String:
 
 
 func _auto_upscaler(exclude: Array = []) -> String:
-	# 移动端默认保持原生；需要时用户在设置里显式选 FSR1/其余项。
-	if OS.has_feature("mobile"):
+	# 移动端默认**双线性**：官方 Resolution scaling 文档写明 FSR 1.0 / 2.2
+	# 只在 Forward+ 可用（Mobile 后端不支持），MetalFX 又只对 Metal 设备、
+	# 且需要在设置里显式选。动态分辨率在没有上采样器时依然有效 ——
+	# 引擎在 `scaling_3d_scale < 1` 时会自动加负的 mipmap bias，纹理细节
+	# 不会像纯缩放那样糊。用户想要更锐可以在设置里显式挑上采样器。
+	if RenderTier.is_mobile():
 		return UPSCALER_NATIVE
 	if not exclude.has(UPSCALER_FSR31) and _upscaler_available(UPSCALER_FSR31):
 		return UPSCALER_FSR31
@@ -503,6 +542,8 @@ func _apply_vrs() -> void:
 	if requested == VRS_XR and not bool(_caps.get("vrs", {}).get("xr", false)):
 		requested = VRS_OFF
 	if requested == VRS_TEXTURE and not bool(_caps.get("vrs", {}).get("texture", false)):
+		_warn_once("vrs",
+			"[display] 当前后端/GPU 不支持纹理 VRS（需 Vulkan + NVIDIA Turing/AMD RDNA2/骁龙 888 以上；Apple GPU 不支持），已关闭")
 		requested = VRS_OFF
 
 	match requested:
@@ -522,15 +563,18 @@ func _apply_vrs() -> void:
 	_active_vrs = requested
 
 
-## 生成一张 32×18 的中心清晰 VRS 密度图。
+## 生成一张 128×72 的中心清晰 VRS 密度图（foveated 风格）。
 ##
-## 颜色按 Godot 文档的 VRS 密度映射：
-## - 中心 1×1 = 黑；中间 2×2 = #555500；
-## - 外围 4×4 = #aaaa00；上下边缘 2×4 = #55aa00。
-## 纹理是小图，由引擎平铺到整个 viewport，显存/带宽可以忽略。
+## 颜色按 Godot 文档的 VRS 密度映射（必须精确匹配，否则整图被当成一档）：
+## - 中心 1×1 = 黑 `#000000`；中间 2×2 = `#555500`；
+## - 外圈 4×4 = `#aaaa00`；上下边缘 2×4 = `#55aa00`。
+##
+## 分辨率：文档说“超过 viewport/瓦片尺寸就没有收益”，瓦片通常 8×8 px，
+## 1080p 下是 240×135 个瓦片；128×72 让每个密度纹理像素大致覆盖 1~2 个瓦片，
+## 分区边界不会出现大块阶梯（旧版 32×18 会）。
 func _build_vrs_texture() -> ImageTexture:
-	var width := 32
-	var height := 18
+	var width := 128
+	var height := 72
 	var image := Image.create_empty(width, height, false, Image.FORMAT_RGB8)
 	var center := Color8(0, 0, 0)
 	var middle := Color8(85, 85, 0)
@@ -538,18 +582,46 @@ func _build_vrs_texture() -> ImageTexture:
 	var band := Color8(85, 170, 0)
 	for y in height:
 		for x in width:
+			# 归一化到 [-1, 1]，按宽高比拉圆，避免 16:9 下“圆”变成扁椭圆。
 			var nx := (float(x) + 0.5) / float(width) * 2.0 - 1.0
 			var ny := (float(y) + 0.5) / float(height) * 2.0 - 1.0
 			var radius := sqrt(nx * nx + ny * ny)
 			var color := outer
-			if radius < 0.35:
+			if radius < 0.32:
 				color = center
-			elif radius < 0.70:
+			elif radius < 0.66:
 				color = middle
-			elif absf(ny) > 0.75:
+			elif absf(ny) > 0.80:
+				# 上下边缘（天空/路面远端）用 2×4：竖直方向再降一档，
+				# 那里大多是低频渐变，看不太出来。
 				color = band
 			image.set_pixel(x, y, color)
 	return ImageTexture.create_from_image(image)
+
+
+## 纹理 VRS 是否可能生效。
+##
+## 官方文档《可变速率着色》：
+## - Forward+ / Mobile 支持，Compatibility 不支持；
+## - 硬件：NVIDIA Turing+ / AMD RDNA2+ / Intel Arc（独显）；
+##   移动端骁龙 888+、天玑 9000+、Mali-G615+；**Apple GPU 全系不支持**；
+## - 不支持的硬件上“开了也没有视觉差异”，所以误判只是白设一个枚举，
+##   但我们还是按后端/适配器排掉，免得日志里冒充“已启用”。
+##
+## VRS 在 Godot 里走 Vulkan 扩展（`VK_EXT_fragment_shading_rate`），Metal 后端
+## 没有对应实现；D3D12 有 VRS 但本机无法验证，先放行（不支持的硬件上开了也
+## 只是无效果，不会报错）。
+func _vrs_texture_supported(renderer: String, driver: String, headless: bool) -> bool:
+	if headless:
+		return false
+	if not (renderer in ["forward_plus", "mobile"]):
+		return false
+	if driver == "metal":
+		return false
+	var adapter := RenderingServer.get_video_adapter_name().to_lower()
+	if adapter.contains("apple") or adapter.contains("paravirtual"):
+		return false
+	return true
 
 
 func _warn_once(key: String, message: String) -> void:
@@ -587,7 +659,7 @@ func _probe_capabilities() -> Dictionary:
 	var fsr31_mode := _viewport_constant("SCALING_3D_MODE_FSR3_1")
 	var fsr31_bridge := _has_engine_mod_feature("upscaler." + UPSCALER_FSR31)
 	var xr_active := XRServer.get_primary_interface() != null
-	var vrs_texture := not headless and renderer in ["forward_plus", "mobile"]
+	var vrs_texture := _vrs_texture_supported(renderer, driver, headless)
 	var vrs_xr := xr_active
 
 	var upscalers := {
@@ -802,6 +874,8 @@ func state() -> Dictionary:
 		"target_fps": _target_fps,
 		"vrs": _active_vrs,
 		"xr": bool(_caps.get("xr", false)),
+		"mobile": RenderTier.is_mobile(),
+		"fps_cap": RenderTier.fps_cap() if RenderTier.is_mobile() else 0,
 		"engine_mods": _engine_mods.size(),
 	}
 

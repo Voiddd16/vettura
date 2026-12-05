@@ -159,7 +159,7 @@ text = "无边框全屏（隐藏标题栏）"
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_font_sizes/font_size = 20
-text = "全屏自动分辨率（推荐，MetalFX/FSR 上采样）"
+text = "动态分辨率（全屏 / 移动端，推荐；MetalFX/FSR 上采样）"
 
 [node name="AdaptiveLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
 unique_name_in_owner = true
@@ -252,6 +252,23 @@ theme_override_font_sizes/font_size = 20
 text = "可变着色率"
 
 [node name="VrsOption" type="OptionButton" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/VrsRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 18
+
+[node name="LodRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="LodLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/LodRow"]
+custom_minimum_size = Vector2(100, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "几何细节"
+
+[node name="LodOption" type="OptionButton" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/LodRow"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2

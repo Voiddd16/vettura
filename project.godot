@@ -59,7 +59,37 @@ renderer/rendering_method.mobile="mobile"
 textures/vram_compression/import_etc2_astc=true
 ; 各向异性过滤：黑白格终点线/路面标线这类高频贴图在移动时会出现
 ; 摩尔纹闪烁，mipmap 各向异性采样能显著改善（见 docs/godot.md）。
-textures/default_filters/anisotropic_filtering_level=8
+; 枚举是 0=关 / 1=2× / 2=4× / 3=8× / 4=16×（旧值写的 8 会被钳到 16×，
+; 等于全平台都在跑最贵的一档）。
+textures/default_filters/anisotropic_filtering_level=3
+; 移动端 4×：8× 在 tile GPU 上采样次数接近翻倍，手机上换来的清晰度
+; 基本看不出来，掉的却是实打实的带宽和电。
+textures/default_filters/anisotropic_filtering_level.mobile=2
+
+; ---------------------------------------------------------------------------
+; 移动端渲染限额（feature override：只在 `mobile` 特性下生效）
+; ---------------------------------------------------------------------------
+; 阴影图：默认 4096² 方向光 + 4096² 光源图集。4096² 深度图 ≈ 64 MiB，
+; 手机上两份就是 128 MiB 显存 + 每帧写满一次的带宽；2048² 少 75%。
+; 本项目移动端是 2 级 CSM / 64 m（RenderTier.MOBILE_SHADOW_DISTANCE_DRY），
+; 2048² 摊到 64 m 上大约 6.4 cm/texel，比桌面 4096²/120 m 的 5.9 cm 还细。
+lights_and_shadows/directional_shadow/size.mobile=2048
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile=1
+lights_and_shadows/positional_shadow/atlas_size.mobile=2048
+lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile=1
+; 聚簇前向着色每簇元素上限：默认 512 会为每簇预留大块 UBO。项目灯光预算
+; 最多 48 盏（game/fx/lighting_fx.gd 的 MAX_LIGHTS），128 够用。
+limits/cluster_builder/max_clustered_elements.mobile=128
+; 网格 LOD 切换阈值（像素）。注意：这个值只有在网格**真的有 LOD 数据**时
+; 才生效 —— 运行时从 KN5 建的 `ArrayMesh` 默认只有 LOD0，现在由
+; `godot/kn5` 在移动端用 `ImporterMesh::generate_lods()` 生成（见
+; docs/rendering.md 3.7）。
+;
+; 保持引擎默认 1.0：实测比赛场景（含 AI 车 + 纽北）每帧图元 1045 万 → 209 万、
+; 帧率 39 → 58（M1 / 1600 px），而玩家车在近距离仍是 LOD0。调到 2.0 时
+; 展厅里 5 m 外的车就会掉到 LOD3（354 万 → 78 万图元），近景是主角资产，
+; 不值得为这点收益冒险。
+mesh_lod/lod_change/threshold_pixels.mobile=1.0
 
 ; 完整天空 + 环境光：不挂这条时 Godot 回落到深灰默认背景，太阳盘/天空渐变
 ; 都没有，太阳照不到的地方（看台内壁、车身底面）也会全黑。

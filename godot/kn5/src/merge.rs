@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use godot::classes::geometry_instance_3d::ShadowCastingSetting;
 use godot::classes::mesh::{ArrayType, PrimitiveType};
-use godot::classes::{ArrayMesh, Material, Mesh, MeshInstance3D, Node, Node3D};
+use godot::classes::{ArrayMesh, ImporterMesh, Material, Mesh, MeshInstance3D, Node, Node3D, Os};
 use godot::prelude::*;
 
 use super::mesh;
@@ -30,6 +30,58 @@ pub struct MergeStats {
     pub merged_nodes: usize,
     /// 合并进批次的顶点总数（日志里用来解释耗时规模）。
     pub vertices: usize,
+    /// 生成了 LOD 的批次数（移动端；桌面恒为 0）。
+    pub lod_batches: usize,
+    /// 生成 LOD 花掉的累计时间（毫秒）。
+    pub lod_ms: f64,
+}
+
+/// 只有三角面足够多的批次才值得生成 LOD：几十个三角形的批次本身就是
+/// “低模”，简化不会省下多少顶点，却要付一次 meshopt 调用。
+///
+/// 900 索引 = 300 三角形。见 [`mesh::mesh_lod_enabled`]。
+const LOD_MIN_INDICES: usize = mesh::LOD_MIN_INDICES;
+
+/// 是否给合并批次生成网格 LOD。判定在 [`mesh::mesh_lod_enabled`] 里统一做，
+/// 车模与赛道共用同一套开关。
+fn mesh_lod_enabled() -> bool {
+    mesh::mesh_lod_enabled()
+}
+
+/// 合并的空间块边长（米）。
+///
+/// 这个值决定“剔除粒度 vs draw call 数量”：
+/// - 块越大，draw call 越少，但每个块跨的距离越远 —— 阴影 pass（太阳
+///   只有 64 m）会把整块几百米的几何都画一遍，等于阴影里做了一次全景渲染；
+/// - 块越小，剔除越准，但批次数量线性上涨。
+///
+/// 桌面 200 m 是实测过的平衡点；移动端太阳阴影只有 64 m，200 m 的块
+/// 边缘会带进来 3 倍的额外几何，所以降到 64 m。`VETTURA_MERGE_BUCKET`
+/// 可覆盖（A/B 用）。
+fn spatial_bucket_m() -> f32 {
+    static BUCKET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *BUCKET.get_or_init(|| {
+        let requested = std::env::var("VETTURA_MERGE_BUCKET")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        if requested >= 16.0 {
+            return requested;
+        }
+        let mobile = std::env::var("VETTURA_FORCE_MOBILE").ok().as_deref() == Some("1")
+            || Os::singleton().has_feature("mobile");
+        if mobile {
+            64.0
+        } else {
+            200.0
+        }
+    })
+}
+
+/// 一个批次构建出来的网格，以及生成 LOD 花的时间（0 表示没生成）。
+struct BuiltMesh {
+    mesh: Gd<ArrayMesh>,
+    lod_ms: f64,
 }
 
 /// 把 `root` 子树里可合并的静态网格按材质合并，返回统计。
@@ -38,12 +90,16 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
     collect_meshes(&root.clone().upcast::<Node>(), &mut instances);
 
     let root_inverse = root.get_global_transform().affine_inverse();
-    // 分组键：材质实例 ID + 阴影投射设置 + 空间块（200 m）。
+    // 分组键：材质实例 ID + 阴影投射设置 + 空间块（默认 200 m）。
     //
     // 纯按材质合并会让一个组覆盖整条赛道，视锥剔除粒度变粗、每帧绘制的
     // 三角形翻倍（Daytona 实测 1.2M → 2.3M）。按 200 m 空间块再切一刀：
     // draw call 仍比逐网格低一个数量级，同时保留“不在视野里的块被剔掉”。
-    const SPATIAL_BUCKET_M: f32 = 200.0;
+    //
+    // 块大小可用 `VETTURA_MERGE_BUCKET=<米>` 覆盖；移动端默认更细（见
+    // `spatial_bucket_m`），因为太阳阴影只有 64 m，200 m 的块会整块挤进
+    // 阴影视锥，阴影 pass 的白白多画一倍几何。
+    let spatial_bucket = spatial_bucket_m();
     let mut groups: HashMap<(i64, i32, i32, i32), MergeGroup> = HashMap::new();
     let mut removable: Vec<Gd<MeshInstance3D>> = Vec::new();
 
@@ -81,8 +137,8 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
         // 用网格 AABB 中心的世界坐标决定空间块。
         let aabb = instance.get_aabb();
         let center = instance.get_global_transform() * aabb.center();
-        let bucket_x = (center.x / SPATIAL_BUCKET_M).floor() as i32;
-        let bucket_z = (center.z / SPATIAL_BUCKET_M).floor() as i32;
+        let bucket_x = (center.x / spatial_bucket).floor() as i32;
+        let bucket_z = (center.z / spatial_bucket).floor() as i32;
         let key = (
             material.instance_id().to_i64(),
             cast_shadows.ord(),
@@ -110,17 +166,29 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
     for (_, group) in groups {
         total_vertices += group.vertices.len();
         let cast_shadows = group.cast_shadows;
-        let Some(array_mesh) = group.build() else {
+        let Some(built) = group.build() else {
             continue;
         };
         let mut merged = MeshInstance3D::new_alloc();
         merged.set_name(&StringName::from("merged"));
-        merged.set_mesh(&array_mesh);
+        merged.set_mesh(&built.mesh);
         merged.set_cast_shadows_setting(cast_shadows);
         root.add_child(&merged.clone().upcast::<Node>());
         stats.groups += 1;
+        if built.lod_ms > 0.0 {
+            stats.lod_batches += 1;
+            stats.lod_ms += built.lod_ms;
+        }
     }
     stats.vertices = total_vertices;
+    if stats.lod_batches > 0 {
+        godot_print!(
+            "kn5 merge: LOD generated for {} / {} batches in {:.0} ms",
+            stats.lod_batches,
+            stats.groups,
+            stats.lod_ms
+        );
+    }
     for instance in removable.iter().rev() {
         // `free()` 会删除整个子树。KN5 的节点树里 mesh 可能带子节点（子 mesh、
         // dummy、骨骼挂点），其中没被合并的（湿路面层、蒙皮、半透明…）必须
@@ -274,7 +342,7 @@ impl MergeGroup {
         true
     }
 
-    fn build(self) -> Option<Gd<ArrayMesh>> {
+    fn build(self) -> Option<BuiltMesh> {
         if self.vertices.is_empty() || self.indices.is_empty() {
             return None;
         }
@@ -306,15 +374,50 @@ impl MergeGroup {
                 PackedVector2Array::from(self.uv2s),
             );
         }
+        let index_count = self.indices.len();
         mesh::set(
             &mut arrays,
             ArrayType::INDEX,
             PackedInt32Array::from(self.indices),
         );
 
+        // 移动端：走 ImporterMesh 生成 LOD 索引。合并后的批次是全场最大的
+        // 三角面来源，`mesh_lod_threshold` 只有存在 LOD 数据时才真正生效
+        // —— 运行时用 `ArrayMesh::add_surface_from_arrays` 建的网格默认
+        // 只有 LOD0，之前把阈值调到 2.0 也没有任何效果。
+        if mesh_lod_enabled() && index_count >= LOD_MIN_INDICES {
+            let started = std::time::Instant::now();
+            if let Some(lod_mesh) = build_with_lods(&arrays, &self.material) {
+                return Some(BuiltMesh {
+                    mesh: lod_mesh,
+                    lod_ms: started.elapsed().as_secs_f64() * 1e3,
+                });
+            }
+            // LOD 生成失败（极少见：法线/切线数据不完整）就退回无 LOD 网格，
+            // 不能为了省面数把整块赛道视觉吞掉。
+        }
+
         let mut array_mesh = ArrayMesh::new_gd();
         array_mesh.add_surface_from_arrays(PrimitiveType::TRIANGLES, &arrays);
         array_mesh.surface_set_material(0, &self.material);
-        Some(array_mesh)
+        Some(BuiltMesh {
+            mesh: array_mesh,
+            lod_ms: 0.0,
+        })
     }
+}
+
+/// 用 `ImporterMesh` 建一个带 LOD 的 `ArrayMesh`。
+///
+/// 参数与 Godot 导入器的默认值一致：`normal_merge_angle = 25°`、
+/// `normal_split_angle = 60°`。赛道是硬表面（路缘、护墙、看台台阶），
+/// 角度再放大就会把方角削圆，远处一眼能看出来。
+fn build_with_lods(arrays: &Array<Variant>, material: &Gd<Material>) -> Option<Gd<ArrayMesh>> {
+    let mut importer = ImporterMesh::new_gd();
+    importer
+        .add_surface_ex(PrimitiveType::TRIANGLES, arrays)
+        .material(material)
+        .done();
+    importer.generate_lods(25.0, 60.0, &Array::<Variant>::new());
+    importer.get_mesh()
 }

@@ -78,17 +78,63 @@ Mobile 后端会对每个属性打印“仅 Forward+ 可用”的警告。
 
 ### 3.1 移动端档位
 
+所有“移动端用哪一档数字”的常量集中在 `game/render/render_tier.gd`
+（`class_name RenderTier`），其余模块只调用、不自己写数字 —— 以前这些值散在
+`render_quality` / `weather_rig` / `display_pipeline` / `rain_system` 四处，
+改一个忘一个就会出现“文档说 64 m、代码跑 120 m”。
+
 | 项 | 桌面 | 移动端 |
 | --- | --- | --- |
 | 后处理 | 完整 ppfilter | 仅暗角（无 screen texture） |
 | SSAO/SSIL/SSR/体积雾 | 开 | 关 |
+| glow | 7 级 mip | **2 级 mip**（省 5 次整屏读写，车灯仍有柔光） |
 | 天空云层 | 4 次噪声纹理采样 / 256 cubemap | 1 次采样 / 128 cubemap |
-| 阴影 | 4 级 CSM / 120 m / 0.5° 软阴影 | 2 级 CSM / 64 m / 0.35° |
-| MSAA | 窗口 4x + debanding；全屏自动 2x | 关（雨系统按档位可开 2x）+ FXAA |
-| 草 | medium 6000 / high 14000，半径 78 m | medium 3200 / high 7200，半径 58 m，更早距离淡出 |
+| 阴影 | 4 级 CSM / 120 m / 软阴影 / 4096² | **2 级 CSM / 64 m（雨天 48 m）/ 2048²** |
+| 反射探针 | 带阴影 / 500 m | **不渲染阴影 / 220 m** |
+| MSAA + AA | 窗口 4x+debanding；全屏 2x | **中高端 2x MSAA 且关 FXAA；低端只留 FXAA** |
+| debanding | 开 | **开**（天空/雾纯渐变，8 bit 不抖色就是色带） |
+| 各向异性 | 8× | **4×** |
+| 帧率上限 | 不限（V-Sync） | **60（低端 30）** |
+| 3D 分辨率 | 全屏动态 35%~100% | **像素预算 1600 px + 动态 60%~100%** |
+| 网格 LOD | 默认不生成（可在设置里显式打开） | **运行时生成（3.7），档位可调，默认「平衡」= 阈值 1.0** |
+| HLOD 细节裁剪 | 随档位（默认关） | **投影 < 4 px 的小件不画（3.7.2），可调 0/6/4/2.5 px** |
+| 可变速率着色 | 硬件支持时开（Apple GPU 不支持） | 同左（3.8），骁龙 888+/天玑 9000+/Mali-G615+ |
+| 草 | medium 9000 / high 16000，半径 78 m，其中 62% 落在相机 26 m 内 | medium 3800 / high 7600，半径 58 m，近景层 20 m，更早距离淡出 |
 | 湿路面 | SSR + 0.30 粗糙度 + 0.10 介电高光 | 无 SSR；0.22~0.24 粗糙度 + 0.20 介电高光，靠天空 cubemap 反射 |
 
-### 3.2 全屏动态分辨率（桌面）
+上表里 **2048² / 4× / 128 聚簇元素 / LOD 阈值 2.0** 这几项是
+`project.godot` 的 **feature override**（`rendering/.../xxx.mobile`），只在
+带 `mobile` 特性标签的导出包里生效，桌面调试不受影响。
+
+> 顺带修掉一个历史值：`textures/default_filters/anisotropic_filtering_level`
+> 的枚举是 `0=关 / 1=2× / 2=4× / 3=8× / 4=16×`，旧值写的是 `8`，会被钳到
+> **16×** —— 注释说 8×、实际跑 16×。现在桌面 3（8×）、移动 2（4×）。
+
+### 3.2 移动端动态分辨率（像素预算）
+
+手机是全场最需要动态分辨率的地方：tile GPU 对像素数近乎线性敏感，1080p~1440p
+原生跑赛车场景是纯浪费带宽。旧实现在 `DisplayPipeline.apply_profile()` 里把
+`dynamic` 写死为 `... and not mobile`，等于把唯一能救帧率的旋钮锁死了。
+
+现在的策略：
+
+- 开局按**像素预算**起手：3D 内部目标宽度 `RenderTier.MOBILE_TARGET_WIDTH`
+  （1600 px）。2160 px 宽的手机开局就是 0.74，第一帧就省掉约 45% 像素；
+- 之后按帧率在 **60%~100%**（低端 50%）之间缓慢调整，采样 2 Hz、降档 1 s、
+  升档 3 s，和桌面同一套状态机；
+- 上采样器：移动端默认**双线性**。官方 Resolution scaling 文档写明 FSR 1.0
+  / 2.2 只在 Forward+ 可用（Mobile 后端不支持），MetalFX 只对 Metal 设备且
+  需要显式选；引擎在 `scaling_3d_scale < 1` 时会自动加负的 mipmap bias，
+  纯缩放的纹理细节不像以前那么糊。想要更锐可以在设置里手动挑上采样器；
+- `scaling_3d_scale` **只有一个主人**：`DisplayPipeline`。`RainSystem` 的雨量
+  画质档位不再直接写 Viewport，而是调 `DisplayPipeline.set_scale_cap(0.85~1.0)`
+  给一个上限；`GameSettings` 的「3D 分辨率」滑杆同样走这个接口。旧实现里
+  两处直接赋值互相覆盖，谁最后写谁生效，移动端因此从来没真正跑过动态分辨率；
+- 帧率封 60（低端 30）：120/144 Hz 屏 + V-Sync 会让引擎全速出帧，发热降频后
+  帧时间抖动比稳定 60 更难受。设置里把目标帧率显式改成 60/90/120 或「跟随
+  显示器」时，上限跟着设置走（`RenderQuality._apply_frame_cap()`）。
+
+### 3.3 全屏动态分辨率（桌面）
 
 `canvas_items` 拉伸在 Retina/全屏下会把根视口放大到窗口的若干倍；直接按原生
 全屏渲染会让 M1 这类 GPU 掉到 15 fps。`DisplayPipeline` 因此对**全屏**做 3D
@@ -106,7 +152,7 @@ Mobile 后端会对每个属性打印“仅 Forward+ 可用”的警告。
 - 窗口尺寸被全屏切换写坏时（接近整屏/非法值）启动会自动回到 1280×720，
   避免下一次以超大窗口渲染导致帧率暴跌。
 
-### 3.3 显示管线：上采样 / 动态分辨率 / VRS / XR
+### 3.4 显示管线：上采样 / 动态分辨率 / VRS / XR
 
 autoload `DisplayPipeline`（`game/render/display_pipeline.gd`）是所有这些
 Viewport 显示状态的唯一入口。`RenderQuality` 只负责环境/天空/后处理档位，
@@ -126,7 +172,8 @@ Viewport 显示状态的唯一入口。`RenderQuality` 只负责环境/天空/�
 1. 有引擎补丁的 FSR3.1 就用 FSR3.1；
 2. macOS/iOS 用 MetalFX Spatial（时域选项留给用户显式开）；
 3. 其他 Forward+ 用 FSR1；
-4. 移动端和兜底用原生。
+4. 移动端（Mobile 后端）用双线性 —— FSR1/FSR2 官方只支持 Forward+，
+   MetalFX 需要用户显式开。
 
 显式选择不可用的上采样器不会报错，运行时按 auto 回退并在日志里说明一次。
 FSR 3.1 的补丁/扩展契约见 [`engine/README.md`](../engine/README.md)。
@@ -190,7 +237,7 @@ print(DisplayPipeline.state())        # 当前 upscaler/scale/vrs/target
 DisplayPipeline.refresh()             # 重新扫描 engine/mods 并探测能力
 ```
 
-### 3.4 视距与视锥剔除
+### 3.5 视距与视锥剔除
 
 Godot 会对每个 `MeshInstance3D` 自动做**视锥剔除**；赛道视觉按
 `godot/kn5/src/merge.rs` 合并后，剔除单位是「材质 × 200 m 空间块」的批次
@@ -220,6 +267,166 @@ DisplayPipeline.apply_view_distance(camera)  # 相机进场景时调用一次
 > 三角形反而从 1.2–1.5M 涨到 1.45–1.88M、fps 下降。长赛道几何的
 > draw call/剔除粒度矛盾靠远平面解决更划算；真正需要更细剔除时应上
 > 烘焙遮挡（occluder），而不是无限切块。
+
+### 3.6 对照 Godot 官方 3D 优化文档逐条
+
+来源：`tutorials/performance/optimizing_3d_performance`、`gpu_optimization`、
+`occlusion_culling`、`visibility_ranges`。逐条核过一遍，**没做的也写清楚为什么**
+—— 免得下次有人照着文档加一遍“优化”，结果只是多了一层开销。
+
+| 文档条目 | 本项目做法 | 结论 |
+| --- | --- | --- |
+| 视锥剔除 | 引擎自动；相机远平面按平台 2500 / 1800 m（见 3.5） | 已用 |
+| 遮挡剔除 | **不启用**。赛道是运行时从 KN5 拼出来的，没有可 `Bake Occluders` 的静态场景；遮挡剔除还要 CPU 侧 BVH（Embree）常驻，而赛车视角本来开阔，遮挡机会少。收益不抵风险（见 3.5 末尾的实测） | 不用 |
+| 透明物体 | 车身玻璃、雨丝走 alpha blend；草是 alpha scissor + alpha-to-coverage；移动端雨量减半 | 已按可改的做 |
+| LOD / 可见性范围 | 移动端运行时生成 LOD（3.7）：赛道合并批次 + 车模静态网格，阈值可调；HLOD 细节裁剪按屏幕投影像素数（3.7.2）；草按距离 alpha 淡出（桌面 46→74 m，移动端 34→56 m） | 已用 |
+| Billboard / imposter | 未用。远景是合并后的赛道批次 + 雾，比贴片更容易保持一致 | 不用 |
+| 自动实例化 | 需要同 mesh + 同材质。同一 KN5 里相同材质索引共享一个 `StandardMaterial3D`（材质缓存），但每条网格的 Mesh 都不同，实际很少触发；真正上量的地方（草、雨涟漪）用的是 MultiMesh | 已用 MultiMesh |
+| 烘焙光照（LightmapGI） | 未用：赛道运行时加载，没有可预烘焙的场景；改用太阳 + 环境色 + 反射探针 | 不用 |
+| 动画 / 蒙皮 | 车模无骨骼动画，只有轮胎/悬挂的节点变换 | 无此开销 |
+| 大世界 | 单条赛道几十公里内 float32 足够，不需要 large world coordinates | 不用 |
+| draw call / 材质复用 | 赛道视觉按「材质 × 200 m 块」合并（3.5）；贴图按内容哈希跨文件去重（纽北省 197 MB 显存） | 已用 |
+| 像素成本 vs 顶点成本 | 移动端主旋钮是**像素预算**（3.2），不是三角面数 | 已用 |
+| 填充率 | 移动端两级 glow、无读屏后处理、雨量减半、1600 px 预算 | 已用 |
+| 纹理读取 | 天空移动端 1 次噪声采样；草图集单张；湿路面移动端不读屏幕纹理 | 已用 |
+| 纹理压缩 | `import_etc2_astc=true`；移动端 4× 各向异性（桌面 8×） | 已用 |
+| 后处理与阴影 | 移动端 2 级 CSM / 64 m / 2048² 阴影图、探针不渲阴影、glow 只 2 级（3.1） | 已用 |
+| 移动端瓦片渲染 | 不读全屏 framebuffer（移动端暗角是纯叠加）、避免 MSAA + FXAA 双开 | 已用 |
+
+仍然“只有桌面有”的：SSAO/SSIL/SSR/体积雾、7 级 glow、4 级 CSM、FSR1/FSR2
+（官方明确只支持 Forward+）。移动端没有 TAA（Mobile 后端不支持），用 MSAA +
+双线性缩放下的自动 mipmap bias 代替。
+
+### 3.7 网格 LOD（移动端降面数）
+
+官方文档的 LOD 一节说“使用网格的细节级别（LOD）在网格**导入时**自动处理”。
+问题是本项目的几何全是**运行时**从 KN5 拼出来的 `ArrayMesh`：`add_surface_from_arrays`
+只产出 LOD0，`mesh_lod_threshold` 调多少都是空转 —— 上一节把移动端阈值设成
+2.0 其实一点作用都没有。
+
+现在 `godot/kn5` 在移动端给运行时网格补上 LOD：
+
+| 位置 | 内容 |
+| --- | --- |
+| `godot/kn5/src/mesh.rs` | `surface_from_arrays()`：索引数 ≥ 900（300 三角）的车/道具网格走 `ImporterMesh::generate_lods(25°, 60°)` |
+| `godot/kn5/src/merge.rs` | 合并后的赛道批次同样生成 LOD（`build_with_lods`） |
+| 开关 | `mesh::mesh_lod_enabled()`：`mobile` 特性为真时开；`VETTURA_MESH_LOD=0/1` 强制 A/B；`VETTURA_FORCE_MOBILE=1` 在桌面上模拟 |
+| 空间块 | 移动端 `VETTURA_MERGE_BUCKET` 默认 **64 m**（桌面 200 m）。LOD 是按批次 AABB 中心算距离的，200 m 的块会出现“近处一段被当成远处”而降模 |
+
+实测（M1 / 1280×720 窗口 / 移动端档位 / `scaling_3d_scale = 0.90` /
+`RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME`）：
+
+| 场景 | 网格 LOD | 每帧图元 | draw call | fps |
+| --- | --- | --- | --- | --- |
+| 比赛（纽北 + AI 车） | 关 | 10 450 454 | 3453 | 39 |
+| 比赛（纽北 + AI 车） | **开（阈值 1.0）** | **2 092 297** | 3453 | **58** |
+| 比赛 · 关阴影（诊断） | 关 | 5 466 052 | 2158 | 48 |
+| 展厅（单车，阈值 1.0） | 关 / 开 | 3 539 524 | 841 | 60 |
+| 展厅（单车，阈值 2.0） | 开 | 780 053 | 841 | 60 |
+
+几条读出来的结论：
+
+- **近景是主力开销**：相机远平面从 1800 m 收到 300 m，图元只掉 5%，说明远处的
+  三角形本来就不多，`mesh_lod_threshold` 能省的只有“中远景”，这也是为什么
+  阈值 2.0 时展厅（车占屏幕大半）才掉到 78 万 —— 那是把主角资产降模了。
+- **阴影 pass 占约一半**（关掉太阳阴影 10.45 M → 5.47 M、39 → 48 fps）。1 级/2 级
+  CSM、64 m/30 m 都试过，图元几乎不变：它画的是“阴影视锥里的全部网格”，
+  跟分级数无关。要再省只能减少投影网格（视觉取舍，留给画质档位）。
+- 所以移动端阈值保持**引擎默认 1.0**，只有中远景降模；比赛场景仍有 -80% 图元、
+  +49% 帧率。
+- **加载成本**：LOD 生成是 CPU 端 meshopt 简化，纽北合并阶段 1.5 s → 3.0 s
+  （其中 1.3 s 是 LOD，475/1313 个批次）。只在载入赛道时付一次，桌面不开。
+  真机更慢，若要更快就把 `LOD_MIN_INDICES` 调大（少生成一些小批次）。
+
+#### 3.7.1 档位（设置 → 画面 → 几何细节）
+
+档位同时决定**要不要生成 LOD 数据**和**切换阈值**（`Viewport.mesh_lod_threshold`，
+`0` = 永远满细节）：
+
+| 档位 | 生成 LOD | 阈值 | 说明 |
+| --- | --- | --- | --- |
+| `auto`（默认） | 移动端是 / 桌面否 | 1.0 | 移动端「平衡」、桌面「关闭」 |
+| `off` | 否 | 0.0 | 最清晰、载入最快（比开着省 1.3 s） |
+| `low` | 是 | 3.0 | 降模最积极，省面数优先 |
+| `medium` | 是 | 1.0 | 引擎默认阈值（本轮实测 -80% 图元就是这个档） |
+| `high` | 是 | 0.3 | 降模最保守，接近满细节 |
+
+实现要点：
+
+- 档位常量、标签、阈值映射都在 `RenderTier`（`LOD_ORDER` / `LOD_THRESHOLDS` /
+  `LOD_DETAIL_CULL_PX`）；
+- `RenderQuality._apply_mesh_lod()` 把阈值写 Viewport（**立即生效**），把生成
+  开关和细节裁剪像素写 `ProjectSettings` 的 `vettura/mesh_lod` /
+  `vettura/mesh_detail_cull_px`（**下次载入赛道/车模生效**）；
+- 为什么走 `ProjectSettings` 而不是静态变量：每个扩展各链接一份 `godot/kn5`
+  胶水库，进程内 `static` 是各 dylib 独立的 —— 在 `ext/kn5` 里置位，`ext/sim`
+  的 `WorldBody` 读不到。`ProjectSettings` 属于引擎，两边共享；
+- Rust 判定顺序：`VETTURA_MESH_LOD`（开发 A/B）> `vettura/mesh_lod` > 平台默认。
+
+#### 3.7.2 HLOD：细碎几何的视距裁剪
+
+同一档位还带一个 **visibility range**（Godot 文档里的 HLOD 机制），规则在
+`godot/kn5/src/mesh.rs::apply_detail_cull`：
+
+```
+end = AABB 对角长度 × 514 / 目标像素      # 720p、FOV 70° 推出来的常数
+只对 end ≤ 200 m 的物件生效
+```
+
+也就是“这个物件在这个距离上已经不足 N 个像素”——到那儿就不画了。车身面板、
+看台、路面算出来是几百米到几公里，**不会**被裁；被裁的是螺栓、线束、内饰小件、
+远处车辆的细节件。档位对应关系：`off` 0 px（关）、`low` 6 px、`medium` 4 px、
+`high` 2.5 px。
+
+为什么不用 AC 的 `lod_out` 来做这件事：那是“切到下一级几何”，而本项目只加载
+一份几何，按它裁会让整块网格凭空消失（Daytona 看台悬空就是这么来的，见
+`finish_instance` 的注释）。
+
+实测（比赛场景，`VETTURA_MESH_LOD=0` 关掉网格 LOD，只开细节裁剪）：
+
+| 档位 | 每帧图元 | draw call | fps |
+| --- | --- | --- | --- |
+| `off`（0 px） | 10 474 346 | 3453 | 38 |
+| `medium`（4 px） | 10 181 043 | 3074 | 38 |
+| `low`（6 px） | 9 636 235 | 2942 | 40 |
+
+图元只降 3%~8%，但 **draw call 降 11%~15%** —— 省的主要是提交开销（移动端
+CPU 侧更在意这个）。截图逐张对比过：AI 车、护栏、看台、路肩没有可见缺口。
+
+### 3.8 可变速率着色（VRS）
+
+`DisplayPipeline` 的 `vrs` 状态控制 3D 视口的着色率密度图（HUD 是 2D 画布，
+不受影响）。设置 → 画面 → **可变着色率**：`自动 / 关闭 / 纹理 / XR`。
+
+- **密度图**：`_build_vrs_texture()` 生成 128×72 的 foveated 图 ——
+  中心 1×1（黑 `#000000`）、中间 2×2（`#555500`）、外圈 4×4（`#aaaa00`）、
+  上下边缘 2×4（`#55aa00`）。颜色必须精确匹配官方映射，否则整图被当成一档；
+- **为什么是 128×72**：文档说“超过 viewport/瓦片尺寸没有收益”，瓦片通常 8×8 px，
+  1080p 下是 240×135 个瓦片；旧版 32×18 会让分区边界出现大块阶梯；
+- `VRS_UPDATE_ONCE`：密度图是静态的，不需要每帧上传。
+
+**支持矩阵**（官方《可变速率着色》原文，`_vrs_texture_supported()` 按此判定）：
+
+| 项 | 结论 |
+| --- | --- |
+| 渲染后端 | Forward+ / Mobile 支持；Compatibility 不支持 |
+| 桌面 GPU | NVIDIA Turing+、AMD RDNA2+、Intel Arc 独显；Intel 核显不支持 |
+| 移动 SoC | 骁龙 888+、天玑 9000+、Mali-G615+ |
+| **Apple GPU** | **全系不支持**（Metal 后端也没有 VRS 实现） |
+| 与 MSAA 的关系 | 可以叠加（与部分文章说的“互斥”不同，官方明确写了可与 MSAA/FXAA/TAA/SSAA 组合） |
+
+所以在 macOS（Metal）上日志会是 `vrs={ "texture": false }` + `vrs=off` —— 这不是
+没做，是这台机器的 GPU 真的不支持；显式选「纹理」会打一条 warning 说明原因，
+不会静默假装启用。真机上想确认是否生效：
+
+```bash
+adb logcat | grep -i "vrs\|variable rate"          # 或
+godot --verbose --path . res://game/drive.tscn     # 桌面：会打印 VRS 调试信息与瓦片尺寸
+```
+
+官方在 RTX 4090 上测的收益是 1080p +10.7%、1440p +12.3%、4K +16.2%（越吃像素
+越明显）；移动端因为分辨率低、瓦片大，收益通常更小，属于“硬件支持就白拿”的
+一档，不支持的机器上开了也没有视觉差异。
 
 ## 4. 材质映射（KN5 → StandardMaterial3D）
 
@@ -294,6 +501,33 @@ GrassFX 参考 `acc-shaders/recreated/ksGrass_ps.fx` 与 `smoothA2C.hlsl`：
 `txVariation` 贴图；从 `WorldBody` 湿度同步 `wetness`，湿草变暗、降低粗糙度
 并接住天空反射（`RAINFX_WET` / `RAINFX_REFLECTIVE` 的近似）。
 
+风场/成簇/枯草改为一张 setup 时程序化生成的**可平铺噪声场**
+（R 风-宏观 / G 风-细节 / B 成簇密度 / A 枯草斑，64 m 一循环）：顶点只做 2 次
+`textureLod`、片元 3 次普通采样，替掉原来每株 ~28 次 hash、每像素 ~12 次 hash。
+噪声在 GDScript 里由「小整数晶格 → 末行列复制 → `Image.resize` 三次插值」生成，
+晶格首尾相接所以天然可平铺。
+
+billboard 从「整机位跟随」改成**圆柱**（只取相机偏航、Y 轴恒为世界 up）：俯视
+时草不会被扳倒，卡片平面等于世界水平面的正投影，世界风与推倒量可以直接投到
+卡片平面（这就是参考文章反复强调的 model↔world 方向变换）。
+
+车推草：最近的 2 辆车按车速给推倒强度（停着的车 0.45、高速封顶 1.1），半径
+1.9 m，推倒量按 `height²` 加权所以根部不动、叶尖倒伏；每帧只写 3 个 uniform，
+不触发实例重建。
+
+两个此前的渲染 bug 一并修掉：
+
+- `tint` 用了 `Color.darkened(1.0 - factor * 0.2)`，而 `darkened(n)` 的语义是
+  「变暗 n 的比例」——`darkened(0.8)` 只留 20% 亮度，草卡片一直是近黑剪影；
+  现在 `COLOR_FACTOR` 直接当亮度倍率（默认 1.0）。
+- 程序化图集是运行时 `ImageTexture`，不经导入器，采样回来是线性的；旧代码按
+  sRGB 观感写数值（0.45 的绿），屏幕上显示成 0.7，草地发荧光。现在写回前先
+  `srgb_to_linear()`。
+
+另：叶片纵向 3 段细分（弯曲是弧线而非斜切），每株按实例相位微倾；撒点分
+「远景均匀铺满 build radius + 近景 62% 预算进 26 m」两层，同一份实例预算把
+相机脚下的密度提高约 5 倍。
+
 ## 6. 验证
 
 ```bash
@@ -318,6 +552,15 @@ FX_RAIN=0.85 FX_WET=0.9 FX_SUN=0.6 \
 
 # 显示管线冒烟：能力探测 / 上采样回退 / 动态分辨率范围 / VRS 状态
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/display_smoke.tscn
+
+# 移动端档位冒烟：像素预算 / 分辨率下限 / 2 级 glow / 帧率上限
+VETTURA_FORCE_MOBILE=1 /Applications/Godot.app/Contents/MacOS/Godot --headless \
+  --path . res://game/display_smoke.tscn
+VETTURA_FORCE_MOBILE=1 VETTURA_MOBILE_LOW_END=1 /Applications/Godot.app/Contents/MacOS/Godot \
+  --headless --path . res://game/display_smoke.tscn
+
+# 桌面模拟移动端看画面（会真的按 1600 px 预算 + 2 级 CSM 渲染）
+VETTURA_FORCE_MOBILE=1 /Applications/Godot.app/Contents/MacOS/Godot --path . res://game/drive.tscn
 ```
 
 ## 7. 边界

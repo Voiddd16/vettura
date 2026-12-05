@@ -329,8 +329,16 @@ const EN := {
 			"Master volume affects all in-game sound (engine, environment, UI).",
 	"主音量": "Master Volume",
 	"无边框全屏（隐藏标题栏）": "Borderless Fullscreen (hide title bar)",
-	"全屏自动分辨率（推荐，MetalFX/FSR 上采样）":
-			"Adaptive Fullscreen Resolution (recommended, MetalFX/FSR upscaling)",
+	"动态分辨率（全屏 / 移动端，推荐；MetalFX/FSR 上采样）":
+			"Dynamic Resolution (fullscreen / mobile, recommended; MetalFX/FSR upscaling)",
+	"几何细节": "Geometry Detail",
+	"自动（随平台）": "Auto (per platform)",
+	"关闭（不生成，载入最快）": "Off (no LOD data, fastest load)",
+	"省面数（降模最积极）": "Performance (most aggressive LOD)",
+	"平衡（推荐）": "Balanced (recommended)",
+	"精细（降模最保守）": "Quality (least aggressive LOD)",
+	"调低会减少远处网格的面数、提高帧率；改生成开关要等下次载入赛道/车模才生效。":
+			"Lower settings reduce distant mesh detail for higher FPS; the LOD generation switch applies the next time a track or car is loaded.",
 	"全屏自动：按帧率在 35%~100% 之间调整 3D 渲染分辨率。":
 			"Adaptive fullscreen: adjusts 3D render resolution between 35%–100% by FPS.",
 	"F11 / Alt+Enter 可在游戏中随时切换全屏。macOS 上“无边框全屏”等同原生全屏；移动端由系统全屏策略接管。":
@@ -370,8 +378,10 @@ const EN := {
 	"当前后端/硬件不支持。": "Not supported by the current backend/hardware.",
 	"自动（最高 60 FPS）": "Auto (up to 60 FPS)",
 	"跟随显示器（%d Hz）": "Follow Display (%d Hz)",
-	"移动端：3D 缩放由雨/画质档位管理；上采样 %s。":
-			"Mobile: 3D scaling is managed by rain/quality; upscaling %s.",
+	"移动端固定：3D 分辨率 %d%%，上采样 %s。":
+			"Mobile fixed: 3D resolution %d%%, upscaling %s.",
+	"移动端动态：当前 3D %d%%（%s），目标 %d FPS，范围 %d%%~%d%%，上限 %d FPS。":
+			"Mobile dynamic: current 3D %d%% (%s), target %d FPS, range %d%%–%d%%, capped at %d FPS.",
 	"窗口模式：3D 分辨率 %d%%，上采样 %s；全屏可启用动态分辨率。":
 			"Windowed: 3D resolution %d%%, upscaling %s; fullscreen can enable dynamic resolution.",
 	"全屏固定：3D 分辨率 %d%%，上采样 %s。":

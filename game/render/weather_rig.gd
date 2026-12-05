@@ -108,6 +108,9 @@ const STORM := {
 @export var contact_shadow_enabled := true
 
 var _forward_plus := false
+## 移动端档位（2 级 CSM / 无探针阴影 / 2 级 glow）。判定集中在 RenderTier，
+## 这里只缓存一次，避免每帧问 OS。
+var _mobile := false
 var _sky_material: ShaderMaterial
 var _sun_auto: DirectionalLight3D
 var _probe: ReflectionProbe
@@ -138,6 +141,7 @@ var _lights_dirty := true
 
 func _ready() -> void:
 	_forward_plus = RenderingServer.get_current_rendering_method() == "forward_plus"
+	_mobile = RenderTier.is_mobile()
 	_prepare_environment()
 	_prepare_resources()
 	_find_bindings()
@@ -207,6 +211,7 @@ func _prepare_environment() -> void:
 	environment.volumetric_fog_ambient_inject = 0.15
 	environment.volumetric_fog_sky_affect = 0.15
 	environment.glow_enabled = true
+	RenderTier.apply_glow_levels(environment, _mobile)
 	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	environment.adjustment_enabled = true
 
@@ -277,9 +282,12 @@ func _create_probe() -> void:
 	_probe.origin_offset = Vector3(0.0, 8.0, 0.0)
 	_probe.box_projection = true
 	_probe.interior = false
-	_probe.enable_shadows = true
+	# 探针阴影 = 每刷新一次就重渲 6 个面的阴影图；手机上一张 4096² 方向光
+	# 阴影都不能再乘 6。关掉后湿路面的反射仍由 cubemap 提供，只是反射里
+	# 看不到车影（本来也只有 2 级 CSM 的阴影，看不出差别）。
+	_probe.enable_shadows = not _mobile
 	_probe.intensity = 1.0
-	_probe.max_distance = 500.0
+	_probe.max_distance = RenderTier.MOBILE_PROBE_MAX_DISTANCE if _mobile else 500.0
 	_probe.blend_distance = 2.0
 	_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 	_probe.cull_mask = 0xFFFFFFFF
@@ -492,6 +500,8 @@ func _apply_wetness(w: float, force: bool) -> void:
 		environment.ssr_enabled = false
 		environment.volumetric_fog_enabled = false
 	environment.glow_enabled = true
+	# 级别由 RenderTier 决定（移动端 2 级），强度/阈值才跟湿度走。
+	RenderTier.apply_glow_levels(environment, _mobile)
 	environment.glow_hdr_threshold = _f("glow_threshold", w)
 	environment.glow_intensity = _f("glow_intensity", w)
 	environment.glow_bloom = _f("glow_bloom", w)
@@ -546,7 +556,12 @@ func _apply_sun(w: float) -> void:
 	# Godot 4.7 的 shadow_blur 是 0..4；阴雨给更宽的半影。
 	sun.shadow_blur = lerpf(float(DRY["shadow_blur"]), float(STORM["shadow_blur"]), w)
 	sun.light_angular_distance = lerpf(float(DRY["sun_angular"]), float(STORM["sun_angular"]), w)
-	sun.directional_shadow_max_distance = lerpf(float(DRY["shadow_distance"]), float(STORM["shadow_distance"]), w)
+	if _mobile:
+		# 移动端 2 级 CSM + 64/48 m：4 级要把 120 m 内的几何按 4 段重画，
+		# 是手机上最大的一笔固定开销。距离之外的阴影由雾和接触阴影接管。
+		RenderTier.apply_sun_shadow(sun, true, w)
+	else:
+		sun.directional_shadow_max_distance = lerpf(float(DRY["shadow_distance"]), float(STORM["shadow_distance"]), w)
 	sun.light_volumetric_fog_energy = lerpf(1.6, 0.35, w)
 	# 暴雨里太阳的镜面高光会在湿路面上炸成一大块白斑；只保留漫反射。
 	sun.light_specular = lerpf(1.0, 0.05, w)

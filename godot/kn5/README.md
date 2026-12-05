@@ -19,10 +19,10 @@ KN5 → Godot 的**转换胶水**：解析结果 → `ArrayMesh` / `StandardMate
 | `cache` | 按文件共享的三级缓存：KN5 解析结果 / 解码贴图 / 材质 |
 | `texture` | 内嵌 DDS 解码（含 mip 修补） |
 | `material` | AC 材质 → `StandardMaterial3D` |
-| `mesh` | 网格顶点 → `ArrayMesh`，dummy / 网格节点实例化 |
+| `mesh` | 网格顶点 → `ArrayMesh`，dummy / 网格节点实例化。移动端额外用 `ImporterMesh::generate_lods()` 生成 LOD 链（桌面不生成） |
 | `builder` | 节点树扁平化成任务列表，支持分帧切片（`Build`） |
 | `scene` | `instantiate()` 入口（一次做完） |
-| `merge` | 静态子网格合并 |
+| `merge` | 静态子网格合并（按「材质 × 空间块」，移动端 64 m / 桌面 200 m）；移动端给合并批次同样生成 LOD |
 
 ## 验证
 

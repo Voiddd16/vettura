@@ -45,6 +45,9 @@ const DEFAULTS := {
 		## 动态分辨率目标帧率：0=自动（最高 60），-1=跟随显示器刷新率，
 		## 其他正数按 FPS 解释。
 		"dynamic_target_fps": 0,
+		## 网格 LOD 档位：auto/off/low/medium/high（见 `RenderTier`）。
+		## auto：移动端生成并启用 LOD，桌面关闭（不付 meshopt 载入时间）。
+		"lod": "auto",
 	},
 	"input": {
 		# 桌面没有陀螺仪时这个开关自动失效；移动端/带体感的手柄会生效。
@@ -387,7 +390,15 @@ func _apply_render_scale(value: float) -> void:
 	if root == null:
 		return
 	# 只放大不缩小没有意义；下限 50% 保证低端设备仍能看清车辆细节。
-	root.scaling_3d_scale = clampf(value, 0.5, 1.0)
+	var scale := clampf(value, 0.5, 1.0)
+	# 移动端的 3D 分辨率归 DisplayPipeline（像素预算 + 帧率反馈），直接写
+	# `root.scaling_3d_scale` 会被下一次采样覆盖；交给它当上限。
+	if RenderTier.is_mobile():
+		var pipeline := get_node_or_null("/root/DisplayPipeline")
+		if pipeline != null and pipeline.has_method("set_scale_cap"):
+			pipeline.call("set_scale_cap", scale)
+			return
+	root.scaling_3d_scale = scale
 
 
 func _default_copy() -> Dictionary:

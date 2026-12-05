@@ -85,6 +85,12 @@ func _ready() -> void:
 	# manifest 扫描：enabled 但没有桥接 singleton 时只能被识别，不能启用 FSR3.1。
 	_check_manifest_scan(failures)
 
+	# 移动端档位：`VETTURA_FORCE_MOBILE=1` 时同一份代码要走出移动端分支。
+	_check_mobile_profile(failures)
+
+	# 网格 LOD 档位映射（纯函数，和渲染后端无关）。
+	_check_lod_levels(failures)
+
 	# 恢复用户设置，避免冒烟场景把临时配置留在 autoload 里。
 	DisplayPipeline.apply_profile()
 
@@ -102,6 +108,76 @@ func _ready() -> void:
 			push_error("[display-smoke] " + failure)
 		print("[display-smoke] FAIL")
 		get_tree().quit(1)
+
+
+## 移动端档位自检：只在 `RenderTier.is_mobile()` 为真时跑。
+##
+## 桌面上用 `VETTURA_FORCE_MOBILE=1` 打开，这样“移动端动态分辨率 / 像素预算 /
+## glow 降级 / 帧率上限”这几条改动至少有一次自动化验证，不至于只在真机上
+## 第一次跑的时候才知道对不对。
+func _check_mobile_profile(failures: Array[String]) -> void:
+	if not RenderTier.is_mobile():
+		return
+
+	DisplayPipeline.apply_profile()
+	var state := DisplayPipeline.state()
+	if not bool(state.get("mobile", false)):
+		failures.append("mobile state flag missing")
+	if int(state.get("fps_cap", 0)) != RenderTier.fps_cap():
+		failures.append("fps_cap = %s (want %d)" % [
+			state.get("fps_cap"), RenderTier.fps_cap()])
+	# headless 故意不限帧（否则每帧 16.6 ms 上限会把冒烟拖慢一个量级）。
+	if DisplayServer.get_name() != "headless" and Engine.max_fps != RenderTier.fps_cap():
+		failures.append("Engine.max_fps = %d (want %d)" % [
+			Engine.max_fps, RenderTier.fps_cap()])
+
+	var dynamic := bool(state.get("dynamic", false))
+	if dynamic:
+		var scale := float(state.get("scale", 0.0))
+		var min_scale := RenderTier.min_scale()
+		if scale < min_scale - 0.001:
+			failures.append("mobile scale %.2f below platform floor %.2f" % [scale, min_scale])
+		if scale > RenderTier.MOBILE_MAX_SCALE + 0.001:
+			failures.append("mobile scale %.2f above cap" % scale)
+		# 档位上限要被尊重：雨/草画质给的 0.8 必须立刻生效。
+		DisplayPipeline.set_scale_cap(0.8)
+		if DisplayPipeline.scale() > 0.801:
+			failures.append("set_scale_cap(0.8) ignored (scale=%.2f)" % DisplayPipeline.scale())
+		DisplayPipeline.set_scale_cap(RenderTier.MOBILE_MAX_SCALE)
+
+	# glow 级别：移动端只留 2 级（0 基索引 0/1），第 3 级以上必须是 0。
+	var env := load("res://game_environment.tres") as Environment
+	if env != null:
+		if not env.glow_enabled:
+			failures.append("mobile glow should stay enabled (2 levels)")
+		if env.get_glow_level(3) > 0.001:
+			failures.append("mobile glow level 4 = %.2f (want 0)" % env.get_glow_level(3))
+		if env.get_glow_level(1) <= 0.001:
+			failures.append("mobile glow level 2 = 0, light bloom lost")
+
+
+## LOD 档位映射：`auto` 的平台默认、阈值、以及“关闭档不生成 LOD 数据”。
+func _check_lod_levels(failures: Array[String]) -> void:
+	var expected_auto := "medium" if RenderTier.is_mobile() else "off"
+	if RenderTier.resolve_lod_level("auto") != expected_auto:
+		failures.append("lod auto -> %s (want %s)" % [
+			RenderTier.resolve_lod_level("auto"), expected_auto])
+	if RenderTier.resolve_lod_level("bogus") != expected_auto:
+		failures.append("lod fallback -> %s (want %s)" % [
+			RenderTier.resolve_lod_level("bogus"), expected_auto])
+	for level in ["off", "low", "medium", "high"]:
+		if RenderTier.resolve_lod_level(level) != level:
+			failures.append("lod %s did not resolve to itself" % level)
+	if RenderTier.lod_threshold_for("medium") != 1.0:
+		failures.append("lod medium threshold = %.2f" % RenderTier.lod_threshold_for("medium"))
+	if RenderTier.lod_threshold_for("off") != 0.0:
+		failures.append("lod off threshold must be 0 (LOD disabled)")
+	if not (RenderTier.lod_threshold_for("low") > RenderTier.lod_threshold_for("high")):
+		failures.append("lod low must be more aggressive than high")
+	if RenderTier.lod_generating_for("off"):
+		failures.append("lod off must not generate LOD data")
+	if not RenderTier.lod_generating_for("high"):
+		failures.append("lod high must generate LOD data")
 
 
 func _check_manifest_scan(failures: Array[String]) -> void:

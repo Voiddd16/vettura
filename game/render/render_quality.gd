@@ -45,6 +45,12 @@ func _ready() -> void:
 		env.ssil_enabled = false
 		env.ssr_enabled = false
 		env.volumetric_fog_enabled = false
+	# glow 级别按**设备档位**而不是后端决定：手机上不管跑 Mobile 还是
+	# Compatibility，7 级 mip 都是 7 次整屏读写（比 SSAO 还贵）。级别由这里
+	# 统一写死，weather_rig 只改强度/阈值，两边不会互相覆盖。
+	RenderTier.apply_glow_levels(env, RenderTier.is_mobile())
+	_apply_frame_cap()
+	_apply_mesh_lod()
 	_apply_sky_quality(env, forward_plus)
 	_apply_viewport_quality(forward_plus)
 	# 大厅/车库/主菜单没有 WeatherRig，云彩也要动：由这个 autoload
@@ -70,6 +76,31 @@ func _on_settings_changed(section: String, key: String, _value: Variant) -> void
 			or key == "render_scale" or key == "upscaler" or key == "vrs" \
 			or key == "dynamic_target_fps"):
 		call_deferred("_apply_fullscreen_profile")
+	elif section == "video" and key == "lod":
+		# LOD 阈值可以立刻生效；生成开关要等下一次载入赛道/车模。
+		_apply_mesh_lod()
+
+
+## 网格 LOD 档位。
+##
+## - 切换阈值写 Viewport，立刻生效（没有 LOD 数据时是空转，无害）；
+## - 生成开关推给 kn5 扩展，下一次载入赛道/车模时才付 meshopt 的时间。
+func _apply_mesh_lod() -> void:
+	var requested := String(GameSettings.get_value("video", "lod", RenderTier.LOD_AUTO))
+	var level := RenderTier.resolve_lod_level(requested)
+	var threshold := RenderTier.lod_threshold_for(level)
+	var viewport := get_viewport()
+	if viewport != null:
+		viewport.mesh_lod_threshold = threshold
+	var generate := RenderTier.lod_generating_for(level)
+	var cull_px := RenderTier.detail_cull_px_for(level)
+	# 走 `ProjectSettings`：每个扩展各链接一份 kn5 胶水库，进程内 `static`
+	# 是各 dylib 独立的，只有引擎级设置能让 Kn5File / WorldBody 都读到。
+	ProjectSettings.set_setting("vettura/mesh_lod", generate)
+	# HLOD 细碎几何裁剪：屏幕投影不足 N 像素的物件不画（下次载入生效）。
+	ProjectSettings.set_setting("vettura/mesh_detail_cull_px", cull_px)
+	print("[render-quality] lod=%s threshold=%.2f generate=%s detail_cull=%.1fpx" % [
+		level, threshold, str(generate), cull_px])
 
 
 func _on_display_scale_changed(scale: float, fps: float) -> void:
@@ -116,15 +147,16 @@ func _apply_fullscreen_profile() -> void:
 	var viewport := get_viewport()
 	if viewport == null:
 		return
-	var mobile := OS.has_feature("mobile")
+	var mobile := RenderTier.is_mobile()
 	var fullscreen := GameSettings.is_fullscreen()
 
 	if mobile:
-		# 移动端的 scaling_3d_scale 由 RainSystem 画质档位管理，DisplayPipeline
-		# 只换上采样模式/VRS，不抢 scale。
+		# 移动端：3D 分辨率由 DisplayPipeline 做动态分辨率（像素预算 + 帧率
+		# 反馈），RainSystem 的档位只通过 `set_scale_cap()` 给上限。
 		_call_render_fx(false)
+		_apply_frame_cap()
 		DisplayPipeline.apply_profile()
-		adaptive_changed.emit(DisplayPipeline.scale(), 0.0)
+		adaptive_changed.emit(DisplayPipeline.scale(), Engine.get_frames_per_second())
 		return
 
 	if not fullscreen:
@@ -156,8 +188,14 @@ func _call_render_fx(performance: bool) -> void:
 	if fx != null and fx.has_method("set_performance_mode"):
 		fx.call("set_performance_mode", performance)
 
-## 抗锯齿/去色带也按后端选：桌面 MSAA 4x + debanding；移动端 FXAA、不开 MSAA
-## （带宽/发热优先）。RainSystem 会按自己的画质再覆盖一次，二者不冲突。
+## 抗锯齿/去色带也按后端选：桌面 MSAA 4x + debanding；移动端见下。
+##
+## 移动端取舍：
+## - 中高端 2x MSAA + 关 FXAA：草的 alpha-to-coverage 边缘只有 MSAA 能修，
+##   MSAA 之后再来一遍 FXAA 是白花钱（还把车缝磨糊）。
+## - 低端关 MSAA 只留 FXAA（带宽优先）。
+## - debanding 留着：天空/雾是纯渐变，8 bit 手机上不抖色就是一圈圈色带，
+##   这一步比 glow 便宜一个数量级。
 func _apply_viewport_quality(forward_plus: bool) -> void:
 	var viewport := get_viewport()
 	if viewport == null:
@@ -167,9 +205,30 @@ func _apply_viewport_quality(forward_plus: bool) -> void:
 		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		viewport.use_debanding = true
 	else:
-		viewport.msaa_3d = Viewport.MSAA_DISABLED
-		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-		viewport.use_debanding = false
+		var low_end := RenderTier.is_low_end()
+		viewport.msaa_3d = Viewport.MSAA_DISABLED if low_end else Viewport.MSAA_2X
+		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if low_end \
+			else Viewport.SCREEN_SPACE_AA_DISABLED
+		viewport.use_debanding = true
+
+
+## 移动端帧率上限（桌面交给 V-Sync / 显示器，不动 Engine.max_fps）。
+func _apply_frame_cap() -> void:
+	if not RenderTier.is_mobile():
+		return
+	# headless 没有渲染循环要省，限帧只会把冒烟脚本按 16.6 ms/帧拖慢。
+	if DisplayServer.get_name() == "headless":
+		return
+	var cap := RenderTier.fps_cap()
+	# 用户显式要求更高帧率时尊重设置：-1 = 跟随显示器（不限），正数按 FPS。
+	# 默认 0 才用平台档位 —— 既保住“别把手机烧了”，又不堵死 120 Hz 屏。
+	var requested := float(GameSettings.get_value("video", "dynamic_target_fps", 0))
+	if requested < 0.0:
+		cap = 0
+	elif requested > 0.0:
+		cap = int(requested)
+	if Engine.max_fps != cap:
+		Engine.max_fps = cap
 
 ## 天空也分档：移动端用 3 octave 云 + 128 辐射 cubemap，桌面用完整 5 octave。
 ## 云 shader 每像素的 fBm 是手机上最容易被低估的开销。

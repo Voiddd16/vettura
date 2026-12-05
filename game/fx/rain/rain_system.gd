@@ -945,31 +945,44 @@ func _apply_viewport_quality(tier: int) -> void:
 	var viewport := get_viewport()
 	if viewport == null:
 		return
-	# Mobile 不用 TAA/FSR2；只用 MSAA/FXAA，低配直接用 FXAA。
-	# 桌面全屏开启 RenderQuality 的自动分辨率时，不要在这里把
-	# scaling_3d_scale 拉回 1.0（否则自适应白做）。
-	var adaptive_fullscreen := GameSettings.is_fullscreen() \
-		and bool(GameSettings.get_value("video", "fullscreen_adaptive", true)) \
-		and not OS.has_feature("mobile")
+	# 3D 分辨率现在只有一个主人（DisplayPipeline）：这里把“雨量画质档位”
+	# 翻译成一个上限交过去。旧实现直接写 `scaling_3d_scale`，和
+	# DisplayPipeline 的动态分辨率互相覆盖，谁最后写谁生效 —— 结果移动端
+	# 从来没真正跑过动态分辨率，桌面全屏也时不时被打回固定比例。
+	var low_end := RenderTier.is_low_end() or mobile_low_end
+	var cap := 1.0
 	match tier:
 		0:
+			cap = 0.85 if low_end else 0.92
+		1:
+			cap = 0.90 if low_end else 1.0
+		_:
+			cap = 0.92 if low_end else 1.0
+
+	if RenderTier.is_mobile():
+		# 中高端 2x MSAA（草的 alpha-to-coverage 边缘只认 MSAA），低端只留
+		# FXAA。MSAA 之后再叠 FXAA 是白花钱，还会把车缝磨糊。
+		if low_end:
 			viewport.msaa_3d = Viewport.MSAA_DISABLED
 			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-			if not adaptive_fullscreen:
-				viewport.scaling_3d_scale = 0.85 if mobile_low_end else 0.92
-		1:
+		else:
 			viewport.msaa_3d = Viewport.MSAA_2X
-			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-			if not adaptive_fullscreen:
-				viewport.scaling_3d_scale = 0.9 if mobile_low_end else 1.0
-		_:
-			viewport.msaa_3d = Viewport.MSAA_2X
-			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-			if not adaptive_fullscreen:
-				viewport.scaling_3d_scale = 1.0 if not mobile_low_end else 0.92
-	if adaptive_fullscreen:
-		# MetalFX/FSR 上采样 + 2x MSAA 已经够；再叠 FXAA 只会把全屏磨糊。
-		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+		var pipeline := get_node_or_null("/root/DisplayPipeline")
+		if pipeline != null and pipeline.has_method("set_scale_cap"):
+			pipeline.call("set_scale_cap", cap)
+		else:
+			viewport.scaling_3d_scale = cap
+		return
+
+	# 桌面：全屏开自动分辨率时不要抢 scale；窗口模式按档位固定。
+	var adaptive_fullscreen := GameSettings.is_fullscreen() \
+		and bool(GameSettings.get_value("video", "fullscreen_adaptive", true))
+	viewport.msaa_3d = Viewport.MSAA_DISABLED if tier == 0 else Viewport.MSAA_2X
+	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if adaptive_fullscreen \
+		else Viewport.SCREEN_SPACE_AA_FXAA
+	if not adaptive_fullscreen:
+		viewport.scaling_3d_scale = cap
 
 
 func _update_fall_direction() -> void:
