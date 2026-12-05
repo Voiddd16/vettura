@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturatouchpedals"]
+
+[ext_resource type="Script" path="res://game/touch_pedals_smoke.gd" id="1_touch_pedals_smoke"]
+
+[node name="TouchPedalsSmoke" type="Node"]
+script = ExtResource("1_touch_pedals_smoke")

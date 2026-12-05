@@ -66,6 +66,8 @@ const DEFAULTS := {
 		"gyro_steer_saturation": 1.0,
 		"vibration": true,
 		"touch_steering": true,
+		# 触屏踏板布局：`buttons`（左右下角两个圆按钮）或 `screens`（左右半屏）。
+		"touch_pedals": "buttons",
 	},
 	"garage": {
 		"mod_path": DEFAULT_GARAGE_MOD,

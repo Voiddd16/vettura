@@ -8,6 +8,8 @@ extends Node3D
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
 
 const CAMERA_TEXTS := ["视角：车后", "视角：驾驶位", "视角：前机盖"]
+const TouchPedals := preload("res://game/controls/touch_pedals.gd")
+
 const CAMERA_CHASE := 0
 const CAMERA_COCKPIT := 1
 const CAMERA_HOOD := 2
@@ -77,6 +79,12 @@ var _camera_snap := true
 
 var _settings_layer: CanvasLayer
 var _touch_slider: HSlider
+## 触屏踏板布局的产物（空字典 = 当前用半屏风格）。
+var _touch_pedals: Dictionary = {}
+## 踏板专用画布：必须高于 HUD（HUD 是 layer 2），否则左下刹车会被遥测面板盖住、
+## 右下油门会压在小地图下面，点得到的区域和看到的圆对不上。
+var _pedal_layer: CanvasLayer
+var _pedal_root: Control
 var _started := false
 
 var _audio: FmodSystem
@@ -108,6 +116,7 @@ func _ready() -> void:
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
 	_touch_layer.visible = GameInput.is_touch_device()
+	_build_touch_pedals()
 	_build_touch_steering()
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
 			CAMERA_CHASE, CAMERA_HOOD)
@@ -127,6 +136,8 @@ func _exit_tree() -> void:
 
 func _apply_safe_area() -> void:
 	SafeArea.apply(_safe)
+	# 转屏后按钮直径要按新的短边重算（锚点会跟着走，尺寸不会）。
+	_build_touch_pedals()
 
 
 # ---------------------------------------------------------------- 会话加载
@@ -814,6 +825,10 @@ func _on_setting_changed(section: String, key: String, _value: Variant) -> void:
 	elif section == "input" and key == "touch_steering":
 		_build_touch_steering()
 		_update_hint()
+	elif section == "input" and key == "touch_pedals":
+		_build_touch_pedals()
+		_build_touch_steering()
+		_update_hint()
 
 
 func _apply_shadows() -> void:
@@ -834,10 +849,38 @@ func _on_gyro_changed(_available: bool, _enabled: bool) -> void:
 func _on_language_changed(_locale: String) -> void:
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_update_hint()
+	_build_touch_pedals()
 	_build_touch_steering()
 
 
 # ---------------------------------------------------------------- 触屏
+
+## 触屏踏板：`screens` 风格用场景里的左右半屏，`buttons` 风格换成左右下角两个
+## 圆按钮。两种风格都只往 `InputHub` 写值，手感由 `vettura-controls` 决定。
+func _build_touch_pedals() -> void:
+	if not GameInput.is_touch_device():
+		return
+	var style := TouchPedals.current_style()
+	var halves := TouchPedals.uses_screen_halves(style)
+	if _brake_button != null:
+		var brake_area := _brake_button.get_parent() as CanvasItem
+		if brake_area != null:
+			brake_area.visible = halves
+	if _throttle_button != null:
+		var throttle_area := _throttle_button.get_parent() as CanvasItem
+		if throttle_area != null:
+			throttle_area.visible = halves
+	if _pedal_layer == null:
+		_pedal_layer = CanvasLayer.new()
+		_pedal_layer.name = "TouchPedalsLayer"
+		_pedal_layer.layer = 3
+		add_child(_pedal_layer)
+		_pedal_root = Control.new()
+		_pedal_root.name = "PedalRoot"
+		_pedal_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_pedal_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_pedal_layer.add_child(_pedal_root)
+	_touch_pedals = TouchPedals.build(_pedal_root, style)
 
 func _build_touch_steering() -> void:
 	for child in _touch_root.get_children():
@@ -851,8 +894,10 @@ func _build_touch_steering() -> void:
 		return
 	var panel := PanelContainer.new()
 	panel.name = "TouchSteering"
-	panel.anchor_left = 0.18
-	panel.anchor_right = 0.82
+	# 按钮风格下左右角落被踏板占着，滑杆收窄到中间，避免误触与视觉重叠。
+	var inset := 0.34 if TouchPedals.uses_screen_halves() == false else 0.18
+	panel.anchor_left = inset
+	panel.anchor_right = 1.0 - inset
 	panel.anchor_top = 1.0
 	panel.anchor_bottom = 1.0
 	panel.offset_left = 0.0

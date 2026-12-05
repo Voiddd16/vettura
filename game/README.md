@@ -38,7 +38,10 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
   车辆库/设置/返回/全屏；
 - 键盘：W/S 油门刹车、A/D 转向、C 视角、G 车辆库、Esc 设置、F11 全屏；
 - 手柄：RT/LT 油门刹车、左摇杆转向、Y 视角、LB 车辆库、Start 设置、B 返回；
-- 触屏：左右半屏踏板、底部转向滑杆；
+- 触屏：踏板布局两选一（设置 →「输入」→「踏板布局」）——
+  `双按钮`（默认，左右下角两个圆按钮，按住生效，屏幕其余区域留给滑杆/视角）与
+  `半屏`（左右半区整块可点，目标大但会吃掉整屏触摸）；底部转向滑杆在按钮风格下
+  自动收窄让位。两种布局都只往 `InputHub` 写值，手感由 `vettura-controls` 决定；
 - 倾斜转向（移动端 / 带体感手柄）：重力方向 → 横向倾角 → 舵量，四项可调参数
   「响应速度 / 灵敏度 / 死区 / 上限（对应 AC 的饱和度）」在设置 →「输入」→
   「陀螺仪 / 体感」，旁边有实时舵量预览；另有「体感视角」（转头看侧后方）
@@ -184,6 +187,8 @@ X ms` 日志）；车包特别多时启动会慢一点，日志里能直接看�
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/gyro_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/controls_smoke.tscn   # ControlHub 字典契约
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/touch_pedals_smoke.tscn  # 触屏踏板几何与接线
+VETTURA_FORCE_TOUCH=1 godot --path . res://game/drive.tscn   # 桌面预览移动端控件
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/garage_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/layout_smoke.tscn
 ```

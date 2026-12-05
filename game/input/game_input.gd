@@ -127,7 +127,11 @@ var _gyro_steer_saturation := 1.0
 func _ready() -> void:
 	# 驾驶页暂停（设置弹窗）时，Esc / 手柄 Start / B / Android 返回仍要能工作。
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	_touch_device = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
+	# `VETTURA_FORCE_TOUCH=1` 让桌面上也能看到移动端控件（触屏踏板/滑杆/安全区），
+	# 否则移动端布局只能靠真机调。它只改"是否按触摸设备处理"，不改任何手感参数。
+	_touch_device = OS.has_feature("mobile") \
+			or DisplayServer.is_touchscreen_available() \
+			or OS.get_environment("VETTURA_FORCE_TOUCH") == "1"
 	_device = "touch" if _touch_device else "keyboard"
 	_bindings = _defaults()
 	_load_bindings()

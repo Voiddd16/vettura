@@ -891,6 +891,20 @@ func _game_input_section() -> void:
 			GameSettings.set_value("input", "touch_steering", enabled))
 		_input_box.add_child(touch)
 
+		# 踏板布局：双按钮（左右下角）/ 半屏（左右半区）。
+		# 与 `touch_steering` 同级、同样只在触屏设备上出现。
+		_input_box.add_child(_text_label("踏板布局", 18, Color(0.85, 0.90, 0.98)))
+		var pedals := OptionButton.new()
+		pedals.add_item(I18n.t("双按钮（左右下角）"), 0)
+		pedals.add_item(I18n.t("半屏（左右半区）"), 1)
+		pedals.selected = 1 if String(GameSettings.get_value("input", "touch_pedals",
+				"buttons")) == "screens" else 0
+		pedals.add_theme_font_size_override("font_size", 19)
+		pedals.item_selected.connect(func(index: int) -> void:
+			GameSettings.set_value("input", "touch_pedals",
+					"screens" if index == 1 else "buttons"))
+		_input_box.add_child(pedals)
+
 
 func _gyro_section() -> void:
 	_input_box.add_child(_section_title("陀螺仪 / 体感"))
