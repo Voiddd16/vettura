@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturacontrolssmoke"]
+
+[ext_resource type="Script" path="res://game/controls_smoke.gd" id="1_controls_smoke"]
+
+[node name="ControlsSmoke" type="Node"]
+script = ExtResource("1_controls_smoke")

@@ -37,27 +37,8 @@ impl Default for ErsSpec {
 }
 
 /// What the driver asks of the hybrid system.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ErsMode {
-    /// Nothing.
-    #[default]
-    Off,
-    /// Deploy on demand.
-    Deploy,
-    /// Full-power deploy for an attack.
-    Attack,
-    /// Harvest on demand.
-    Harvest,
-}
-
-impl ErsMode {
-    /// Whether this mode asks the motor to deploy (`Attack` deploys harder).
-    pub fn deploys(self) -> bool {
-        matches!(self, ErsMode::Deploy | ErsMode::Attack)
-    }
-
-    /// Whether this mode asks the motor to harvest.
-    pub fn harvests(self) -> bool {
-        matches!(self, ErsMode::Harvest)
-    }
-}
+///
+/// 定义在 `vettura-controls`：它属于"驾驶员请求"而不是"车辆模型"，放在输入语义层
+/// 才能被回放、遥测与 GDScript 共用同一份。这里只是转导出，路径
+/// `vettura_physics::ErsMode` 不变。
+pub use vettura_controls::ErsMode;

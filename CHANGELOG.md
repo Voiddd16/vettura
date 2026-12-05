@@ -5,6 +5,57 @@
 
 ## 未发布
 
+### 新增：统一控制接口（`vettura-controls` + `ext/controls` + `InputHub`）
+
+驾驶员的**输入与输出**现在只有一条语义链：设备原始值 → `InputHub`（GDScript）
+→ `ControlHub`（`ext/controls`）→ `vettura-controls`（纯 Rust）→ 一帧
+`ControlFrame` → 车辆；反馈反方向走同一条链。方案见
+`docs/plans/controls-interface.md`。
+
+- **`controls/`（原 `input/`）**：`ControlFrame`（转向正=左、油门/刹车 `0..=1`、
+  倒车靠 `ShiftIntent` 而非负油门、换挡是边沿、帧带 `source`/`tick`）、`AxisShape`
+  整形、`Profile`/`ProfileSet`（TOML、VID:PID/GUID/名称匹配、三级覆盖、组合踏板）、
+  `Aggregator`（主控制器独占、超时释放、离散并集、换挡同 tick 去重）、
+  `FeedbackFrame`（齿条扭矩 + 七轨触觉 + 扭矩预算 + `TactileSink`/`SinkRegistry`）。
+- **`ext/controls`（第 5 个扩展）**：`ControlHub` 把上面那套暴露给 GDScript；
+  报文/硬件不在这里（将来 FFB 走原生后端）。
+- **`game/controls/input_hub.gd`（autoload `InputHub`）**：设备适配 + 唯一读取口。
+  按"一只手能同时操作的一组"切设备：`actions`（键盘+手柄）、`phone`（触屏踏板 +
+  滑杆 + 体感倾斜，**必须合成一个设备**，否则按住油门再动滑杆会被主控规则判成 0）。
+- **场景不再直接读 `Input`**：`drive.gd`/`main.gd`/`lobby.gd` 全部改读 `InputHub`；
+  `VehicleBody` 新增 `apply_frame(Dictionary)`，整帧进物理（离合/换挡/手刹/DRS
+  不再在边界上被丢掉）。
+- **反馈统一出口**：`InputHub.vibrate()` 与连续反馈都由 `compose_feedback()` 合成
+  后再下发，`GameInput.vibrate()` 只是转发，所以"关掉震动"对两者同时生效。
+- **语义收敛的两处实质修复**：
+  - `physics::ErsMode` 改为转导出 `vettura_controls::ErsMode`（全项目只剩一份定义）；
+  - `physics::Controls::clamped()` 之前对 NaN/Inf 不做处理（`f32::clamp` 会放过 NaN，
+    一个 NaN 进物理就是整车数值炸掉），现在非有限值一律视为"无输入"，
+    与 `ControlFrame::clamped()` 同一条规则。
+
+**仍然保留的旧结构**（后续再收）：`world::DriveInput` 与遥测 `ControlsFrame` 还是
+独立定义（`throttle` 的 `-1..=1` 语义分歧仍在 `DriveInput` 注释里）；
+`VehicleBody::set_controls` 保留为兼容壳，`probes/` 里的脚本仍用它。
+
+### 修复：移动端陀螺仪倾斜转向完全不生效
+
+Godot 4.4 起 Android 的传感器**默认全部关闭**（`Input::Input()` 里
+`GLOBAL_DEF_RST_BASIC(..., false)`）。`project.godot` 没有 `[input_devices]`，
+于是 `Input.get_gravity()` 恒返回零向量、也不报错：`calibrate_gyro()` 永远读不到
+中位 → `tilt` 一直是 0 → 车辆收到的舵量只有键盘/滑杆那部分，手机上"倾斜转向开关
+明明开着却毫无反应"，设置页的实时舵量预览也一直停在中间。
+
+- `project.godot` 新增 `[input_devices]`：打开 `sensors/enable_gravity` 与
+  `sensors/enable_gyroscope`（倾斜转向只要重力，体感视角只要陀螺仪；加速度计/
+  磁力计没人用，不开，少两个 10–100 Hz 回调）；
+- `GameInput` 不再拿 `OS.has_feature("mobile")` 冒充"有陀螺仪"：新增
+  `sensors_configured()` / `mobile_sensors_available()`，开关没打开时
+  `gyro_available` 就是 false，设置页如实置灰并提示原因；
+- 传感器"开着却一直读不到数据"超过 2 s 打一条 warning（含当前两个开关的取值），
+  移动端静默失效不再需要靠猜；
+- `gyro_smoke` 增加 `_check_sensor_settings()`：删掉项目设置里的传感器开关会让
+  冒烟直接失败。
+
 ### 修复：评审发现的 6 处问题
 
 - **蒙皮网格不再生成 LOD**：`ImporterMesh::generate_lods()` 对带 skin 的表面需要
@@ -174,7 +225,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   `VetturaLogger` 只管理 sim 那份。
 - `FmodSystem` 去掉 `load_car(Gd<AcCar>)`，统一走 `load_car_path()`，audio
   不再依赖 sim。
-- 构建：新增 `scripts/extensions.py`（扩展清单）；`build.py` / `android.py` /
+- 构建：新增 `scripts/build/extensions.py`（扩展清单）；`build.py` / `android.py` /
   `run_ai_lap_test.py` 改为逐 crate `--manifest-path` 构建，Android 每个 ABI
   产出 4 个 `.so`；`gdext/` 只剩探针场景。
 - 验证：4 个 dylib 同时被 Godot 加载（4 条 `Initialize godot-rust`），
@@ -187,7 +238,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   check、test，release / fmod / hud / jobs）→ `execute()`。三种入口最终都落到
   同一份计划上，行为一致。
 - **TUI**：不带参数且是 TTY 时进四页问答（平台+架构多选 → 动作 → 选项 → 确认），
-  方向键/空格/`a`/`n`/回车/`q`；新增 `scripts/tui.py`（纯标准库，ANSI +
+  方向键/空格/`a`/`n`/回车/`q`；新增 `scripts/build/tui.py`（纯标准库，ANSI +
   `termios`），Windows 没有 `termios` 或非 TTY 时自动降级成「输序号」问答。
 - **参数化**：`--platform macos+arm64,windows+x86_64`（逗号或重复 `-p`）、
   `--arch` 过滤、`--list`、`--dry-run`、`--strict`、`--jobs`。别名覆盖
@@ -390,7 +441,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
 
 ### HUD 构建选项与运行期风格切换
 
-- **`scripts/hud_build.py`（新增）/ `build.py`**：新增 `--hud auto|gt7|classic|all`。
+- **`scripts/build/hud_build.py`（新增）/ `build.py`**：新增 `--hud auto|gt7|classic|all`。
   构建时校验素材、把结果写进 `game/hud/build_manifest.cfg`；导出期把未选中的
   `game/hud/styles/<id>/` 临时追加到 `export_presets.cfg` 的 `exclude_filter`，
   导出后恢复——`--hud classic` 的包里既没有 GT7 代码也没有受限素材。

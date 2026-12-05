@@ -205,18 +205,14 @@ func _process(delta: float) -> void:
 	if now >= _orbit_paused_until:
 		_orbit_angle += _orbit_speed * delta
 
-	# 右摇杆 / 陀螺仪自由视角：左右转环绕，上下抬降镜头。
-	var pads := Input.get_connected_joypads()
-	if not pads.is_empty():
-		var look := Vector2(
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_X),
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_Y))
-		if look.length() > 0.18:
-			_orbit_angle += look.x * delta * 1.8
-			_orbit_height = clampf(_orbit_height - look.y * delta * 2.2, 0.6, 4.5)
-			_orbit_paused_until = now + 2.5
-	_orbit_angle += GameInput.gyro_look_delta.x
-	_orbit_height = clampf(_orbit_height - GameInput.gyro_look_delta.y * 1.5, 0.6, 4.5)
+	# 右摇杆 / 陀螺仪自由视角：左右转环绕，上下抬降镜头（统一来自 `InputHub`）。
+	var look: Vector2 = InputHub.look
+	if look.length() > 0.18:
+		_orbit_angle += look.x * delta * 1.8
+		_orbit_height = clampf(_orbit_height - look.y * delta * 2.2, 0.6, 4.5)
+		_orbit_paused_until = now + 2.5
+	_orbit_angle += InputHub.look_delta.x
+	_orbit_height = clampf(_orbit_height - InputHub.look_delta.y * 1.5, 0.6, 4.5)
 
 	_orbit_radius = lerpf(_orbit_radius, _orbit_radius_target, 1.0 - exp(-8.0 * delta))
 

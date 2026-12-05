@@ -1,0 +1,40 @@
+# 键盘 + 手柄（同一组：都通过 InputMap 动作读，引擎已经帮我们合并了）。
+#
+# 轴顺序与 `game/controls/input_hub.gd` 的 `_read_actions()` 严格对应：
+#   0 转向 / 1 油门 / 2 刹车 / 3 离合 / 4 视角 X / 5 视角 Y
+#
+# 全部线性：值在进这里之前已经过 InputMap 的死区处理，再套一层曲线会让手感
+# 与改造前不一致。死区/曲线留给真实设备（方向盘、踏板）的 profile。
+
+[[profile]]
+id = "virtual-actions"
+
+[profile.device]
+name_contains = "actions"
+
+[profile.axes.steering]
+axis = 0
+
+[profile.axes.throttle]
+axis = 1
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.brake]
+axis = 2
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.clutch]
+axis = 3
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.look_x]
+axis = 4
+
+[profile.axes.look_y]
+axis = 5

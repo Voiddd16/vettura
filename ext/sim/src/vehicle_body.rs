@@ -15,6 +15,7 @@ use godot::classes::Node;
 use godot::classes::{INode3D, Node3D};
 use godot::prelude::*;
 use vettura_physics::backends::SimpleBackend;
+use vettura_controls::{ControlFrame, ShiftIntent};
 use vettura_physics::{Controls, Pose, Simulation, VehicleState};
 use vettura_world::{JoltBackend, VehicleHandle, VehicleSnapshot, WheelSnapshot};
 
@@ -272,6 +273,48 @@ impl VehicleBody {
         self.controls.drs = drs;
         self.controls.abs = abs;
         self.controls.tc = tc;
+    }
+
+    /// 直接送一整帧驾驶员输入（`InputHub.frame()` 的字典）。
+    ///
+    /// 这是"所有输入走同一条语义链"在物理侧的落点：GDScript 不再挑几个标量发过来，
+    /// 而是把 `vettura-controls` 算好的那一帧原样交出来，**离合、换挡、手刹、DRS
+    /// 都不会在边界上被丢掉**。
+    ///
+    /// 缺字段按中性值处理（老调用方/半成品帧不会崩）；非有限值由
+    /// `ControlFrame::clamped()` 压成 0。
+    #[func]
+    pub fn apply_frame(&mut self, frame: Dictionary<Variant, Variant>) {
+        let mut control = ControlFrame {
+            throttle: number(&frame, "throttle"),
+            brake: number(&frame, "brake"),
+            clutch: number(&frame, "clutch"),
+            steering: number(&frame, "steering"),
+            handbrake: flag(&frame, "handbrake"),
+            drs: flag(&frame, "drs"),
+            abs: flag(&frame, "abs"),
+            tc: flag(&frame, "tc"),
+            ..ControlFrame::default()
+        };
+
+        // 换挡编码与 `ext/controls` 的 Dictionary 契约一致：0 无 / 1 升 / 2 降 / 3 指定挡。
+        match integer(&frame, "shift") {
+            1 => control.shift = ShiftIntent::Up,
+            2 => control.shift = ShiftIntent::Down,
+            3 => control.shift = ShiftIntent::Gear(integer(&frame, "gear") as i8),
+            _ => {}
+        }
+
+        let clamped = control.clamped();
+        // 换挡是**边沿**：`shift_up()` / `shift_down()` 可能在同一帧被别的调用方
+        // （HUD 按钮、探针）置过，不能因为这一帧的 frame 没带边沿就抹掉。
+        // `ers` 例外——frame 是它的唯一来源，这里按 frame 覆盖。
+        let (pending_up, pending_down) = (self.controls.shift_up, self.controls.shift_down);
+        self.controls = Controls::from(&clamped);
+        if clamped.shift.is_none() {
+            self.controls.shift_up |= pending_up;
+            self.controls.shift_down |= pending_down;
+        }
     }
 
     /// 手动升一挡（下一帧生效）。
@@ -762,6 +805,21 @@ fn glam_vec3(value: Vector3) -> glam::Vec3 {
 
 fn glam_quat(value: Quaternion) -> glam::Quat {
     glam::Quat::from_xyzw(value.x, value.y, value.z, value.w)
+}
+
+/// 从帧字典里取一个数，缺省/非数值给 0。
+fn number(frame: &Dictionary<Variant, Variant>, key: &str) -> f32 {
+    frame.get(key).map_or(0.0, |value| value.to::<f64>() as f32)
+}
+
+/// 从帧字典里取一个布尔，缺省/非布尔给 false。
+fn flag(frame: &Dictionary<Variant, Variant>, key: &str) -> bool {
+    frame.get(key).is_some_and(|value| value.to::<bool>())
+}
+
+/// 从帧字典里取一个整数，缺省给 0。
+fn integer(frame: &Dictionary<Variant, Variant>, key: &str) -> i64 {
+    frame.get(key).map_or(0, |value| value.to::<i64>())
 }
 
 #[cfg(test)]

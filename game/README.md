@@ -24,7 +24,8 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 | `game_settings.gd` | autoload `GameSettings`：读写 `user://settings.cfg`，应用音量/窗口模式（窗口/全屏/无边框）/VSync/3D 分辨率/上采样/VRS/动态目标帧率，发 `changed` 信号 |
 | `render/display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测、动态分辨率、VRS/XR；设置「画面」页的显示选项都走它 |
 | `i18n/i18n.gd` | autoload `I18n`：zh_CN / en 双语，中文原文作为 key；静态 `.tscn` 靠 `auto_translate`，动态文本用 `I18n.t()` |
-| `input/game_input.gd` | autoload `GameInput`：运行时注册 `game_*` 动作、键鼠/手柄/触屏/陀螺仪、可重绑键位（`user://controls.cfg`）、返回栈 `push_nav_handler()` |
+| `input/game_input.gd` | autoload `GameInput`：菜单导航与键位绑定（运行时注册 `game_*` 动作、可重绑 `user://controls.cfg`、返回栈 `push_nav_handler()`）＋陀螺仪传感器采样 |
+| `controls/input_hub.gd` | autoload `InputHub`：**驾驶输入/反馈的唯一出口**。把键盘/手柄/触屏/体感的原始值塞进 `ControlHub`（`vettura-controls`），场景只读 `throttle/brake/steer/look` 与 `frame`；反馈经 `compose_feedback()` 合成后统一下发 |
 | `mod_roots.gd` | autoload `ModRoots`：玩家自选的模组根目录（Android 共享存储）校验/创建/持久化、共享存储权限探测与系统设置跳转 |
 | `mod_library.gd` | autoload `ModLibrary`：递归扫描 mods 目录（含 `ModRoots.mods_dir()`），自动分类为车辆 / 赛道 / 车库，提供列表、计数与预览图 |
 | `garage_mod.gd` | 车库目录校验、单 KN5 / `models*.ini` 加载计划、展示名与预览图路径、AC→Godot 放置帧转换 |
@@ -43,6 +44,10 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
   「陀螺仪 / 体感」，旁边有实时舵量预览；另有「体感视角」（转头看侧后方）
   独立开关、反转与校准。参数存 `settings.cfg` 的 `[input] gyro_steer_*`，
   老配置文件自动补默认值；
+  **Android 必须在 `project.godot` 的 `[input_devices]` 里打开
+  `sensors/enable_gravity` 与 `sensors/enable_gyroscope`**（Godot 4.4 起默认关闭，
+  关闭时读传感器只有零向量且不报错）；`GameInput.gyro_available` 走
+  `sensors_configured()`，漏配置时设置页会置灰并说明原因，`gyro_smoke` 会红；
 - 返回：弹窗先消费（`push_nav_handler`），否则驾驶页回大厅、大厅弹退出确认；
   Android 系统返回手势也走同一条链路；
 - 全屏：设置里窗口/全屏/无边框三档，F11 / Alt+Enter / 手柄 Start 之外也可
@@ -178,6 +183,7 @@ X ms` 日志）；车包特别多时启动会慢一点，日志里能直接看�
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/drive_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/gyro_smoke.tscn
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/controls_smoke.tscn   # ControlHub 字典契约
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/garage_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/layout_smoke.tscn
 ```

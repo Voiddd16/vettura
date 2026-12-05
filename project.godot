@@ -25,6 +25,7 @@ ModRoots="*res://game/mod_roots.gd"
 HudManager="*res://game/hud/hud_manager.gd"
 I18n="*res://game/i18n/i18n.gd"
 GameInput="*res://game/input/game_input.gd"
+InputHub="*res://game/controls/input_hub.gd"
 ModLibrary="*res://game/mod_library.gd"
 RenderFX="*res://game/render/post_fx.gd"
 DisplayPipeline="*res://game/render/display_pipeline.gd"
@@ -39,11 +40,22 @@ window/stretch/aspect="expand"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg")
+enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg", "res://addons/vettura_bundle/plugin.cfg")
 
 [filesystem]
 
 import/blender/enabled=false
+
+[input_devices]
+
+; Android 传感器：Godot 4.4 起默认**全部关闭**（`Input::Input()` 里
+; `GLOBAL_DEF_RST_BASIC(..., false)`）。没打开时 `Input.get_gravity()` /
+; `get_gyroscope()` 恒返回 ZERO 且不报错，表现就是「倾斜转向/体感视角开关是开的
+; 但完全没有反应」，`calibrate_gyro()` 也永远读不到中位。
+; 倾斜转向只用重力，体感视角只用陀螺仪，所以只开这两项；加速度计/磁力计
+; （代码里没人用）不开，少两个 10–100 Hz 的回调，省电。
+sensors/enable_gravity=true
+sensors/enable_gyroscope=true
 
 [physics]
 

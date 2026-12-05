@@ -1,0 +1,24 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.7"
+reloadable = true
+
+; Vettura 控制扩展（ControlHub）。
+; 只依赖纯 Rust 库 vettura-controls；不依赖其它扩展。
+[libraries]
+macos = "res://target/debug/libvettura_ext_controls.dylib"
+macos.arm64 = "res://target/debug/libvettura_ext_controls.dylib"
+macos.x86_64 = "res://target/debug/libvettura_ext_controls.dylib"
+macos.release = "res://target/release/libvettura_ext_controls.dylib"
+macos.arm64.release = "res://target/release/libvettura_ext_controls.dylib"
+macos.x86_64.release = "res://target/release/libvettura_ext_controls.dylib"
+linux.x86_64 = "res://target/debug/libvettura_ext_controls.so"
+linux.x86_64.release = "res://target/release/libvettura_ext_controls.so"
+windows.x86_64 = "res://target/debug/vettura_ext_controls.dll"
+windows.x86_64.release = "res://target/release/vettura_ext_controls.dll"
+android.arm64 = "res://target/android/arm64-v8a/libvettura_ext_controls.so"
+android.arm64.release = "res://target/android/arm64-v8a/libvettura_ext_controls.so"
+android.x86_64 = "res://target/android/x86_64/libvettura_ext_controls.so"
+android.x86_64.release = "res://target/android/x86_64/libvettura_ext_controls.so"
+android.arm32 = "res://target/android/armeabi-v7a/libvettura_ext_controls.so"
+android.arm32.release = "res://target/android/armeabi-v7a/libvettura_ext_controls.so"

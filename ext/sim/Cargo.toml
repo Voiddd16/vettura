@@ -19,6 +19,7 @@ crate-type = ["cdylib", "rlib"]
 glam = { version = "0.34", features = ["serde"] }
 godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
 vettura-assets = { path = "../../assets" }
+vettura-controls = { path = "../../controls" }
 vettura-audio = { path = "../../audio" }
 vettura-godot-common = { path = "../../godot/common" }
 # 直接发声（而不是只 godot_error! 到 stderr）：目标路由到 `race` 通道，

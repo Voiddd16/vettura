@@ -70,9 +70,6 @@ var _throttle := 0.0
 var _brake := 0.0
 var _steer := 0.0
 var _steer_target := 0.0
-var _touch_throttle := 0.0
-var _touch_brake := 0.0
-var _touch_steer := 0.0
 var _look_offset := Vector2.ZERO
 
 var _camera_mode := CAMERA_CHASE
@@ -103,10 +100,10 @@ func _ready() -> void:
 	_lobby_button.pressed.connect(_return_to_lobby)
 	_menu_button.pressed.connect(func() -> void: _actions.visible = not _actions.visible)
 	_loading_back_button.pressed.connect(_return_to_lobby)
-	_brake_button.button_down.connect(func() -> void: _touch_brake = 1.0)
-	_brake_button.button_up.connect(func() -> void: _touch_brake = 0.0)
-	_throttle_button.button_down.connect(func() -> void: _touch_throttle = 1.0)
-	_throttle_button.button_up.connect(func() -> void: _touch_throttle = 0.0)
+	_brake_button.button_down.connect(func() -> void: InputHub.set_touch_brake(1.0))
+	_brake_button.button_up.connect(func() -> void: InputHub.set_touch_brake(0.0))
+	_throttle_button.button_down.connect(func() -> void: InputHub.set_touch_throttle(1.0))
+	_throttle_button.button_up.connect(func() -> void: InputHub.set_touch_throttle(0.0))
 	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
@@ -504,29 +501,30 @@ func _physics_process(delta: float) -> void:
 
 
 func _update_input(delta: float) -> void:
+	# 唯一的输入出口：这里不再出现 `Input.*`。轴整形、多设备合并（倾斜 vs 滑杆 vs
+	# 手柄）、换挡边沿都在 `InputHub` → `vettura-controls` 里，场景只消费语义。
 	var blocked: bool = _hud_blocked()
-	_throttle = 0.0 if blocked else maxf(Input.get_action_strength("game_throttle"), _touch_throttle)
-	_brake = 0.0 if blocked else maxf(Input.get_action_strength("game_brake"), _touch_brake)
-	var steer := 0.0 if blocked else Input.get_axis("game_steer_left", "game_steer_right")
-	if not blocked:
-		steer += _touch_steer + GameInput.tilt
+	_throttle = 0.0 if blocked else InputHub.throttle
+	_brake = 0.0 if blocked else InputHub.brake
+	var steer := 0.0 if blocked else InputHub.steer
 	_steer_target = clampf(steer, -1.0, 1.0)
 	_steer = lerpf(_steer, _steer_target, 1.0 - exp(-10.0 * delta))
 
-	var pads := Input.get_connected_joypads()
-	if not pads.is_empty():
-		var look := Vector2(
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_X),
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_Y))
+	if not blocked:
+		var look: Vector2 = InputHub.look
 		if look.length() > 0.18:
 			_look_offset += look * delta * 1.8
-	_look_offset += GameInput.gyro_look_delta
+	_look_offset += InputHub.look_delta
 	_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 	_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 
 	var abs_on := bool(GameSettings.get_value("race", "abs", true))
 	var tc_on := bool(GameSettings.get_value("race", "tc", true))
-	_car.set_controls(_throttle, _brake, _steer, false, false, abs_on, tc_on)
+	# 送**整帧**而不是挑几个标量：离合、换挡边沿、手刹、DRS 都不会在边界上被丢掉。
+	if blocked:
+		_car.apply_frame(InputHub.neutral_frame(abs_on, tc_on))
+	else:
+		_car.apply_frame(InputHub.vehicle_frame(abs_on, tc_on))
 
 
 func _update_opponents() -> void:
@@ -687,9 +685,7 @@ func _open_setup_popup() -> void:
 		return
 	_throttle = 0.0
 	_brake = 0.0
-	_touch_throttle = 0.0
-	_touch_brake = 0.0
-	_touch_steer = 0.0
+	InputHub.clear_touch()
 	if _car != null:
 		_car.set_controls(0.0, 0.0, 0.0, false, false,
 				bool(GameSettings.get_value("race", "abs", true)),
@@ -742,9 +738,7 @@ func _on_reset_pressed() -> void:
 	_brake = 0.0
 	_steer = 0.0
 	_steer_target = 0.0
-	_touch_throttle = 0.0
-	_touch_brake = 0.0
-	_touch_steer = 0.0
+	InputHub.clear_touch()
 	_look_offset = Vector2.ZERO
 	_camera_snap = true
 	_start_countdown(3.0)
@@ -770,9 +764,7 @@ func _on_settings_pressed() -> void:
 		return
 	_throttle = 0.0
 	_brake = 0.0
-	_touch_throttle = 0.0
-	_touch_brake = 0.0
-	_touch_steer = 0.0
+	InputHub.clear_touch()
 	if _car != null:
 		_car.set_controls(0.0, 0.0, 0.0, false, false,
 				bool(GameSettings.get_value("race", "abs", true)),
@@ -889,10 +881,10 @@ func _build_touch_steering() -> void:
 	slider.step = 0.01
 	slider.value = 0.0
 	slider.custom_minimum_size = Vector2(0, 32)
-	slider.value_changed.connect(func(value: float) -> void: _touch_steer = value)
+	slider.value_changed.connect(func(value: float) -> void: InputHub.set_touch_steer(value))
 	slider.drag_ended.connect(func(changed: bool) -> void:
 		if changed:
 			slider.value = 0.0
-			_touch_steer = 0.0)
+			InputHub.set_touch_steer(0.0))
 	box.add_child(slider)
 	_touch_slider = slider

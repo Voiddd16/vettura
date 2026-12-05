@@ -60,10 +60,15 @@ godot --headless --path . res://probes/baseline.tscn
 `cim_2008_ferrari` 生成真实规格车辆，全油门 20 秒，输出
 `[baseline] ... PASS` 并以退出码 `0` 结束。失败会 `push_error` + `quit(1)`。
 
-> `.godot/extension_list.cfg` 记录已加载的扩展，内容应包含 4 行：
+> `.godot/extension_list.cfg` 记录已加载的扩展，内容应包含 5 行：
 > `res://ext/kn5/vettura_kn5.gdextension`、`res://ext/sim/vettura_sim.gdextension`、
-> `res://ext/audio/vettura_audio.gdextension`、`res://ext/render/vettura_render.gdextension`。
-> 改了 `.gdextension` 位置后在编辑器里重新打开一次工程即可。
+> `res://ext/audio/vettura_audio.gdextension`、`res://ext/render/vettura_render.gdextension`、
+> `res://ext/controls/vettura_controls.gdextension`。
+>
+> **新增/移动 `.gdextension` 后必须让编辑器重扫一次**（打开工程，或
+> `godot --headless --path . --editor --quit`）。清单没更新时 headless 运行不会加
+> 载新扩展，表现是"类不存在"（例如 `ControlHub` 缺失 → `InputHub` 降级 → 车不动），
+> 而 cargo 侧一切正常——这是最容易误判成代码问题的一种。
 
 ## 编辑器代码提示与文档
 

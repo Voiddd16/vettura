@@ -1,0 +1,28 @@
+# 手机：触屏踏板 + 转向滑杆 + 体感倾斜（同一个设备，见 input_hub.gd 的说明）。
+#
+# 轴顺序与 `_read_phone()` 对应：
+#   0 转向（滑杆 + 倾斜，已在适配层叠加并夹在 -1..1）/ 1 油门 / 2 刹车
+#
+# 体感倾斜的死区、灵敏度、响应速度仍由 `GameInput` 的「陀螺仪」四项参数处理，
+# 这里必须保持线性，否则同一段倾角会被整形两次。
+
+[[profile]]
+id = "virtual-phone"
+
+[profile.device]
+name_contains = "phone"
+
+[profile.axes.steering]
+axis = 0
+
+[profile.axes.throttle]
+axis = 1
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.brake]
+axis = 2
+min = 0.0
+center = 0.0
+max = 1.0

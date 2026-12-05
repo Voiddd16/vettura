@@ -27,7 +27,7 @@ vettura/
 ├── godot/                     # Godot 胶水库（不定义任何 GodotClass）
 │   ├── common/                # 日志、res:// 路径解析
 │   └── kn5/                   # KN5 → 网格/材质/贴图缓存/分帧
-├── ext/                       # 4 个独立 GDExtension（互不依赖）
+├── ext/                       # 5 个独立 GDExtension（互不依赖）
 │   ├── kn5/                   # Kn5File / Kn5SceneBuilder
 │   ├── sim/                   # AcCar / VehicleBody / WorldBody / VetturaLogger
 │   ├── audio/                 # FmodSystem
@@ -56,7 +56,7 @@ AI 助手的仓库导航见根目录 [`AGENTS.md`](AGENTS.md)。
 合并前 native 是独立仓库（`github.com/Voiddd16/vettura-native`，已归档），现在直接放在本工程里。
 **没有 workspace**：每个 crate 一个顶层目录、自带 `Cargo.toml` / `Cargo.lock`，命令用
 `cargo ... --manifest-path <crate>/Cargo.toml`（或直接用 `scripts/build.py`，它会按
-`scripts/extensions.py` 的清单逐个跑）。所有工程共享根 `target/`，避免 godot / Jolt 被重编多次。
+`scripts/build/extensions.py` 的清单逐个跑）。所有工程共享根 `target/`，避免 godot / Jolt 被重编多次。
 
 | 模块 | 状态 |
 | --- | --- |
@@ -73,7 +73,7 @@ AI 助手的仓库导航见根目录 [`AGENTS.md`](AGENTS.md)。
 | ERS/混动、发动机热/功率保护、水膜/aquaplaning、气动侧向力/横摆稳定性、悬架非线性与运动学 | 可用 |
 | 传动/环境补全：`power.lut` 全扭矩曲线、涡轮增压滞后、`COAST_REF` 收油制动、软限速器、换挡断油、海拔功率与空气密度 | 可用 |
 | KN5 → Godot 场景（节点树 / ArrayMesh / 贴图 / 材质） | 可用 |
-| Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `FmodSystem` / `AcVisualCompat` / `VetturaLogger`） | 可用，见 `probes/baseline.tscn`；分属 4 个独立扩展 |
+| Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `FmodSystem` / `AcVisualCompat` / `VetturaLogger` / `ControlHub`） | 可用，见 `probes/baseline.tscn`；分属 5 个独立扩展 |
 | AC 车模声音 + FMOD runtime | 可用：读 `sfx/GUIDs.txt` → 直接调 FMOD 播放 `.bank`（`--features fmod`） |
 
 ```bash

@@ -21,6 +21,9 @@ default = []
 chrono = []
 
 [dependencies]
+# 驾驶输入的规范语义（`ControlFrame`/`ErsMode`）。方向固定为 physics → controls：
+# controls 不反向依赖物理，所以它可以被 GDScript 胶水、回放、遥测共用。
+vettura-controls = { path = "../controls" }
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

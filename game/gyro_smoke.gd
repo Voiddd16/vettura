@@ -14,6 +14,7 @@ var _ok := true
 func _ready() -> void:
 	# 断言中文提示；固定 locale，避免开发者系统语言是英文时误报。
 	TranslationServer.set_locale("zh_CN")
+	_check_sensor_settings()
 	_check_curve()
 	_check_clamp_and_reset()
 	await _check_settings_ui()
@@ -25,6 +26,27 @@ func _ready() -> void:
 	else:
 		push_error("[gyro-smoke] FAIL")
 		get_tree().quit(1)
+
+
+func _check_sensor_settings() -> void:
+	# 真机上「倾斜转向完全没反应」的最常见原因：Godot 4.4 起 Android 传感器
+	# 默认关闭（`Input::Input()` 里 GLOBAL_DEF_RST_BASIC(..., false)），
+	# 漏了项目设置时 `Input.get_gravity()` 恒为零向量、且不报错。
+	# 这条断言就是当时的回归护栏：把 project.godot 的 [input_devices] 删掉就会红。
+	var registered := {}
+	for property in ProjectSettings.get_property_list():
+		registered[String(property.get("name", ""))] = true
+	for key in ["input_devices/sensors/enable_gravity", "input_devices/sensors/enable_gyroscope"]:
+		if not bool(ProjectSettings.get_setting(key, false)):
+			_fail("项目设置 %s 没打开：移动端倾斜转向/体感视角会静默失效" % key)
+		# 键名写错和没写一样——引擎认不出就不注册传感器，所以连同注册表一起查。
+		if not registered.has(key):
+			_fail("引擎未注册设置 %s（Godot 版本改了键名？）" % key)
+	if not GameInput.sensors_configured():
+		_fail("GameInput.sensors_configured() 与项目设置不一致")
+	# 桌面本来就没有传感器；这里只要求“开关开着时不会谎报可用”。
+	if not OS.has_feature("mobile") and GameInput.gyro_available:
+		_fail("桌面不该判定为有陀螺仪")
 
 
 func _check_curve() -> void:

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use vettura_controls::{ControlFrame, ShiftIntent};
+
 use crate::spec::ErsMode;
 
 /// Driver inputs. All axes are normalized.
@@ -30,12 +32,64 @@ pub struct Controls {
 }
 
 impl Controls {
+    /// 夹进合法范围。
+    ///
+    /// 非有限值（NaN / ±Inf）一律视为**无输入**：`f32::clamp` 会原样放过 NaN，
+    /// 而一个 NaN 进物理就是整车数值炸掉（位置变 NaN、Jolt 里所有接触失效）。
+    /// 手柄断线、驱动抽风、profile 写错都会产生这类值；把 ±Inf 也压成 0 而不是
+    /// 夹到满油门/满刹车，是因为"突然全油门"比"没反应"危险得多。
+    /// 这条规则与 `vettura_controls::ControlFrame::clamped` 完全一致。
     pub fn clamped(mut self) -> Self {
-        self.throttle = self.throttle.clamp(0.0, 1.0);
-        self.brake = self.brake.clamp(0.0, 1.0);
-        self.clutch = self.clutch.clamp(0.0, 1.0);
-        self.steering = self.steering.clamp(-1.0, 1.0);
+        self.throttle = clamp_axis(self.throttle, 0.0, 1.0);
+        self.brake = clamp_axis(self.brake, 0.0, 1.0);
+        self.clutch = clamp_axis(self.clutch, 0.0, 1.0);
+        self.steering = clamp_axis(self.steering, -1.0, 1.0);
         self
+    }
+}
+
+/// 有限值夹范围；非有限值一律归零（见 [`Controls::clamped`] 的理由）。
+fn clamp_axis(value: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        0.0
+    }
+}
+
+/// 从驾驶员接口的控制帧投影。
+///
+/// 符号与单位两边一致（转向正=左、油门 `0..=1`），所以这里只做字段搬运；唯一的
+/// 信息损失是 `ShiftIntent::Gear`——`Controls` 只有 `shift_up`/`shift_down` 两个布尔，
+/// 表达不了"H 挡第 4 挡"。等变速箱接受目标挡位时再补，不要在转换里偷偷近似。
+impl From<&ControlFrame> for Controls {
+    fn from(frame: &ControlFrame) -> Self {
+        Self {
+            throttle: frame.throttle,
+            brake: frame.brake,
+            clutch: frame.clutch,
+            steering: frame.steering,
+            handbrake: frame.handbrake,
+            shift_up: matches!(frame.shift, ShiftIntent::Up),
+            shift_down: matches!(frame.shift, ShiftIntent::Down),
+            drs: frame.drs,
+            abs: frame.abs,
+            tc: frame.tc,
+            ers: frame.ers,
+        }
+    }
+}
+
+impl From<ControlFrame> for Controls {
+    fn from(frame: ControlFrame) -> Self {
+        Self::from(&frame)
+    }
+}
+
+impl Controls {
+    /// 从控制帧投影，顺便夹进合法范围（外部来源进物理前必须过这一道）。
+    pub fn from_frame(frame: &ControlFrame) -> Self {
+        Self::from(*frame).clamped()
     }
 }
 
@@ -134,7 +188,7 @@ mod tests {
         let controls = Controls {
             throttle: 5.0,
             brake: -2.0,
-            clutch: f32::INFINITY,
+            clutch: 5.0,
             steering: -3.0,
             ..Controls::default()
         }
@@ -144,6 +198,72 @@ mod tests {
         assert_eq!(controls.brake, 0.0);
         assert_eq!(controls.clutch, 1.0);
         assert_eq!(controls.steering, -1.0);
+    }
+
+    #[test]
+    fn projects_a_control_frame_and_keeps_signs() {
+        let frame = ControlFrame {
+            throttle: 0.4,
+            brake: 0.6,
+            clutch: 0.2,
+            steering: 0.5,
+            handbrake: true,
+            shift: ShiftIntent::Down,
+            drs: true,
+            abs: true,
+            tc: false,
+            ..ControlFrame::default()
+        };
+
+        let controls = Controls::from(&frame);
+        assert_eq!(controls.throttle, 0.4);
+        assert_eq!(controls.brake, 0.6);
+        assert_eq!(controls.clutch, 0.2);
+        assert_eq!(controls.steering, 0.5, "正转向 = 左，两边一致");
+        assert!(controls.handbrake);
+        assert!(controls.shift_down && !controls.shift_up);
+        assert!(controls.drs && controls.abs && !controls.tc);
+    }
+
+    #[test]
+    fn from_frame_clamps_hostile_values() {
+        let frame = ControlFrame {
+            throttle: 3.0,
+            brake: f32::NAN,
+            steering: -4.0,
+            ..ControlFrame::default()
+        };
+        let controls = Controls::from_frame(&frame);
+        assert_eq!(controls.throttle, 1.0);
+        assert_eq!(controls.brake, 0.0);
+        assert_eq!(controls.steering, -1.0);
+    }
+
+    #[test]
+    fn gear_intent_cannot_be_expressed_and_is_not_faked() {
+        let frame = ControlFrame {
+            shift: ShiftIntent::Gear(4),
+            ..ControlFrame::default()
+        };
+        let controls = Controls::from(&frame);
+        assert!(!controls.shift_up && !controls.shift_down, "不能把目标挡位猜成升挡");
+    }
+
+    #[test]
+    fn nan_never_survives_clamping() {
+        let controls = Controls {
+            throttle: f32::NAN,
+            brake: f32::NEG_INFINITY,
+            clutch: f32::INFINITY,
+            steering: f32::NAN,
+            ..Controls::default()
+        }
+        .clamped();
+
+        assert_eq!(controls.throttle, 0.0, "NaN 必须变成 0");
+        assert_eq!(controls.brake, 0.0);
+        assert_eq!(controls.clutch, 0.0, "非有限值视为无输入，不夹成满油门");
+        assert_eq!(controls.steering, 0.0);
     }
 
     #[test]

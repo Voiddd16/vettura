@@ -5,7 +5,7 @@
 
 ## 项目一句话
 
-拟真赛车游戏主工程：**Godot 4.7 + 4 个独立 GDExtension + Rust（无 workspace）**。
+拟真赛车游戏主工程：**Godot 4.7 + 5 个独立 GDExtension + Rust（无 workspace）**。
 每个 crate 都是独立 Cargo 工程；kn5 / sim / audio / render 各出一个 `.gdextension`，
 **扩展之间零依赖**，共享代码放在不定义 `GodotClass` 的胶水库里。
 Rust 负责 AC 格式解析（KN5/ACD/INI）、车辆物理（Jolt 底座 + Chrono 可选后端）、
@@ -23,12 +23,13 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `assets/` | **代码 crate** `vettura-assets`：AC 车目录组织 + AC 参数→`VehicleSpec` 映射 + 赛道目录组装（`TrackModule`） | **不是资产文件目录！** 资产在 `mods/` |
 | `physics/` | `vettura-physics`：`VehicleSpec/State/Controls` + `VehicleBackend` trait + 固定步长 `Simulation`（默认 600 Hz）+ Simple/Chrono 后端 | 不含赛道碰撞（那是 world/） |
 | `track/` | `vettura-track`：赛道/环境**纯数据**——表面表、橡胶进化、天气、AI 线（`AiSpline`）、计时分段（**无 Jolt、不解析资产**） | 不含控制律/世界/解析 |
+| `controls/` | `vettura-controls`：驾驶员接口**双向规范语义**——`ControlFrame`（输入：符号/单位/换挡边沿）+ 轴整形 + 设备 profile（TOML）+ 多设备聚合 + `FeedbackFrame`（输出：七轨触觉/扭矩预算/`TactileSink` 插槽），纯 Rust 可 headless 测，方案见 `docs/plans/controls-interface.md` | 不做设备发现、不做 Godot、不发力反馈报文 |
 | `race-control/` | `vettura-race-control`：赛会规则集（事件块 TOML schema / 校验 / 摘要）+ 求值器（`RaceControl`：tick 状态机 / 罚单账本 / 名次 / 19 种赛制），本地与服务端共用，规范见 `race-control/RULESET.md` | 不含物理、Godot、资产解析、UI 文案 |
 | `race-weekend/` | `vettura-race-weekend`：比赛周末编排（清单 TOML / 校验 / 摘要 / 状态机 / 发车格与倒序 / 分段晋级），本地与服务端共用，规范见 `race-weekend/WEEKEND.md` | 不含判罚（走 `race-control`）、不含时刻表与积分 |
 | `world/` | `vettura-world`：Jolt 世界——碰撞三角网安装、多车调度、车辆适配、AI 控制律、圈速计时、遥测、碎片（**只吃纯数据，不解析资产**） | 不做渲染 |
 | `audio/` | `vettura-audio`：`sfx/GUIDs.txt` 事件表 + bank 定位 + **FMOD Studio runtime 直连** | 不解析 bank/FSB（FMOD 负责） |
 | `godot/` | **Godot 胶水库**（依赖 godot，但**不定义任何 `GodotClass`**，可被多个扩展安全链接）：`common/`（日志、`res://` 路径）、`kn5/`（KN5→网格/材质/贴图缓存/分帧） | 不放扩展类、不放业务逻辑 |
-| `ext/` | **4 个独立扩展**（各自 cdylib + `.gdextension`，互不依赖）：`kn5/`（`Kn5File`/`Kn5SceneBuilder`）、`sim/`（`AcCar`/`VehicleBody`/`WorldBody`/`VetturaLogger`）、`audio/`（`FmodSystem`）、`render/`（`AcVisualCompat`） | 不互相依赖；类必须各自独占 |
+| `ext/` | **5 个独立扩展**（各自 cdylib + `.gdextension`，互不依赖）：`kn5/`（`Kn5File`/`Kn5SceneBuilder`）、`sim/`（`AcCar`/`VehicleBody`/`WorldBody`/`VetturaLogger`）、`audio/`（`FmodSystem`）、`render/`（`AcVisualCompat`）、`controls/`（`ControlHub`：输入/反馈唯一桥） | 不互相依赖；类必须各自独占 |
 | `probes/` | 只剩 **Rust/桌面验证探针**（GDScript 场景，无 Rust 代码，见其 README） | 不是 crate，不放游戏 UI |
 | `game/` | 主游戏场景与回归冒烟（GDScript）：大厅/车库/车辆预览/模组目录/设置/布局；`game/hud/` 是可切换 HUD（`styles/gt7`、`styles/classic`，见其 README） | 不是 Rust 冒烟 |
 | `stylized/` | 风格化渲染子项目：玻璃/HUD/颜色/形状/光照/滤镜 shader 框架（纯 shader+GDScript，见其 README） | 不放游戏逻辑/物理/Rust |
@@ -37,7 +38,7 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`extensions.py`（扩展清单）、`clean.py`、`fetch_fmod.py`、`load_probe.py` | 不是游戏代码 |
 | `docs/` | 设计文档 + `plans/`（方案文档，如主项目方案评审稿） | — |
 | `mods/` | **游戏 mod 根目录**（车模/赛道/车库，递归扫描自动分类；数 GB，gitignore + `.gdignore`） | **不是测试代码！** |
-| `addons/` | `godot_mcp` 编辑器插件（AI 操作 Godot 的 MCP 服务） | 导出 APK 时会被临时摘除（见下） |
+| `addons/` | `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子，见 `docs/bundled-resources.md`） | 导出 APK 时都不进包；`godot_mcp` 的 autoload 会被临时摘除（见下） |
 | `third_party/` | Chrono C++ 源码（按需拉取，gitignore，只跟踪 README） | — |
 | `android/` `build/` `target/` `.godot/` `.cache/` | 构建产物 / 缓存 | 全部 gitignore，别提交 |
 | `.claude/` `.agents/` `.codegraph/` | AI 技能 / 索引 | gitignore |
@@ -53,7 +54,8 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
   `track_picker`（赛道/布局选择）、`main`（展厅：浮空车+触摸+多视角+HUD）、
   `garage`（车模库）、`garage_mod_picker`（车库模组选择）、`settings_popup`
   （游戏内设置弹窗）、`smoke` / `garage_smoke` / `lobby_smoke` / `drive_smoke` /
-  `i18n_smoke` / `layout_smoke` / `gyro_smoke`（倾斜转向映射与设置页同步，回归冒烟）、
+  `i18n_smoke` / `layout_smoke` / `gyro_smoke`（倾斜转向映射与设置页同步）、
+  `controls_smoke`（ControlHub 的字典契约：帧字段、换挡边沿、扭矩预算、deadman）、
   `log_smoke`（日志/GDScript API
   冒烟，含 `LOG_SMOKE_PANIC=1` panic 转储验证）。
 - **`stylized/showcase.tscn` = 风格化效果展示页**：六大类 shader 各一个展台（纯合成几何，
@@ -180,7 +182,7 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
    `user://settings.cfg` 的 `[mods] root`；扫描根由 `ModRoots.mods_dir()` 提供，
    别再往 `ModLibrary` 里硬编码 `res://mods`。选择结果走 autoload 的
    `root_pick_finished` 信号，不要给系统对话框传绑定面板的 Callable。
-10. **4 个扩展互不依赖**：`ext/kn5`、`ext/sim`、`ext/audio`、`ext/render` 各自
+10. **5 个扩展互不依赖**：`ext/kn5`、`ext/sim`、`ext/audio`、`ext/render`、`ext/controls` 各自
     cdylib + `.gdextension`，共用根 `target/`。不要写 `ext/sim` 依赖 `ext/kn5`
     这类路径——两个 `#[gdextension]` 会让 `gdext_rust_init` 重复定义。需要复用
     Godot 转换代码就放进 `godot/kn5` / `godot/common`（它们没有类）。
@@ -188,8 +190,18 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
     每个扩展都在 `InitStage::Scene` 各装一次 subscriber，写同一个 `user://log.cfg`
     指定的日志文件（O_APPEND），`VetturaLogger` 只管理 sim 扩展自己的那份。
 11. **每个 crate 有自己的 `Cargo.lock`**：改依赖后在对应目录跑一次 `cargo check`，
-    别指望根目录有 workspace 锁文件；版本漂移时以 `scripts/extensions.py` 的
+    别指望根目录有 workspace 锁文件；版本漂移时以 `scripts/build/extensions.py` 的
     清单为准逐个对齐。
+12. **Android 传感器默认是关的**（Godot 4.4 起）：`Input.get_gravity()` /
+    `get_gyroscope()` 只在 `project.godot` 的 `[input_devices]` 里显式打开
+    `sensors/enable_gravity` / `sensors/enable_gyroscope` 后才返回数据，否则**恒为零
+    向量且不报错** —— 倾斜转向/体感视角的表现就是「开关是开的、完全没反应」，
+    `calibrate_gyro()` 也永远读不到中位。删这两个开关前先看 `game/gyro_smoke.gd`
+    的 `_check_sensor_settings()`（它会红）。
+13. **新增扩展后要让编辑器重扫**：`.godot/extension_list.cfg` 是编辑器生成的清单，
+    新增/移动 `.gdextension` 后不重扫（`godot --headless --path . --editor --quit`），
+    headless 运行就**不会加载**它，表现是"类不存在"（如 `ControlHub` 缺失 →
+    `InputHub` 降级 → 车不动），而 cargo 全绿，极易误判。
 
 ## 文档索引
 
@@ -201,6 +213,7 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 | [`docs/rendering.md`](docs/rendering.md) | 渲染层：Forward+/Mobile 后端、天空、后处理、材质映射、湿路面、上采样/动态分辨率/VRS |
 | [`engine/README.md`](engine/README.md) | 魔改引擎落点：补丁序列、显示能力契约、FSR3.1 扩展 manifest/桥接 |
 | [`docs/build.md`](docs/build.md) | 构建、环境、导出细节 |
+| [`docs/bundled-resources.md`](docs/bundled-resources.md) | **编译时内置资源**：`bundled/` 按类别放车库/车辆/赛道/图形/音频，`--bundle` 原样打进包，运行时拷到 `user://mods/bundled/` |
 | [`docs/audio.md`](docs/audio.md) | FMOD 版本/兼容规则、GUID 事件表 |
 | [`docs/telemetry.md`](docs/telemetry.md) | 实时遥测：`telemetry.cfg` 配置全表、JSON 帧格式、UDP/TCP 输出 |
 | [`docs/kn5-format.md`](docs/kn5-format.md) / [`docs/ac-data.md`](docs/ac-data.md) | 格式逆向记录 |

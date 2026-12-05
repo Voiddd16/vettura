@@ -1187,6 +1187,10 @@ func _on_gyro_toggled(enabled: bool) -> void:
 
 func _gyro_hint_text() -> String:
 	if not GameInput.gyro_available:
+		# 移动端“不可用”多半是构建时漏了项目设置（Godot 4.4 起传感器默认关闭），
+		# 给一句能直接指向代码的提示，别让人以为是手机没陀螺仪。
+		if OS.has_feature("mobile"):
+			return "读不到重力/陀螺仪数据：这台设备可能没有传感器，或本次构建未启用（project.godot 的 input_devices/sensors）。"
 		return "当前设备没有可用的陀螺仪/体感传感器；桌面默认无。接入手柄的体感传感器会自动识别。"
 	if GameInput.gyro_enabled:
 		return "已启用：横屏握持时左右倾斜设备即可转向，手感在下方四项里调；转头看侧后方由「视角灵敏度」控制。调好后点校准把它设为中位。"

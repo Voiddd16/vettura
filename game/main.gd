@@ -78,9 +78,6 @@ var _throttle := 0.0
 var _brake := 0.0
 var _steer := 0.0
 var _steer_target := 0.0
-var _touch_throttle := 0.0
-var _touch_brake := 0.0
-var _touch_steer := 0.0
 var _wheel_spin := 0.0
 var _spin_angle := 0.0
 
@@ -156,25 +153,19 @@ func _process(delta: float) -> void:
 		_update_hud()
 
 
-## 统一输入：动作/模拟量来自键盘、手柄、触摸滑杆与陀螺仪。
+## 统一输入：只读 `InputHub`（键盘/手柄/触屏/体感已在那边合成一帧）。
 func _update_input_state(delta: float) -> void:
-	_throttle = maxf(Input.get_action_strength("game_throttle"), _touch_throttle)
-	_brake = maxf(Input.get_action_strength("game_brake"), _touch_brake)
+	_throttle = InputHub.throttle
+	_brake = InputHub.brake
 
-	var steer := Input.get_axis("game_steer_left", "game_steer_right")
-	steer += _touch_steer + GameInput.tilt
-	_steer_target = clampf(steer, -1.0, 1.0)
+	_steer_target = clampf(InputHub.steer, -1.0, 1.0)
 	_steer = lerpf(_steer, _steer_target, 1.0 - exp(-9.0 * delta))
 
 	# 右摇杆 / 陀螺仪给相机自由视角；鼠标拖动在 `_unhandled_input` 里叠加。
-	var pads := Input.get_connected_joypads()
-	if not pads.is_empty():
-		var look := Vector2(
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_X),
-			Input.get_joy_axis(pads[0], JOY_AXIS_RIGHT_Y))
-		if look.length() > 0.18:
-			_look_offset += look * delta * 1.6
-	_look_offset += GameInput.gyro_look_delta
+	var look: Vector2 = InputHub.look
+	if look.length() > 0.18:
+		_look_offset += look * delta * 1.6
+	_look_offset += InputHub.look_delta
 	_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 	_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 
@@ -257,7 +248,7 @@ func _load_car(path: String) -> bool:
 	_wheel_rest.clear()
 	_wheel_spin = 0.0
 	_spin_angle = 0.0
-	_touch_steer = 0.0
+	InputHub.set_touch_steer(0.0)
 	_look_offset = Vector2.ZERO
 
 	# KN5 的 `WHEEL_*` dummy 在 `AcCar.instantiate()` 后仍按原名保留。
@@ -337,9 +328,7 @@ func _on_import_button_pressed() -> void:
 	_garage_layer = layer
 	_hud.visible = false
 	_touch_overlay.visible = false
-	_touch_throttle = 0.0
-	_touch_brake = 0.0
-	_touch_steer = 0.0
+	InputHub.clear_touch()
 	if _touch_layer != null:
 		_touch_layer.visible = false
 	_import_button.disabled = true
@@ -381,9 +370,7 @@ func _on_settings_button_pressed() -> void:
 	_settings_layer = layer
 	_hud.visible = false
 	_touch_overlay.visible = false
-	_touch_throttle = 0.0
-	_touch_brake = 0.0
-	_touch_steer = 0.0
+	InputHub.clear_touch()
 	if _touch_layer != null:
 		_touch_layer.visible = false
 
@@ -539,19 +526,19 @@ func _on_camera_button_pressed() -> void:
 
 
 func _on_throttle_pressed() -> void:
-	_touch_throttle = 1.0
+	InputHub.set_touch_throttle(1.0)
 
 
 func _on_throttle_released() -> void:
-	_touch_throttle = 0.0
+	InputHub.set_touch_throttle(0.0)
 
 
 func _on_brake_pressed() -> void:
-	_touch_brake = 1.0
+	InputHub.set_touch_brake(1.0)
 
 
 func _on_brake_released() -> void:
-	_touch_brake = 0.0
+	InputHub.set_touch_brake(0.0)
 
 
 ## 触屏专用转向滑杆：叠在触摸踏板之上、HUD 之下，只在触屏且设置开启时创建。
@@ -608,10 +595,10 @@ func _build_touch_controls() -> void:
 	_touch_slider.value = 0.0
 	_touch_slider.custom_minimum_size = Vector2(0, 32)
 	_touch_slider.value_changed.connect(func(value: float) -> void:
-		_touch_steer = value)
+		InputHub.set_touch_steer(value))
 	_touch_slider.drag_ended.connect(func(changed: bool) -> void:
 		if changed:
 			_touch_slider.value = 0.0
-			_touch_steer = 0.0)
+			InputHub.set_touch_steer(0.0))
 	box.add_child(_touch_slider)
 

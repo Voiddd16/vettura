@@ -107,6 +107,16 @@ var _gyro_sensitivity := 1.0
 var _gyro_invert := false
 var _gyro_calibrated := false
 
+## 移动端传感器在 Godot 4.4 起默认关闭：不显式打开项目设置时
+## `Input.get_gravity()/get_gyroscope()` 恒为零向量，功能会「静默失效」。
+## 这两项就是 `project.godot` 的 `[input_devices]`（见 `sensors_configured()`）。
+const SENSOR_GRAVITY_SETTING := "input_devices/sensors/enable_gravity"
+const SENSOR_GYROSCOPE_SETTING := "input_devices/sensors/enable_gyroscope"
+## 传感器「开了却一直没数据」多久之后值得报一次警（启动时 iOS/Android 都会先给 0）。
+const GYRO_NO_DATA_WARN_SECONDS := 2.0
+var _gyro_no_data_time := 0.0
+var _gyro_no_data_warned := false
+
 ## 倾斜转向的四项手感参数（设置 → 输入 → 陀螺仪）。
 var _gyro_steer_speed := 1.0
 var _gyro_steer_sensitivity := 1.0
@@ -139,6 +149,8 @@ func _process(delta: float) -> void:
 		# 作为中位，避免一进游戏就被“倾斜”到满舵。
 		if _current_gravity().length_squared() > 0.5:
 			calibrate_gyro()
+		else:
+			_track_missing_sensor(delta)
 		_reset_tilt()
 		return
 
@@ -320,13 +332,10 @@ func hint_text() -> String:
 			return I18n.t("键盘：W/S 油门/刹车 · A/D 转向 · C 视角 · R 重置车辆 · G 车辆库 · Esc 设置 · F11 全屏")
 
 
+## 一次性震动脉冲。**出口统一在 `InputHub`**：它把事件脉冲与连续反馈合成一帧
+## 再交给硬件，所以"玩家关掉震动"对两者同时生效，不会出现一半听设置的情况。
 func vibrate(duration_s: float = 0.18, weak: float = 0.35, strong: float = 0.55) -> void:
-	if not bool(GameSettings.get_value("input", "vibration", true)):
-		return
-	for device in Input.get_connected_joypads():
-		Input.start_joy_vibration(device, weak, strong, duration_s)
-	if OS.has_feature("mobile"):
-		Input.vibrate_handheld(int(duration_s * 1000.0), clampf(strong, 0.0, 1.0))
+	InputHub.vibrate(duration_s, weak, strong)
 
 
 func _update_device(event: InputEvent) -> void:
@@ -652,9 +661,49 @@ func _add_ui_event_once(action: String, candidate: InputEvent) -> void:
 
 # ---------------------------------------------------------------- 陀螺仪
 
+## 移动端传感器是否在项目设置里被启用。Godot 4.4 起 `enable_gravity` /
+## `enable_gyroscope` 默认 false，关闭时读传感器只会拿到零向量（Debug 构建下
+## 引擎才打一条 `WARN_PRINT`），所以自己先问一句，别让 UI 谎报“可用”。
+## 这两个开关只在 Android 上有意义，桌面恒为“没有传感器”。
+static func sensors_configured() -> bool:
+	return bool(ProjectSettings.get_setting(SENSOR_GRAVITY_SETTING, false)) \
+			and bool(ProjectSettings.get_setting(SENSOR_GYROSCOPE_SETTING, false))
+
+
+## 本机是否有可用的移动端传感器（有开关、且确实开着）。
+static func mobile_sensors_available() -> bool:
+	return OS.has_feature("mobile") and sensors_configured()
+
+
+## 传感器“开关开了却一直没数据”是移动端最隐蔽的一种失效（设置漏配、
+## 或机型真的没有重力传感器）：不打日志的话玩家只看到“倾斜转向已启用”
+## 却毫无反应，也无从排查。只在移动端计时，且只报一次。
+func _track_missing_sensor(delta: float) -> void:
+	if not OS.has_feature("mobile"):
+		return
+	_gyro_no_data_time += delta
+	if _gyro_no_data_warned or _gyro_no_data_time < GYRO_NO_DATA_WARN_SECONDS:
+		return
+	_gyro_no_data_warned = true
+	Log.ui_warn("[game-input] 陀螺仪已启用，但 %.1f s 内没读到重力数据：确认 project.godot 的 %s / %s 为 true（本次构建的这两个开关是 %s / %s），或该机型没有重力传感器" % [
+			GYRO_NO_DATA_WARN_SECONDS,
+			SENSOR_GRAVITY_SETTING, SENSOR_GYROSCOPE_SETTING,
+			str(ProjectSettings.get_setting(SENSOR_GRAVITY_SETTING, false)),
+			str(ProjectSettings.get_setting(SENSOR_GYROSCOPE_SETTING, false))])
+
+
 func _init_gyro() -> void:
-	gyro_available = OS.has_feature("mobile")
+	# 别再用 `OS.has_feature("mobile")` 直接当“有陀螺仪”：Android 的传感器
+	# 默认是关的，漏了项目设置就等于宣称可用但永远读不到数据。
+	gyro_available = false
 	_gyro_device = -1
+	_gyro_no_data_time = 0.0
+	_gyro_no_data_warned = false
+	if mobile_sensors_available():
+		gyro_available = true
+	elif OS.has_feature("mobile"):
+		Log.ui_warn("[game-input] 移动端传感器未启用（%s / %s），倾斜转向与体感视角会完全失效" % [
+				SENSOR_GRAVITY_SETTING, SENSOR_GYROSCOPE_SETTING])
 	for device in Input.get_connected_joypads():
 		_enable_joy_motion(device)
 	_gyro_sensitivity = clampf(float(GameSettings.get_value("input", "gyro_sensitivity", 1.0)),
@@ -689,7 +738,7 @@ func _on_joy_connection_changed(device: int, connected: bool) -> void:
 	if connected:
 		_enable_joy_motion(device)
 	else:
-		gyro_available = OS.has_feature("mobile")
+		gyro_available = mobile_sensors_available()
 		for pad in Input.get_connected_joypads():
 			_enable_joy_motion(pad)
 	if not gyro_available:
@@ -704,6 +753,8 @@ func _on_settings_changed(section: String, key: String, value: Variant) -> void:
 		"gyro_enabled":
 			gyro_enabled = bool(value) and gyro_available
 			_gyro_calibrated = false
+			_gyro_no_data_time = 0.0
+			_gyro_no_data_warned = false
 			_reset_tilt()
 			gyro_changed.emit(gyro_available, gyro_enabled)
 		"gyro_steer_enabled":
@@ -767,6 +818,7 @@ func calibrate_gyro() -> bool:
 	_gyro_bias = _current_gyro()
 	_gyro_gravity_zero = gravity.normalized()
 	_gyro_last = _gyro_bias
+	_gyro_no_data_time = 0.0
 	_reset_tilt()
 	_gyro_calibrated = true
 	return true
@@ -777,6 +829,9 @@ func set_gyro_enabled(enabled: bool) -> void:
 	GameSettings.set_value("input", "gyro_enabled", enabled)
 	gyro_changed.emit(gyro_available, gyro_enabled)
 	if gyro_enabled:
+		# 重新打开等于重新等数据：让「读不到传感器」的告警可以再报一次。
+		_gyro_no_data_time = 0.0
+		_gyro_no_data_warned = false
 		calibrate_gyro()
 	else:
 		_reset_tilt()

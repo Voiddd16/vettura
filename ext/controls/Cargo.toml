@@ -1,0 +1,26 @@
+[package]
+name = "vettura-ext-controls"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+authors = ["Vettura contributors"]
+publish = false
+description = "Vettura controls GDExtension: the ControlHub bridge that routes every driver input and every feedback output through vettura-controls"
+
+# 独立工程：本 crate 自己就是 workspace 根。
+[workspace]
+
+[lib]
+name = "vettura_ext_controls"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+godot = { version = "0.5.5", features = ["api-4-7", "register-docs"] }
+vettura-controls = { path = "../../controls" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
