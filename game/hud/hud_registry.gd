@@ -6,7 +6,7 @@ extends RefCounted
 ##   `set_drive_input(t, b, s)` / `start_countdown(s)` / `countdown_active()`；
 ## - `assets`：运行必需的资源（缺一个就视为不可用，例如 GT7 的字体/贴图）。
 ##
-## 构建脚本 `scripts/hud_build.py` 会把本次构建包含的风格写进
+## 构建脚本 `scripts/build/hud_build.py` 会把本次构建包含的风格写进
 ## `build_manifest.cfg`（gitignore）；没有该文件时（编辑器首次运行）按资源
 ## 是否存在自动判断。
 
