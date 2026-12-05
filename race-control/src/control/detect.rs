@@ -221,11 +221,6 @@ fn off_track(ctx: &DetectCtx<'_>, id: &str, event: &EventRules, hits: &mut Vec<H
         let Some(frame) = ctx.frame.car(*car) else {
             continue;
         };
-        // `zones = "authored"` 只在赛道标注过的区间里判；赛道没数据时
-        // `RaceSession::new` 会拒绝开局，不会走到这里。
-        if event.detect.zones == Some(crate::ruleset::LimitZones::Authored) && !frame.limit_zone {
-            continue;
-        }
         let (end_tick, end_progress) = off
             .exit
             .unwrap_or((ctx.tick, frame.progress_m.max(off.entry_progress_m)));

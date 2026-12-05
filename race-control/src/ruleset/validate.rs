@@ -141,7 +141,7 @@ fn detect_fields(kind: DetectKind) -> (&'static [&'static str], &'static [&'stat
     match kind {
         DetectKind::Stopped => (&["speed_mps", "min_s"], &["speed_mps", "min_s"]),
         DetectKind::Impact => (&["severity_at_least", "hold_s"], &["severity_at_least"]),
-        DetectKind::OffTrack => (&["min_s", "zones", "advantage_s"], &["min_s"]),
+        DetectKind::OffTrack => (&["min_s", "advantage_s"], &["min_s"]),
         DetectKind::YellowSustained => (&["min_s"], &["min_s"]),
         DetectKind::DoubleYellowSustained => (&["min_s"], &["min_s"]),
         DetectKind::SectorsWithHazard => (&["count"], &["count"]),
@@ -164,7 +164,7 @@ fn check_detect(issues: &mut Vec<RuleIssue>, id: &str, event: &EventRules) {
     let base = format!("event[{id}].detect");
     let (allowed, required) = detect_fields(detect.kind);
 
-    let provided: [(&str, bool); 15] = [
+    let provided: [(&str, bool); 14] = [
         ("speed_mps", detect.speed_mps.is_some()),
         ("min_s", detect.min_s.is_some()),
         ("severity_at_least", detect.severity_at_least.is_some()),
@@ -176,7 +176,6 @@ fn check_detect(issues: &mut Vec<RuleIssue>, id: &str, event: &EventRules) {
         ("fault", detect.fault.is_some()),
         ("moved_m", detect.moved_m.is_some()),
         ("count", detect.count.is_some()),
-        ("zones", detect.zones.is_some()),
         ("advantage_s", detect.advantage_s.is_some()),
         ("blocking_s", detect.blocking_s.is_some()),
         ("script", detect.script.is_some()),

@@ -183,7 +183,6 @@ fn cruising(car: CarId) -> CarFrame {
         pit_progress: 0.0,
         sector: 0,
         retired: false,
-        limit_zone: true,
     }
 }
 

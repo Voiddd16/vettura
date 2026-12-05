@@ -10,7 +10,7 @@
 
 schema = 1
 id = "weekend-cup"
-revision = 3
+revision = 4
 name = "周末杯 GT 冲刺赛"
 
 [clock]
@@ -62,7 +62,6 @@ name = "四轮出界"
 kind = "off_track"
 min_s = 0.20                     # 业余组手抖多，比 F1 的 0.12 宽松
 advantage_s = 0.40               # 净收益 0.4 s 以上才认定得利
-zones = "all"                    # 这条赛道没做白线标注，全程判
 
 # 排位赛：出界就删圈时。业余组的排位榜本来就只是圈速榜，
 # 罚时没有意义（也没有进站服刑环节）。

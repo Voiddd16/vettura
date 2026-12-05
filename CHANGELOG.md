@@ -14,11 +14,10 @@
   临时 `.fsb` 由 `TempFiles::drop` 删除；半路失败不会静默占声道/留垃圾。
 - **赛会时钟与 tick 同步**：补 tick 上限 8 的同时 clamp `dt`，卡顿后
   `elapsed_s` 不再跑到 tick 前面。
-- **authored 限界区间真正可用**：赛道用 `<layout>/data/limit_zones.ini` 的
-  `[ZONE_n] IN/OUT`（圈内归一化位置）声明「白线区」，`RaceSession` 按
-  `along_m` 查表填 `limit_zone`；赛道没有分区文件时，启用 `zones="authored"`
-  会**开局直接报错**，不再静默按全圈处理。`f1-2026` 预设改回 `zones="all"`，
-  想用分区判罚的赛道补了文件再切 `authored`。
+- **移除限界分区（`zones` / `authored`）**：出界一律按赛道边界判。原来的
+  `authored` 没有数据来源、静默等价于全程，留着只会误导。删掉 `LimitZones`、
+  `DetectRules.zones`、`CarFrame.limit_zone`、`limit_zones.ini` 解析与校验；
+  各预设 `revision` +1。
 - **并排/接触判定用真实车宽**：`VehicleBody` 从 `VehicleSpec::chassis_half_extents`
   取半宽，经 `Sample.half_width_m` 传给赛会，替代写死的 1.0 m。
 - **`setup.ini` 过滤非有限值**：`MIN`/`MAX`/`STEP` 为 NaN 时跳过该项，避免

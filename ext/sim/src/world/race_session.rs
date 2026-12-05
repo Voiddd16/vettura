@@ -14,7 +14,7 @@
 
 use godot::prelude::*;
 use vettura_race_control::{
-    CarFrame, CarId, Contact, EventKind, FlagKind, LimitZones, PenaltyStatus, RaceControl,
+    CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyStatus, RaceControl,
     RaceEvent, RaceView, RuleSet, SessionClass, SessionConfig, SessionPhase, TickFrame,
 };
 
@@ -156,8 +156,6 @@ pub(super) struct RaceSession {
     elapsed_s: f32,
     length_m: f32,
     sector_count: u8,
-    /// 赛道的「白线区」；空表示全圈都判（或该赛规不用 authored）。
-    limit_zones: Vec<(f32, f32)>,
     /// 每车已完成圈数与上一帧的圈内位置，用于跨圈检测。
     laps: Vec<u32>,
     prev_along: Vec<f32>,
@@ -197,25 +195,11 @@ impl RaceSession {
         length_m: f32,
         sector_count: u8,
         start: StartConfig,
-        // 赛道的「白线区」（圈内归一化区间）；空表示赛道没有 `limit_zones.ini`。
-        limit_zones: Vec<(f32, f32)>,
     ) -> Result<Self, String> {
         // 走包感知的加载器：`config/rulesets/<id>/` 里的 `.lua` 会挂到
         // `RuleSet::scripts` 上，并因此进入摘要。
         let rules = super::ruleset::load(ruleset_id)?;
         let hz = rules.clock.tick_hz.max(1);
-        // `zones = "authored"` 必须有赛道分区数据；没有就拒绝开局，而不是
-        // 悄悄按全圈处理。加数据的方法见 track 的 `limit_zones.ini`。
-        let uses_authored_zones = rules
-            .events
-            .values()
-            .any(|event| event.enabled && event.detect.zones == Some(LimitZones::Authored));
-        if uses_authored_zones && limit_zones.is_empty() {
-            return Err(format!(
-                "赛规 {ruleset_id} 使用 zones=\"authored\"，但赛道没有 \
-                 <layout>/data/limit_zones.ini；请补分区文件或把 zones 改成 \"all\""
-            ));
-        }
         let control = RaceControl::new(rules.clone(), config).map_err(|error| error.to_string())?;
         Ok(Self {
             control,
@@ -228,7 +212,6 @@ impl RaceSession {
             elapsed_s: 0.0,
             length_m: length_m.max(1.0),
             sector_count: sector_count.max(1),
-            limit_zones,
             reported_script_failures: 0,
             laps: vec![0; car_count],
             prev_along: vec![0.0; car_count],
@@ -596,13 +579,6 @@ impl RaceSession {
         let lap = self.laps.get(index).copied().unwrap_or(0);
         let sector = ((sample.along_m / self.length_m) * f32::from(self.sector_count))
             .clamp(0.0, f32::from(self.sector_count) - 1.0) as u8;
-        // 圈内归一化位置：白线区按这个查表。
-        let lap_fraction = (sample.along_m / self.length_m).rem_euclid(1.0);
-        let limit_zone = self.limit_zones.is_empty()
-            || self
-                .limit_zones
-                .iter()
-                .any(|(start, end)| lap_fraction >= *start && lap_fraction <= *end);
 
         CarFrame {
             car: index as CarId,
@@ -622,7 +598,6 @@ impl RaceSession {
             pit_progress: f64::from(sample.pit_progress.unwrap_or(0.0)),
             sector,
             retired: false,
-            limit_zone,
         }
     }
 

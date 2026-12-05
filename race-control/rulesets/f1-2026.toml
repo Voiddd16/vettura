@@ -6,7 +6,7 @@
 
 schema = 1
 id = "f1-2026"
-revision = 3
+revision = 4
 name = "Formula 1 2026"
 
 [clock]
@@ -128,7 +128,6 @@ name = "四轮出界（白线区）"
 kind = "off_track"
 min_s = 0.12
 advantage_s = 0.25
-zones = "all"
 
 # 排位/练习：出界即删圈时。这是 F1 的真实口径——排位赛不看「有没有得利」，
 # 四轮越过白线、哪怕只是跑宽了一点，那一圈就不算数。

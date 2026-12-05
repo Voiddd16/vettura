@@ -38,7 +38,7 @@ pub use penalty::{ParsePenaltyError, PenaltyKind, PenaltyLedger, PenaltyStatus, 
 pub use script::{INSTRUCTION_BUDGET, ScriptCtx, ScriptHost, uses_scripts};
 pub use ruleset::{
     ClassificationMode, ClockRules, Condition, DetectKind, DetectRules, Effect, EventRules,
-    FaultKind, FlagKind, LimitZones, OrderKind, PRESETS, PenaltyRules, PenaltyServingRules,
+    FaultKind, FlagKind, OrderKind, PRESETS, PenaltyRules, PenaltyServingRules,
     PhaseKind, PitRules, Preset, ResultRules, RuleIssue, RuleSet, RulesetError, RulesetStamp,
     SCHEMA_VERSION, ScopeRules, SessionClass, SessionKind, StageRules, preset, preset_ids,
 };

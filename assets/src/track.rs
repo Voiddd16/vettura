@@ -461,8 +461,6 @@ pub struct TrackModule {
     collider: Option<TrackCollider>,
     /// Timed sectors from this layout's `sections.ini`, in lap order.
     sections: Vec<TrackSection>,
-    /// 「白线区」：只有这些圈内区间才判出界（赛规 `zones = "authored"`）。
-    limit_zones: Vec<LimitZone>,
     /// Track-evolution settings from `groove.ini`, when the track ships one.
     groove: Option<GrooveSettings>,
 }
@@ -726,12 +724,6 @@ impl TrackModule {
             surface_index,
         });
 
-        // 「白线区」是可选的：没有文件就是空表，赛规用 `authored` 时由调用方报错。
-        let limit_zones = find_limit_zones_ini(root, layout.as_deref())
-            .and_then(|path| read_text(&path).ok())
-            .map(|text| parse_limit_zones_ini(&text))
-            .unwrap_or_default();
-
         tracing::info!(
             models = models.len(),
             surfaces = surfaces.len(),
@@ -750,7 +742,6 @@ impl TrackModule {
             surface_map,
             collider,
             sections,
-            limit_zones,
             groove,
         })
     }
@@ -875,14 +866,6 @@ impl TrackModule {
     /// untimed sector (see [`vettura_world::LapTimer`]).
     pub fn sections(&self) -> &[TrackSection] {
         &self.sections
-    }
-
-    /// 「白线区」：只有这些圈内区间才判出界（赛规 `zones = "authored"`）。
-    ///
-    /// 空表表示赛道没有 `<layout>/data/limit_zones.ini`；此时使用 `authored`
-    /// 的赛规会在开局时报错（见 `RaceSession::new`），不会静默按全圈处理。
-    pub fn limit_zones(&self) -> &[LimitZone] {
-        &self.limit_zones
     }
 
     /// Lap and sector timer for the racing line of this track.
@@ -1192,74 +1175,6 @@ fn find_groove_ini(root: &Path, layout: Option<&str>) -> Option<PathBuf> {
         return Some(path);
     }
     None
-}
-
-/// 一个「白线区」：圈内归一化位置区间，只有落在区间里的出界才判罚。
-///
-/// 由赛道自己的 `<layout>/data/limit_zones.ini` 提供（见
-/// [`parse_limit_zones_ini`]）。没有这个文件的赛道没有分区概念，使用
-/// `zones = "authored"` 的赛规会在开局时报错，而不是悄悄按全圈处理。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LimitZone {
-    pub in_fraction: f32,
-    pub out_fraction: f32,
-}
-
-/// Parse all `[ZONE_n]` sections of a track's `data/limit_zones.ini`.
-///
-/// ```ini
-/// [ZONE_1]
-/// IN=0.120
-/// OUT=0.185
-/// TEXT=Turn 4 exit
-/// ```
-///
-/// `IN`/`OUT` 是圈内归一化位置（0..1），可以跨过起终点（`IN > OUT`），
-/// 此时按两段处理。缺值或零长度区间直接跳过。
-pub fn parse_limit_zones_ini(text: &str) -> Vec<LimitZone> {
-    let ini = Ini::parse(text);
-    let mut zones = Vec::new();
-    for section in &ini.sections {
-        let Some(start) = section.get_f32("IN").filter(|value| value.is_finite()) else {
-            continue;
-        };
-        let Some(end) = section.get_f32("OUT").filter(|value| value.is_finite()) else {
-            continue;
-        };
-        let (start, end) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
-        if (end - start).abs() < 1.0e-5 {
-            continue;
-        }
-        if start < end {
-            zones.push(LimitZone {
-                in_fraction: start,
-                out_fraction: end,
-            });
-        } else {
-            // 跨起点：拆成 [start, 1] 与 [0, end]。
-            zones.push(LimitZone {
-                in_fraction: start,
-                out_fraction: 1.0,
-            });
-            zones.push(LimitZone {
-                in_fraction: 0.0,
-                out_fraction: end,
-            });
-        }
-    }
-    zones.sort_by(|a, b| a.in_fraction.total_cmp(&b.in_fraction));
-    zones
-}
-
-fn find_limit_zones_ini(root: &Path, layout: Option<&str>) -> Option<PathBuf> {
-    if let Some(layout) = layout {
-        let path = root.join(layout).join("data").join("limit_zones.ini");
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let path = root.join("data").join("limit_zones.ini");
-    path.is_file().then_some(path)
 }
 
 fn find_sections_ini(root: &Path, layout: Option<&str>) -> Option<PathBuf> {
@@ -1631,43 +1546,6 @@ IS_VALID_TRACK=1
         let triangles =
             collect_collider_triangles(&kn5, Mat4::IDENTITY, SurfaceId::ASPHALT, false, |_| None);
         assert_eq!(triangles.len(), 2, "only `1`-prefixed nodes are physical");
-    }
-
-    #[test]
-    fn parses_limit_zones_and_wraps_start_finish() {
-        let zones = parse_limit_zones_ini(
-            r#"
-[ZONE_1]
-IN=0.10
-OUT=0.20
-TEXT=Turn 4 exit
-
-[ZONE_2]
-IN=0.95
-OUT=0.05
-
-[ZONE_3]
-IN=0.5
-OUT=0.5
-"#,
-        );
-        assert_eq!(
-            zones,
-            vec![
-                LimitZone {
-                    in_fraction: 0.0,
-                    out_fraction: 0.05
-                },
-                LimitZone {
-                    in_fraction: 0.10,
-                    out_fraction: 0.20
-                },
-                LimitZone {
-                    in_fraction: 0.95,
-                    out_fraction: 1.0
-                },
-            ]
-        );
     }
 
     #[test]

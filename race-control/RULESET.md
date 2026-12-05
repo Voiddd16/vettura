@@ -160,7 +160,7 @@ ladder = ["warning", "time:5", "time:10"]
 | --- | --- | --- | --- |
 | `stopped` | `speed_mps`, `min_s` | — | 低于速度并持续 |
 | `impact` | `severity_at_least` | `hold_s` | 重撞（严重度 0..1） |
-| `off_track` | `min_s` | `zones`, `advantage_s` | 四轮出界；`advantage_s` 给 `gained_time` 用 |
+| `off_track` | `min_s` | `advantage_s` | 四轮出界；`advantage_s` 给 `gained_time` 用 |
 | `yellow_sustained` | `min_s` | — | 黄旗持续 |
 | `double_yellow_sustained` | `min_s` | — | 双黄持续 |
 | `sectors_with_hazard` | `count` | — | 同时有事故的区段数（判据：该区有车停住，`< 4 m/s`，不含维修区与退赛车） |
@@ -171,8 +171,6 @@ ladder = ["warning", "time:5", "time:10"]
 | `moved_before_start` | `moved_m` | — | 发车前移动 |
 | `retirements_at_least` | `count` | — | 退赛数达到阈值 |
 | `lua` | `script` | — | 自定义判定（Lua 逃生舱，见 §3.1） |
-
-`zones`：`"all"`（全程）或 `"authored"`（只用赛道标注区间）。
 
 
 ### 3.1 `kind = "lua"`：自定义判定
@@ -237,20 +235,6 @@ end
 
 不选"脚本出错就跳过这一条判定"：那样判罚会静默消失，玩家看到的是"规则莫名其妙
 不生效"，而且只在比赛中暴露。
-
-`"authored"` 读的是 `CarFrame.limit_zone`，由 `ext/sim` 按赛道的
-`<layout>/data/limit_zones.ini` 填：
-
-```ini
-[ZONE_1]
-IN=0.120       ; 圈内归一化位置 0..1
-OUT=0.185
-TEXT=Turn 4 exit
-```
-
-`IN > OUT` 表示跨起终点，会被拆成两段。赛道没有这个文件时，必须是 `"all"`；
-用 `"authored"` 会在开局时直接失败并给出这条提示（**不会**默默退化成全程或
-不判，判罚口径不能靠猜）。
 
 ### `[event.stage.scope]`：作用域
 

@@ -688,6 +688,6 @@ end
     #[test]
     fn preset_digest_is_stable() {
         let gt3 = crate::ruleset::preset("gt3").expect("内置 gt3");
-        assert_eq!(gt3.digest(), 0xf07c_9e4f_1a3a_d3e1);
+        assert_eq!(gt3.digest(), 0x5b07_613d_2513_e55a);
     }
 }

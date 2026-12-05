@@ -369,7 +369,7 @@ name = "四轮出界且得利"
 kind = "off_track"
 min_s = 0.12
 advantage_s = 0.25
-zones = "authored"
+# zones 已废弃：出界一律按赛道边界判（见 RULESET.md）
 [[event.track-limits.stage]]
 [event.track-limits.stage.when]
 all = ["gained_time"]

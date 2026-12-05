@@ -505,15 +505,6 @@ impl WorldBody {
             .lap_timer
             .as_ref()
             .map_or(1u32, |timer| timer.sector_count().max(1) as u32);
-        // 「白线区」来自赛道自己的 limit_zones.ini；没有就交空表，由
-        // RaceSession 在赛规使用 authored 时拒绝开局。
-        let limit_zones = self.track.as_ref().map_or_else(Vec::new, |track| {
-            track
-                .limit_zones()
-                .iter()
-                .map(|zone| (zone.in_fraction, zone.out_fraction))
-                .collect()
-        });
         let mut race = match RaceSession::new(
             ruleset,
             config,
@@ -526,7 +517,6 @@ impl WorldBody {
                 lights_delay_s,
                 setup_lock,
             },
-            limit_zones,
         ) {
             Ok(race) => race,
             Err(error) => {

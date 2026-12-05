@@ -7,7 +7,7 @@
 
 schema = 1
 id = "gt3"
-revision = 3
+revision = 4
 name = "GT3"
 
 [clock]
@@ -129,7 +129,6 @@ name = "四轮出界"
 kind = "off_track"
 min_s = 0.15
 advantage_s = 0.30
-zones = "all"
 
 # 排位/练习：四轮出界就删掉这一圈，不看有没有得利，也不罚时。
 # 排位赛的名次就是圈速榜，删圈比罚时更直接，也更接近真实赛规。

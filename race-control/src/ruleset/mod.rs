@@ -480,8 +480,6 @@ pub struct DetectRules {
     pub moved_m: Option<f64>,
     /// `sectors_with_hazard` / `retirements_at_least`：数量。
     pub count: Option<u32>,
-    /// `off_track`：判定区域。
-    pub zones: Option<LimitZones>,
     /// `off_track`：判定 `gained_time` 的净收益阈值，秒。
     pub advantage_s: Option<f64>,
     /// `car_behind_within`：判定 `blocking_long` 的持续时长，秒。
@@ -538,16 +536,6 @@ pub enum FaultKind {
     Sideswipe,
     /// 四轮出界后返回赛道撞人：返回方全责。
     Rejoin,
-}
-
-/// 赛道边界的判定区域。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LimitZones {
-    /// 全程判定。
-    All,
-    /// 只用赛道文件标注的区间。
-    Authored,
 }
 
 /// 一个阶段：判定条件 + 结果。

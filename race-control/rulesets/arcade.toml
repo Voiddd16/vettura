@@ -8,7 +8,7 @@
 
 schema = 1
 id = "arcade"
-revision = 3
+revision = 4
 name = "Arcade · 只提示不罚时"
 
 [clock]
@@ -85,7 +85,6 @@ name = "四轮出界（只提示）"
 [event.track-limits.detect]
 kind = "off_track"
 min_s = 0.25
-zones = "all"
 [[event.track-limits.stage]]
 [event.track-limits.stage.scope]
 session = ["race", "sprint"]

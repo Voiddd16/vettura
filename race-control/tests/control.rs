@@ -503,48 +503,6 @@ fn yellow_escalates_to_double_yellow_then_vsc_and_back() {
 }
 
 #[test]
-fn authored_zones_only_judge_marked_sections() {
-    // 预设本身用 `all`（多数赛道没有分区数据）；这里显式改成 authored 来测
-    // 「只判标注区间」这条路径。
-    let mut rules = RuleSet::preset("f1-2026").expect("f1-2026 预设");
-    rules
-        .events
-        .get_mut("track-limits")
-        .expect("事件存在")
-        .detect
-        .zones = Some(vettura_race_control::LimitZones::Authored);
-
-    let scenario = |marked: bool| {
-        let mut control =
-            RaceControl::new(rules.clone(), SessionConfig::default()).expect("规则集合法");
-        let mut ego = car(0);
-        let mut tick = 0;
-        for _ in 0..(HZ * 2) {
-            ego.speed_mps = 30.0;
-            ego.progress_m += 30.0 / f64::from(HZ);
-            control.update(&frame(tick, vec![ego.clone()]));
-            tick += 1;
-        }
-        for _ in 0..(HZ / 2) {
-            ego.speed_mps = 80.0;
-            ego.wheels_off = 4;
-            ego.limit_zone = marked;
-            ego.progress_m += 80.0 / f64::from(HZ);
-            control.update(&frame(tick, vec![ego.clone()]));
-            tick += 1;
-        }
-        penalties(&control, 0)
-    };
-
-    assert!(scenario(false).is_empty(), "没标注的区段不该判赛道边界");
-    assert_eq!(
-        scenario(true),
-        vec![PenaltyKind::Warning],
-        "标注区内的切弯要判"
-    );
-}
-
-#[test]
 fn apply_at_finish_false_keeps_the_crossing_order() {
     let mut rules = RuleSet::preset("gt3").expect("gt3 预设");
     rules.penalty.serving.apply_at_finish = false;
