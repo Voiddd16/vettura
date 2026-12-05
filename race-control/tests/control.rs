@@ -504,11 +504,15 @@ fn yellow_escalates_to_double_yellow_then_vsc_and_back() {
 
 #[test]
 fn authored_zones_only_judge_marked_sections() {
-    let rules = RuleSet::preset("f1-2026").expect("f1-2026 预设");
-    assert_eq!(
-        rules.event("track-limits").expect("事件存在").detect.zones,
-        Some(vettura_race_control::LimitZones::Authored)
-    );
+    // 预设本身用 `all`（多数赛道没有分区数据）；这里显式改成 authored 来测
+    // 「只判标注区间」这条路径。
+    let mut rules = RuleSet::preset("f1-2026").expect("f1-2026 预设");
+    rules
+        .events
+        .get_mut("track-limits")
+        .expect("事件存在")
+        .detect
+        .zones = Some(vettura_race_control::LimitZones::Authored);
 
     let scenario = |marked: bool| {
         let mut control =

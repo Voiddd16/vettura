@@ -174,6 +174,7 @@ ladder = ["warning", "time:5", "time:10"]
 
 `zones`：`"all"`（全程）或 `"authored"`（只用赛道标注区间）。
 
+
 ### 3.1 `kind = "lua"`：自定义判定
 
 固定词表表达不了的判定（带状态、任意组合条件）可以用 Lua 写，但**只替换
@@ -237,8 +238,19 @@ end
 不选"脚本出错就跳过这一条判定"：那样判罚会静默消失，玩家看到的是"规则莫名其妙
 不生效"，而且只在比赛中暴露。
 
-`"authored"` 读的是 `CarFrame.limit_zone`：调用方按赛道数据填「这里是不是白线区」。
-调用方没提供时该字段默认 `true`，等价于全程判——**缺数据不会变成一律不判**。
+`"authored"` 读的是 `CarFrame.limit_zone`，由 `ext/sim` 按赛道的
+`<layout>/data/limit_zones.ini` 填：
+
+```ini
+[ZONE_1]
+IN=0.120       ; 圈内归一化位置 0..1
+OUT=0.185
+TEXT=Turn 4 exit
+```
+
+`IN > OUT` 表示跨起终点，会被拆成两段。赛道没有这个文件时，必须是 `"all"`；
+用 `"authored"` 会在开局时直接失败并给出这条提示（**不会**默默退化成全程或
+不判，判罚口径不能靠猜）。
 
 ### `[event.stage.scope]`：作用域
 

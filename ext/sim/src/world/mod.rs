@@ -505,6 +505,15 @@ impl WorldBody {
             .lap_timer
             .as_ref()
             .map_or(1u32, |timer| timer.sector_count().max(1) as u32);
+        // 「白线区」来自赛道自己的 limit_zones.ini；没有就交空表，由
+        // RaceSession 在赛规使用 authored 时拒绝开局。
+        let limit_zones = self.track.as_ref().map_or_else(Vec::new, |track| {
+            track
+                .limit_zones()
+                .iter()
+                .map(|zone| (zone.in_fraction, zone.out_fraction))
+                .collect()
+        });
         let mut race = match RaceSession::new(
             ruleset,
             config,
@@ -517,6 +526,7 @@ impl WorldBody {
                 lights_delay_s,
                 setup_lock,
             },
+            limit_zones,
         ) {
             Ok(race) => race,
             Err(error) => {
@@ -1301,6 +1311,7 @@ impl WorldBody {
                     position,
                     forward,
                     speed_mps: snapshot.speed_mps,
+                    half_width_m: self.vehicles[index].bind().body_half_width(),
                     along_m: along,
                     lateral_m: lateral,
                     wheels_off,
@@ -1841,6 +1852,8 @@ impl WorldBody {
         let redline_rpm = spec.engine.redline_rpm;
         let ideal_pressure_psi = spec.tyres.ideal_pressure_psi;
         let optimal_tyre_c = spec.tyres.thermal.optimal_c;
+        // 车身半宽：赛会的并排/接触判定按真实车宽，而不是写死 1 m。
+        let body_half_width = spec.chassis_half_extents().0;
         let handle = {
             let world = self.world.as_mut()?;
             match world.add_vehicle(spec, pose) {
@@ -1883,6 +1896,7 @@ impl WorldBody {
             bound.set_car_path(car_path);
             bound.set_redline_rpm(redline_rpm);
             bound.set_tyre_reference(ideal_pressure_psi, optimal_tyre_c);
+            bound.set_body_half_width(body_half_width);
         }
 
         if self.primary.is_none() {

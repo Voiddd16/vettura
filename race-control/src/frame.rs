@@ -40,7 +40,10 @@ pub struct CarFrame {
     /// 赛道分段编号，用于「多个区段同时有事故」。
     pub sector: u8,
     pub retired: bool,
-    /// 当前位置是否在**赛规标注的判罚区间**内（`zones = "authored"` 时才看它）。
+    /// 当前位置是否在赛道的「白线区」内（`zones = "authored"` 时才看它）。
+    ///
+    /// 由调用方按 `<layout>/data/limit_zones.ini` 填；没有分区数据的赛道
+    /// 不允许使用 `authored`。
     ///
     /// 赛道没标注时调用方保持默认 `true`，等价于「全程判」——不会因为缺数据
     /// 变成「一律不判」。

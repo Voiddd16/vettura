@@ -21,12 +21,6 @@ use vettura_race_control::{
 /// 格旗之后等多久才结算。给 HUD 显示 CHEQUERED 的时间，也给最后一台车冲线的余量。
 const SETTLE_S: f32 = 5.0;
 
-/// 并排判定用的车辆半宽（米）。
-///
-/// 车辆宽度还没接进 `Sample`（world 侧拿不到 spec 的 `chassis_half_extents`），
-/// 先用 GT3 量级近似；F1 / 卡丁车会偏大，判"并排接触"时更宽松。
-const DEFAULT_CAR_HALF_WIDTH_M: f64 = 1.0;
-
 /// 起步方式。与编队圈正交，判罚口径由 `SessionConfig.standing_start` 决定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartMode {
@@ -104,6 +98,8 @@ pub(super) struct Sample {
     pub position: glam::Vec3,
     pub forward: glam::Vec3,
     pub speed_mps: f32,
+    /// 车身半宽（米），并排/接触判定用。
+    pub half_width_m: f32,
     /// 沿 AI 线的位置（米，圈内）。
     pub along_m: f32,
     /// 相对中心线的横向偏移（米）。
@@ -124,6 +120,7 @@ impl Sample {
             position: glam::Vec3::ZERO,
             forward: glam::Vec3::new(0.0, 0.0, -1.0),
             speed_mps: 0.0,
+            half_width_m: 1.0,
             along_m: 0.0,
             lateral_m: 0.0,
             wheels_off: 0,
@@ -159,6 +156,8 @@ pub(super) struct RaceSession {
     elapsed_s: f32,
     length_m: f32,
     sector_count: u8,
+    /// 赛道的「白线区」；空表示全圈都判（或该赛规不用 authored）。
+    limit_zones: Vec<(f32, f32)>,
     /// 每车已完成圈数与上一帧的圈内位置，用于跨圈检测。
     laps: Vec<u32>,
     prev_along: Vec<f32>,
@@ -198,24 +197,24 @@ impl RaceSession {
         length_m: f32,
         sector_count: u8,
         start: StartConfig,
+        // 赛道的「白线区」（圈内归一化区间）；空表示赛道没有 `limit_zones.ini`。
+        limit_zones: Vec<(f32, f32)>,
     ) -> Result<Self, String> {
         // 走包感知的加载器：`config/rulesets/<id>/` 里的 `.lua` 会挂到
         // `RuleSet::scripts` 上，并因此进入摘要。
         let rules = super::ruleset::load(ruleset_id)?;
         let hz = rules.clock.tick_hz.max(1);
-        // 赛道目前没有提供「赛规标注的判罚区间」数据，`zones = "authored"` 只能
-        // 按整圈都算区间内处理（`limit_zone` 恒 true）。这会比原意更宽，必须让
-        // 人知道，不能静默。
-        if rules
+        // `zones = "authored"` 必须有赛道分区数据；没有就拒绝开局，而不是
+        // 悄悄按全圈处理。加数据的方法见 track 的 `limit_zones.ini`。
+        let uses_authored_zones = rules
             .events
             .values()
-            .any(|event| event.enabled && event.detect.zones == Some(LimitZones::Authored))
-        {
-            tracing::warn!(
-                target: "vettura_race_control",
-                ruleset = %ruleset_id,
-                "ruleset 使用 authored 限界区间，但赛道没有分区数据：按全圈生效"
-            );
+            .any(|event| event.enabled && event.detect.zones == Some(LimitZones::Authored));
+        if uses_authored_zones && limit_zones.is_empty() {
+            return Err(format!(
+                "赛规 {ruleset_id} 使用 zones=\"authored\"，但赛道没有 \
+                 <layout>/data/limit_zones.ini；请补分区文件或把 zones 改成 \"all\""
+            ));
         }
         let control = RaceControl::new(rules.clone(), config).map_err(|error| error.to_string())?;
         Ok(Self {
@@ -229,6 +228,7 @@ impl RaceSession {
             elapsed_s: 0.0,
             length_m: length_m.max(1.0),
             sector_count: sector_count.max(1),
+            limit_zones,
             reported_script_failures: 0,
             laps: vec![0; car_count],
             prev_along: vec![0.0; car_count],
@@ -596,6 +596,13 @@ impl RaceSession {
         let lap = self.laps.get(index).copied().unwrap_or(0);
         let sector = ((sample.along_m / self.length_m) * f32::from(self.sector_count))
             .clamp(0.0, f32::from(self.sector_count) - 1.0) as u8;
+        // 圈内归一化位置：白线区按这个查表。
+        let lap_fraction = (sample.along_m / self.length_m).rem_euclid(1.0);
+        let limit_zone = self.limit_zones.is_empty()
+            || self
+                .limit_zones
+                .iter()
+                .any(|(start, end)| lap_fraction >= *start && lap_fraction <= *end);
 
         CarFrame {
             car: index as CarId,
@@ -609,15 +616,13 @@ impl RaceSession {
             forward: [f64::from(sample.forward.x), f64::from(sample.forward.z)],
             speed_mps: f64::from(sample.speed_mps),
             lateral_m: f64::from(sample.lateral_m),
-            half_width_m: DEFAULT_CAR_HALF_WIDTH_M,
+            half_width_m: f64::from(sample.half_width_m.clamp(0.4, 2.0)),
             wheels_off: sample.wheels_off,
             in_pit: sample.pit_progress.is_some(),
             pit_progress: f64::from(sample.pit_progress.unwrap_or(0.0)),
             sector,
             retired: false,
-            // 赛道没有「赛规标注的判罚区间」数据，只能整圈都算区间内；
-            // 使用 authored 的赛规会在 `RaceSession::new` 里打一条 warning。
-            limit_zone: true,
+            limit_zone,
         }
     }
 

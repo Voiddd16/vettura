@@ -157,6 +157,9 @@ pub struct VehicleBody {
     ideal_pressure_psi: f32,
     #[init(val = 90.0)]
     optimal_tyre_c: f32,
+    /// 车身半宽（米）：赛会的并排/接触判定用它，来自 `VehicleSpec`。
+    #[init(val = 1.0)]
+    body_half_width_m: f32,
     /// 车目录（视觉 FX 用来定位 `extension/ext_config.ini`、`skins/`、`sfx/`）。
     #[init(val = GString::new())]
     car_path: GString,
@@ -586,6 +589,17 @@ impl VehicleBody {
         if optimal_c.is_finite() && optimal_c > 0.0 {
             self.optimal_tyre_c = optimal_c;
         }
+    }
+
+    /// 车身半宽（米），由 `VehicleSpec::chassis_half_extents` 得来。
+    pub(crate) fn set_body_half_width(&mut self, half_width_m: f32) {
+        if half_width_m.is_finite() && half_width_m > 0.0 {
+            self.body_half_width_m = half_width_m;
+        }
+    }
+
+    pub(crate) fn body_half_width(&self) -> f32 {
+        self.body_half_width_m
     }
 
     pub(crate) fn set_redline_rpm(&mut self, rpm: f32) {
