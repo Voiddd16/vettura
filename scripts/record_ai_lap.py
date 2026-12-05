@@ -91,6 +91,35 @@ def media_duration(path: Path, ffprobe: str) -> float:
     return float(json.loads(out.stdout)["format"]["duration"])
 
 
+def audio_levels(path: Path, ffmpeg: str) -> tuple[float | None, float | None]:
+    """返回 (mean_volume, max_volume)，单位 dB；读不到时返回 (None, None)。
+
+    MovieWriter 只录 Godot 混音，FMOD 的声音是脚本混进去的 —— 混淆了
+    `-map` 顺序或 WAV 没写出来时，成片会静音但文件照样“成功”。这里做一次
+    电平检查，静音直接报错，不让废片交付。
+    """
+    out = subprocess.run(
+        [ffmpeg, "-hide_banner", "-nostats", "-i", str(path),
+         "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    mean = peak = None
+    for line in out.stderr.splitlines():
+        if "mean_volume:" in line:
+            mean = _db_value(line)
+        elif "max_volume:" in line:
+            peak = _db_value(line)
+    return mean, peak
+
+
+def _db_value(line: str) -> float | None:
+    text = line.split(":", 1)[1].strip().split()[0]
+    try:
+        return float(text)
+    except (ValueError, IndexError):
+        return None
+
+
 def atempo_chain(factor: float) -> str:
     """把任意 atempo 比例拆成若干 0.5..2.0 的段（兼容旧 ffmpeg）。"""
     parts: list[float] = []
@@ -288,6 +317,16 @@ def main() -> int:
 
     size_mb = out.stat().st_size / 1e6
     print(f"[record] 视频 {out}  ({size_mb:.1f} MB, {media_duration(out, ffprobe):.1f}s @ {args.fps}fps)")
+    if args.audio:
+        mean, peak = audio_levels(out, ffmpeg)
+        if mean is None or peak is None:
+            print("[record] 警告：读不到输出音轨电平")
+        else:
+            print(f"[record] 音轨电平 mean={mean:.1f} dB  peak={peak:.1f} dB")
+            if peak < -50.0:
+                print("[record] 错误：音轨是静音。检查 FMOD 是否加载了 bank、"
+                      "VETTURA_AUDIO_WAV 是否写出、ffmpeg -map 是否漏掉 1:a:0")
+                return 1
     if not args.keep_avi:
         avi.unlink(missing_ok=True)
         if args.audio:

@@ -25,24 +25,23 @@ extends Node3D
 ## /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/ai_lap.tscn
 ## ```
 ##
-## 录整圈视频（引擎 Movie Maker 直出**一个连续视频文件**，不做逐帧截图）：
+## 录整圈视频（带声音）：用录制脚本，一条命令搞定转码与混流
 ##
 ## ```bash
-## AI_LAP_CAM=1 AI_LAP_MAX_S=180 \
-## /Applications/Godot.app/Contents/MacOS/Godot --path . res://probes/ai_lap.tscn \
-##     --write-movie build/lap.avi --fixed-fps 60 --resolution 1920x1080
+## python3 scripts/record_ai_lap.py --car res://mods/trr_porsche_992_gt3r \
+##     --track res://mods/daytona_2017 --layout roadcourse \
+##     --resolution 1920x1080 --fps 30 --view chase
 ## ```
 ##
-## `--write-movie` 让引擎里的 MovieWriter 一边运行一边写 AVI（MJPEG 视频 +
-## PCM 音轨），跑完整圈只得到一个文件；脚本再用 ffmpeg 转成 H.264/AAC 的 mp4。
+## 不要直接 `--write-movie` 后交付：MovieWriter 只录 Godot 混音总线，而 FMOD
+## 走独立输出，AVI 自带的那条 PCM 音轨必然是静音。脚本会额外用
+## `VETTURA_AUDIO_WAV` 让 FMOD 写 WAV（每物理帧 `step_audio()`，长度≈圈速），
+## 再按圈速对齐混进 mp4，并在结尾做一次电平检查（静音直接报错）。
+##
 ## Movie Maker 按**根视口**尺寸录制：工程 `stretch/mode=canvas_items` 时根视口
 ## 固定 1280×720，所以脚本会临时写 `override.cfg` 把 viewport 设成目标分辨率
 ## 并关掉拉伸（跑完删除）——场景内再改 content_scale_size 来不及，MovieWriter
 ## 在首帧之前就按初始视口尺寸初始化了。
-##
-## 声音：FMOD 走独立 CoreAudio 输出，不经过 Godot 混音总线，MovieWriter 录到的
-## 音轨必然静音。所以音频仍由 FMOD 直接写 WAV（`VETTURA_AUDIO_WAV`），驱动方式
-## 是每个物理帧 `step_audio()`（音轨长度 ≈ 圈速），跑完按圈速对齐混流进 mp4。
 ##
 ## 环境变量：AI_LAP_MAX_S（圈时上限/最长跑动秒数）、AI_LAP_LAPS（目标圈数）、
 ## AI_LAP_CAM=1（窗口模式下加相机+日光）、AI_LAP_REQUIRE_LAP=0（短跑录视频
@@ -327,6 +326,13 @@ func _ready() -> void:
 
 	if _env_float("AI_LAP_CAM", 0.0) > 0.5 and DisplayServer.get_name() != "headless":
 		_setup_visual()
+
+	# MovieWriter 录的是 Godot 混音总线，而 FMOD 走独立输出：直接
+	# `--write-movie` 得到的视频必然静音。这里提前说清楚，避免录完才发现。
+	if not Engine.get_write_movie_path().is_empty() \
+			and OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
+		push_warning("[ai-lap] MovieWriter 不含 FMOD 音频：用 scripts/record_ai_lap.py 录，"
+				+ "或设 VETTURA_AUDIO_WAV 后再用 ffmpeg 混流")
 
 	if not _upscaler.is_empty():
 		if DisplayServer.get_name() == "headless":
