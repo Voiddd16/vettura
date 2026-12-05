@@ -1,7 +1,7 @@
 extends "res://game/hud/styles/telemetry/telemetry_hud.gd"
 ## RaceVision 风格：计时塔 + 轮胎 + 右下速度 + 左下输入，像转播叠加层。
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var bottom := 1080.0

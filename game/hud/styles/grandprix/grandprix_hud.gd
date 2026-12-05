@@ -2,7 +2,7 @@ extends "res://game/hud/styles/telemetry/telemetry_hud.gd"
 ## 大奖赛（Grand Prix）风格：计时塔 + 轮胎 + 底部大速度，去掉雷达和状态墙，
 ## 接近转播/开轮式座舱的视线布局。
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var centre := ref_width * 0.5

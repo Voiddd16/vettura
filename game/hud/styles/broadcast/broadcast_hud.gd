@@ -12,7 +12,7 @@ func _build() -> void:
 	_card = _add(Card, "BroadcastCard")
 
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var left := 28.0
 	var right := ref_width - 28.0 - 336.0

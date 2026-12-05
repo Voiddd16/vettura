@@ -2,7 +2,7 @@ extends "res://game/hud/styles/telemetry/telemetry_hud.gd"
 ## 赛道边（Trackside）风格：计时塔与分段是主角，速度缩到右下，轮胎在右上；
 ## 雷达、状态墙和输入轨迹收起，像赛道边计时屏。
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var bottom := 1080.0

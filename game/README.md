@@ -188,7 +188,9 @@ X ms` 日志）；车包特别多时启动会慢一点，日志里能直接看�
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/gyro_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/controls_smoke.tscn   # ControlHub 字典契约
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/touch_pedals_smoke.tscn  # 触屏踏板几何与接线
-VETTURA_FORCE_TOUCH=1 godot --path . res://game/drive.tscn   # 桌面预览移动端控件
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/hud_mobile_smoke.tscn     # 手机 HUD 布局收起与留位
+VETTURA_FORCE_TOUCH=1 godot --path . res://game/drive.tscn   # 桌面预览移动端控件（同时走手机 HUD 布局）
+VETTURA_HUD_MOBILE=0 VETTURA_FORCE_TOUCH=1 godot --path . res://game/drive.tscn  # 控件是手机版、HUD 用桌面版
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/garage_smoke.tscn
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/layout_smoke.tscn
 ```

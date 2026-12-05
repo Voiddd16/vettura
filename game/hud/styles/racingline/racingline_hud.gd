@@ -11,7 +11,7 @@ func _build() -> void:
 	_h2h = _add(H2H, "HeadToHead")
 
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var centre := ref_width * 0.5

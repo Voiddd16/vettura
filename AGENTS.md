@@ -57,6 +57,7 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
   `i18n_smoke` / `layout_smoke` / `gyro_smoke`（倾斜转向映射与设置页同步）、
   `controls_smoke`（ControlHub 的字典契约：帧字段、换挡边沿、扭矩预算、deadman）、
   `touch_pedals_smoke`（触屏踏板两种布局的几何与接线）、
+  `hud_mobile_smoke`（手机 HUD 只留紧凑信息板、给底部滑杆留位、子风格重写对层级）、
   `log_smoke`（日志/GDScript API
   冒烟，含 `LOG_SMOKE_PANIC=1` panic 转储验证）。
 - **`stylized/showcase.tscn` = 风格化效果展示页**：六大类 shader 各一个展台（纯合成几何，

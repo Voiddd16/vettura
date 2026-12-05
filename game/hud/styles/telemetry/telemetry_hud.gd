@@ -8,9 +8,14 @@ extends Control
 ##
 ## 坐标单位是 1080p 设计像素，模块按屏幕高度整体缩放；超宽屏只拉开左右两栏，
 ## 中心模块保持在画面中点。窄于 1280 设计像素时进入紧凑模式，隐藏左右次要栏。
+##
+## 手机（触屏小屏）另走 `_layout_phone()`：只留一块紧凑信息板与事件条，
+## 桌面版的计时塔/轮胎墙/状态 MFD/轨迹全部收起——它们在 6 寸屏上是 2 mm 的字，
+## 且右下雷达、左下轨迹会被触屏踏板压住。
 
 const Look := preload("res://game/hud/styles/telemetry/tm_theme.gd")
 const State := preload("res://game/hud/shared/race_state.gd")
+const Screen := preload("res://game/hud/shared/screen_profile.gd")
 
 const SessionHeader := preload("res://game/hud/styles/telemetry/tm_session.gd")
 const DeltaBar := preload("res://game/hud/styles/telemetry/tm_delta.gd")
@@ -28,11 +33,24 @@ const Toast := preload("res://game/hud/styles/telemetry/tm_toast.gd")
 const Flags := preload("res://game/hud/styles/telemetry/tm_flags.gd")
 const Feed := preload("res://game/hud/styles/telemetry/tm_feed.gd")
 const Results := preload("res://game/hud/styles/telemetry/tm_results.gd")
+const PhoneCluster := preload("res://game/hud/styles/telemetry/tm_phone.gd")
+
+## 手机布局的设计基准高度：比桌面的 1080 小，等于把整块 HUD 统一放大一档，
+## 让 8–11 px 的标签在 6 寸屏上不至于糊成一片。
+const PHONE_REF_HEIGHT := 900.0
+## 手机底部留给触屏滑杆/踏板的实际像素高度（滑杆 96 + 边距 24）。
+const TOUCH_BOTTOM_RESERVE := 120.0
+## 紧凑信息板的设计尺寸；窄窗口按宽度反推缩放，避免横向溢出。
+const PHONE_CLUSTER_WIDTH := 720.0
+const PHONE_CLUSTER_HEIGHT := 172.0
 
 var state
 var s := 1.0
 var ref_width := 1920.0
+var ref_height := 1080.0
 var compact := false
+## 当前是否走手机布局（由 `_layout()` 每帧尺寸变化时重算）。
+var phone := false
 
 var _header
 var _delta
@@ -50,6 +68,7 @@ var _toast
 var _flags
 var _feed
 var _results
+var _phone_cluster
 
 var _modules: Array = []
 var _countdown_left := 0.0
@@ -83,6 +102,7 @@ func _build() -> void:
 	_flags = _add(Flags, "FlagStrip")
 	_feed = _add(Feed, "RaceFeed")
 	_results = _add(Results, "Classification")
+	_phone_cluster = _add(PhoneCluster, "PhoneCluster")
 
 
 func _add(script_ref: Script, node_name: String) -> Control:
@@ -145,10 +165,28 @@ func _layout() -> void:
 	var canvas := _canvas_size()
 	if canvas.y <= 0.0:
 		return
-	s = canvas.y / Look.REF_HEIGHT
+	phone = Screen.is_phone(canvas.y)
+	s = canvas.y / (PHONE_REF_HEIGHT if phone else Look.REF_HEIGHT)
+	if phone:
+		# 信息板按 720 设计像素宽画，竖屏/极窄窗口放不下时按宽度反推缩放，
+		# 否则会横向溢出（桌面端的布局都是"按高度缩放"，没有这个问题）。
+		s = minf(s, canvas.x / (PHONE_CLUSTER_WIDTH + 48.0))
 	ref_width = canvas.x / s
+	ref_height = canvas.y / s
 	compact = ref_width < 1280.0
+	_layout_desktop()
+	if phone:
+		_layout_phone()
 
+
+## 桌面 / 平板布局。子风格重写的是**这个**函数（不是 `_layout`）：`_layout()` 在
+## 它之后统一按平台收口可见性，重写 `_layout` 会让手机布局被整段跳过。
+func _layout_desktop() -> void:
+	# 可见性是状态：手机布局会把大部分模块收起来，切回桌面（转屏、投屏、DPI 变化）
+	# 必须显式放回来，否则会留下"轮胎面板再也不出现"这种只有跨平台切换才复现的 bug。
+	for module in [_header, _delta, _tower, _splits, _tyres, _status, _radar, _speed,
+			_pedals, _banner, _lights, _lapcard, _toast, _flags, _feed, _results]:
+		module.visible = true
 	var left := 28.0
 	var left_w := 336.0
 	var right := ref_width - 28.0 - 336.0
@@ -194,6 +232,32 @@ func _layout() -> void:
 		_place(_radar, ref_width - 356.0, 228.0, 336.0, 336.0)
 		_place(_header, 20.0, 20.0, 336.0, 76.0)
 		_place(_delta, 20.0, 104.0, 336.0, 42.0)
+	_phone_cluster.visible = false
+
+
+## 手机布局：只留一块紧凑信息板 + 事件条。
+##
+## 取舍依据（见 `tm_phone.gd` 顶部注释）：桌面版的计时塔/轮胎墙/状态 MFD/踏板
+## 轨迹在 6 寸屏上是 2 mm 的字；右下雷达、左下轨迹又正好压在触屏踏板下面。
+## 事件类模块（旗语/赛会/倒计时/完赛成绩）保留——它们不常驻，出现时必须看得见。
+func _layout_phone() -> void:
+	var keep := [_phone_cluster, _flags, _banner, _toast, _lights, _results]
+	for module in _modules:
+		module.visible = keep.has(module)
+
+	var centre := ref_width * 0.5
+	# 底部滑杆占 120 px（实际像素），换算成设计像素后把信息板抬到它上面。
+	# 用 `ref_height` 而不是 `PHONE_REF_HEIGHT`：竖屏时画布比设计高度更高。
+	var reserve := TOUCH_BOTTOM_RESERVE / maxf(s, 0.001) + 12.0
+	var cluster_y := ref_height - reserve - PHONE_CLUSTER_HEIGHT
+	_place(_phone_cluster, centre - 360.0, cluster_y, PHONE_CLUSTER_WIDTH, PHONE_CLUSTER_HEIGHT)
+
+	# 顶部从 140 起：驾驶页的触屏提示条占着 62–110 实际像素。
+	_place(_flags, centre - 360.0, 140.0, 720.0, 28.0)
+	_place(_banner, centre - 360.0, 174.0, 720.0, 40.0)
+	_place(_toast, centre - 190.0, 220.0, 380.0, 40.0)
+	_place(_lights, centre - 180.0, 280.0, 360.0, 140.0)
+	_place(_results, centre - 320.0, 130.0, 640.0, 420.0)
 
 
 func _place(module: Control, x: float, y: float, w: float, h: float) -> void:

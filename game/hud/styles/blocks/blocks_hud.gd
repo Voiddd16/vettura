@@ -2,7 +2,7 @@ extends "res://game/hud/styles/telemetry/telemetry_hud.gd"
 ## 积木（Blocks）风格：方块化信息墙——计时塔、分段、事件流堆在左栏，
 ## 轮胎/状态在右栏，速度在底部；雷达和输入轨迹收起。
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var centre := ref_width * 0.5

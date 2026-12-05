@@ -6,7 +6,7 @@ func _ready() -> void:
 	modulate = Color(0.88, 0.95, 1.0)
 
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var centre := ref_width * 0.5

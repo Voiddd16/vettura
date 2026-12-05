@@ -1,7 +1,7 @@
 extends "res://game/hud/styles/telemetry/telemetry_hud.gd"
 ## iRacing（irDashies）风格：右侧计时塔、左下输入轨迹、右下速度、左上轮胎。
 
-func _layout() -> void:
+func _layout_desktop() -> void:
 	super()
 	var right := ref_width - 28.0 - 336.0
 	var bottom := 1080.0

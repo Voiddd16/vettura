@@ -41,7 +41,7 @@ python3 scripts/build.py apk  --hud gt7        # 只带 GT7（缺素材时直接
 - 构建脚本把结果写进 `build_manifest.cfg`，`HudManager` 只枚举这里声明的风格；
 - 导出时未选中的 `styles/<id>/` 会被临时加入 `export_presets.cfg` 的
   `exclude_filter`，导出结束恢复——GT7 素材不会进「不带它」的包；
-- 新增风格：在 `hud_registry.gd` 的 `STYLES` 与 `scripts/hud_build.py` 的
+- 新增风格：在 `hud_registry.gd` 的 `STYLES` 与 `scripts/build/hud_build.py` 的
   `STYLES` 各加一条，再建 `styles/<id>/` 目录即可。
 
 ## 游戏内切换
@@ -72,8 +72,30 @@ func countdown_active() -> bool
 ## 风格家族
 
 遥测部件（`styles/telemetry/tm_*.gd`）是共享的；新风格只写一个根节点，继承
-`telemetry_hud.gd`，在 `_layout()` 里重新排布/隐藏模块。这样 14 个遥测家族风格共用同一
-套数据与绘制，不会出现「这个风格有胎压、那个没有」的分叉。
+`telemetry_hud.gd`，在 **`_layout_desktop()`** 里重新排布/隐藏模块。这样 14 个遥测家族
+风格共用同一套数据与绘制，不会出现「这个风格有胎压、那个没有」的分叉。
+
+> 注意重写的是 `_layout_desktop()`，不是 `_layout()`：`_layout()` 负责算缩放、判定
+> 平台，桌面布局之后还会在手机上叠一层 `_layout_phone()`。重写错层会让手机布局
+> 整段被跳过，而这个错误在桌面上完全看不出来（`game/hud_mobile_smoke.tscn` 守这条）。
+
+### 手机布局
+
+`game/hud/shared/screen_profile.gd` 判定「手机小屏」（移动端 + 物理短边 ≤ 4.2"，
+平板不算；DPI 拿不到时退回逻辑画布高度）。手机模式下：
+
+- 桌面那些 8–11 px 小字面板（计时塔 / 轮胎墙 / 状态 MFD / 分段 / 输入轨迹 / 单圈卡 /
+  事件流）全部收起——在 6 寸屏上换算完不到 2 mm，且右下雷达、左下轨迹正好压在
+  触屏踏板下面；
+- 换成一块紧凑信息板 `tm_phone.gd`：名次 + 圈数/圈速/差值、挡位、速度与转速条、
+  四轮温度；基准高度 900（不是 1080），等于整块 HUD 再放大一档；
+- 事件类模块（旗语 / 赛会消息 / 倒计时灯 / 完赛成绩）保留，位置按手机重排；
+- 信息板底部留 120 px 给转向滑杆，不会压在滑杆上。
+
+调试/回归用环境变量：`VETTURA_HUD_MOBILE=1|0` 强制手机/桌面布局，
+`VETTURA_FORCE_TOUCH=1` 用于在桌面上预览整套移动端控件（同时会走手机 HUD 布局）。
+
+`gt7` 与 `classic` 是独立实现，没有接这套手机布局。
 
 | 风格 | 版式 | 取舍 |
 | --- | --- | --- |
