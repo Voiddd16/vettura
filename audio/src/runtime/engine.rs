@@ -91,6 +91,14 @@ impl LoopSample {
     }
 }
 
+impl Drop for LoopSample {
+    fn drop(&mut self) {
+        // 建混音层半路失败时这些 channel 已经在播放（音量 0），必须显式停掉，
+        // 否则会静默占着声道直到进程退出。
+        let _ = self.channel.stop();
+    }
+}
+
 /// 一次性音效（换挡、回火）。
 #[derive(Debug, Clone, Copy)]
 struct OneShot {
@@ -110,17 +118,39 @@ struct FsbSample {
     duration_ms: u32,
 }
 
+/// FSB 解包写出的临时文件。Drop 即删除——即使建混音层半路失败，也不会把
+/// 文件留在缓存目录里。
+///
+/// 声明顺序很重要：`FallbackAudio` 里它必须排在 `_containers` 之后，这样
+/// 先释放 `Sound`（可能还引用文件）再删文件。
+#[derive(Debug, Default)]
+struct TempFiles(Vec<PathBuf>);
+
+impl TempFiles {
+    fn push(&mut self, path: PathBuf) {
+        self.0.push(path);
+    }
+}
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 struct CollectedSamples {
     containers: Vec<Sound>,
     samples: Vec<FsbSample>,
-    temp_files: Vec<PathBuf>,
+    temp_files: TempFiles,
 }
 
 /// 直接从 AC bank 内嵌 FSB 里取出的真实车声采样。
 #[derive(Debug)]
 struct FallbackAudio {
     _containers: Vec<Sound>,
-    _temp_files: Vec<PathBuf>,
+    _temp_files: TempFiles,
     group: ChannelGroup,
     engine_idle: Vec<LoopSample>,
     engine_on: Vec<LoopSample>,
@@ -157,9 +187,6 @@ impl Drop for FallbackAudio {
             .chain(self.transmission.iter().map(|(_, sample)| sample));
         for sample in channels {
             let _ = sample.channel.stop();
-        }
-        for path in &self._temp_files {
-            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -851,7 +878,7 @@ fn collect_fsb_samples(
 ) -> Result<CollectedSamples> {
     let mut containers = Vec::new();
     let mut samples = Vec::new();
-    let mut temp_files = Vec::new();
+    let mut temp_files = TempFiles::default();
     // Studio bank 的 INST/PMLB 给出每个采样录制时的转速；比从采样名猜准。
     let automation = crate::bank::automation_by_subsound(bank_bytes);
     if !automation.is_empty() {

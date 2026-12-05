@@ -67,9 +67,17 @@ pub fn setup_items_from_text(text: &str) -> Vec<SetupItem> {
         let (Some(min), Some(max)) = (section.get_f32("MIN"), section.get_f32("MAX")) else {
             continue;
         };
-        if min > max {
+        // NaN 比较永远为 false，只挡 `min > max` 会让 `MIN=nan` 混进来，
+        // 之后 `f64::clamp(nan, ..)` 会 panic。
+        if !min.is_finite() || !max.is_finite() || min > max {
             continue;
         }
+        let step = section.get_f32("STEP").unwrap_or(0.0);
+        let step = if step.is_finite() {
+            f64::from(step.max(0.0))
+        } else {
+            0.0
+        };
         let label = section
             .get("NAME")
             .map(str::trim)
@@ -86,7 +94,7 @@ pub fn setup_items_from_text(text: &str) -> Vec<SetupItem> {
             label,
             min: f64::from(min),
             max: f64::from(max),
-            step: f64::from(section.get_f32("STEP").unwrap_or(0.0).max(0.0)),
+            step,
             show_clicks: section
                 .get_f32("SHOW_CLICKS")
                 .unwrap_or(0.0)

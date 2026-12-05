@@ -83,7 +83,7 @@ pub fn static_array_mesh(mesh: &Mesh, name: &str, need_uv2: bool) -> Option<Gd<A
     }
     set_indices(&mut arrays, &mesh.indices);
 
-    Some(surface_from_arrays(arrays))
+    Some(surface_from_arrays(arrays, true))
 }
 
 /// 蒙皮网格 → 带 `BONES/WEIGHTS` 的 `ArrayMesh`（无骨骼时退化为静态表面）。
@@ -160,7 +160,9 @@ pub fn skinned_array_mesh(mesh: &SkinnedMesh, name: &str, need_uv2: bool) -> Opt
     }
     set_indices(&mut arrays, &mesh.indices);
 
-    Some(surface_from_arrays(arrays))
+    // 蒙皮网格不生成 LOD：`generate_lods()` 对带骨骼的表面需要 bone transform
+    // 才能正确重映射权重，这里给的是空数组，生成的 LOD1+ 会丢蒙皮。
+    Some(surface_from_arrays(arrays, false))
 }
 
 /// dummy 节点 → 只带变换的 `Node3D`（挂点，例如 `WHEEL_LF`）。
@@ -391,8 +393,8 @@ fn shadow_setting(
     }
 }
 
-fn surface_from_arrays(arrays: Array<Variant>) -> Gd<ArrayMesh> {
-    let lod_mesh = if mesh_lod_enabled() && index_count(&arrays) >= LOD_MIN_INDICES {
+fn surface_from_arrays(arrays: Array<Variant>, allow_lods: bool) -> Gd<ArrayMesh> {
+    let lod_mesh = if allow_lods && mesh_lod_enabled() && index_count(&arrays) >= LOD_MIN_INDICES {
         build_with_lods(&arrays)
     } else {
         None

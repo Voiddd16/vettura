@@ -22,6 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INFO_PATH = ROOT / "game" / "build_info.json"
 PRESETS = ROOT / "export_presets.cfg"
+# 改写 export_presets.cfg 前的原件备份：进程被 kill -9 时 `finally` 不执行，
+# 下次启动靠这个文件把用户的预设还原回去。
+PRESETS_BACKUP = ROOT / "export_presets.cfg.vettura-bak"
 
 FLAVORS = ("dev", "release")
 
@@ -103,17 +106,23 @@ def flavor_features(flavor: str):
     if not PRESETS.exists():
         yield
         return
+    # 上次被 kill -9 时 `finally` 没跑：先从备份还原，再继续。
+    if PRESETS_BACKUP.exists():
+        PRESETS.write_text(PRESETS_BACKUP.read_text(encoding="utf-8"), encoding="utf-8")
+        PRESETS_BACKUP.unlink(missing_ok=True)
     original = PRESETS.read_text(encoding="utf-8")
     patched = re.sub(r'(?m)^custom_features=.*$',
                      f'custom_features="{feature}"', original)
     if patched == original:
         yield
         return
+    PRESETS_BACKUP.write_text(original, encoding="utf-8")
     try:
         PRESETS.write_text(patched, encoding="utf-8")
         yield
     finally:
         PRESETS.write_text(original, encoding="utf-8")
+        PRESETS_BACKUP.unlink(missing_ok=True)
 
 
 def summary(info: dict[str, object]) -> str:

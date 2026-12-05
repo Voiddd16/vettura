@@ -14,12 +14,18 @@
 
 use godot::prelude::*;
 use vettura_race_control::{
-    CarFrame, CarId, Contact, EventKind, FlagKind, PenaltyStatus, RaceControl, RaceEvent, RaceView,
-    RuleSet, SessionClass, SessionConfig, SessionPhase, TickFrame,
+    CarFrame, CarId, Contact, EventKind, FlagKind, LimitZones, PenaltyStatus, RaceControl,
+    RaceEvent, RaceView, RuleSet, SessionClass, SessionConfig, SessionPhase, TickFrame,
 };
 
 /// 格旗之后等多久才结算。给 HUD 显示 CHEQUERED 的时间，也给最后一台车冲线的余量。
 const SETTLE_S: f32 = 5.0;
+
+/// 并排判定用的车辆半宽（米）。
+///
+/// 车辆宽度还没接进 `Sample`（world 侧拿不到 spec 的 `chassis_half_extents`），
+/// 先用 GT3 量级近似；F1 / 卡丁车会偏大，判"并排接触"时更宽松。
+const DEFAULT_CAR_HALF_WIDTH_M: f64 = 1.0;
 
 /// 起步方式。与编队圈正交，判罚口径由 `SessionConfig.standing_start` 决定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +203,20 @@ impl RaceSession {
         // `RuleSet::scripts` 上，并因此进入摘要。
         let rules = super::ruleset::load(ruleset_id)?;
         let hz = rules.clock.tick_hz.max(1);
+        // 赛道目前没有提供「赛规标注的判罚区间」数据，`zones = "authored"` 只能
+        // 按整圈都算区间内处理（`limit_zone` 恒 true）。这会比原意更宽，必须让
+        // 人知道，不能静默。
+        if rules
+            .events
+            .values()
+            .any(|event| event.enabled && event.detect.zones == Some(LimitZones::Authored))
+        {
+            tracing::warn!(
+                target: "vettura_race_control",
+                ruleset = %ruleset_id,
+                "ruleset 使用 authored 限界区间，但赛道没有分区数据：按全圈生效"
+            );
+        }
         let control = RaceControl::new(rules.clone(), config).map_err(|error| error.to_string())?;
         Ok(Self {
             control,
@@ -518,8 +538,11 @@ impl RaceSession {
             return;
         }
         let step = 1.0 / f64::from(self.hz);
-        self.accum_s += dt.max(0.0);
-        self.elapsed_s += dt.max(0.0);
+        // 补 tick 有上限（8 个），时钟也必须用同一个上限，否则卡顿后
+        // `elapsed_s` 会跑在 tick 前面，HUD 剩余时间与罚单 tick 互相漂移。
+        let dt = dt.clamp(0.0, (step * 8.0) as f32);
+        self.accum_s += dt;
+        self.elapsed_s += dt;
 
         // 一次最多补 8 个 tick：卡顿一下不该把整场比赛补成雪崩。
         let mut emitted = 0;
@@ -586,12 +609,14 @@ impl RaceSession {
             forward: [f64::from(sample.forward.x), f64::from(sample.forward.z)],
             speed_mps: f64::from(sample.speed_mps),
             lateral_m: f64::from(sample.lateral_m),
-            half_width_m: 1.0,
+            half_width_m: DEFAULT_CAR_HALF_WIDTH_M,
             wheels_off: sample.wheels_off,
             in_pit: sample.pit_progress.is_some(),
             pit_progress: f64::from(sample.pit_progress.unwrap_or(0.0)),
             sector,
             retired: false,
+            // 赛道没有「赛规标注的判罚区间」数据，只能整圈都算区间内；
+            // 使用 authored 的赛规会在 `RaceSession::new` 里打一条 warning。
             limit_zone: true,
         }
     }

@@ -5,6 +5,22 @@
 
 ## 未发布
 
+### 修复：评审发现的 6 处问题
+
+- **蒙皮网格不再生成 LOD**：`ImporterMesh::generate_lods()` 对带 skin 的表面需要
+  bone transform，之前传空数组会产出丢蒙皮的 LOD1+；文档一直写着"蒙皮跳过"，
+  现在代码与文档一致（`godot/kn5/src/mesh.rs`）。
+- **FSB 混音层构建失败不再泄漏**：已启动的 channel 由 `LoopSample::drop` 停掉，
+  临时 `.fsb` 由 `TempFiles::drop` 删除；半路失败不会静默占声道/留垃圾。
+- **赛会时钟与 tick 同步**：补 tick 上限 8 的同时 clamp `dt`，卡顿后
+  `elapsed_s` 不再跑到 tick 前面。
+- **authored 限界区间不再静默失效**：赛道没有分区数据时，启用 `zones="authored"`
+  的赛规会在开局打一条 warning，说明按全圈生效。
+- **`setup.ini` 过滤非有限值**：`MIN`/`MAX`/`STEP` 为 NaN 时跳过该项，避免
+  `f64::clamp` panic。
+- **构建预设可恢复**：`build_info.py` 改写 `export_presets.cfg` 前留备份，
+  进程被 kill -9 后下次启动自动还原。
+
 ### 音频：改用 Core API 混音，修 APK 无声 / 回火爆音 / 高转「上不去」
 
 AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树：实测
