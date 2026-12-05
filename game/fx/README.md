@@ -30,7 +30,7 @@ fx.attach(world, [car], camera)
 | 文件 | 效果 | 数据来源 |
 | --- | --- | --- |
 | `rain/rain_system.gd` | Mobile 3D 雨：双层 GPUParticles 雨丝、湿材质、水花、MultiMesh 涟漪、可选屏幕雨痕 | `RAIN_FX` / 天气 |
-| `grass_fx.gd` + `grass_blade.gdshader` | 按 GRASS_MATERIALS 三角形分块铺草 + 图集草卡片 + 风摆 + alpha-to-coverage 软边 + 湿草反射 | `GRASS_FX` + track mesh + 天气 |
+| `grass_fx.gd` + `grass_blade.gdshader` | 按 GRASS_MATERIALS 三角形 / SurfaceMap 分块铺草 + 图集草卡片 + 世界空间噪声风场 + 车推草 + alpha-to-coverage 软边 + 湿草变暗 | `GRASS_FX` + track mesh + 天气 |
 | `lighting_fx.gd` | `LIGHT_SERIES` / `EMISSIVE_LIGHT` / `LIGHT_POLLUTION` → Omni/SpotLight3D；赛道/车辆记录分开搜，车灯跟随网格 | `LIGHTING*` records |
 | `particles_fx.gd` | `SMOKE_*` / `PARTICLES_*` → GPUParticles3D | particle records |
 | `brake_disc_fx.gd` | 刹车盘温度 → emission | `BRAKE_DISC*` + `brake_temperature_c()` |
@@ -46,7 +46,7 @@ fx.attach(world, [car], camera)
   `extra` / `weather`
 - `quality`：`off` / `low` / `medium` / `high` / `ultra`
 
-湿材质默认最多 1400 个 surface；草 medium 6000（相机局部）、high 14000（局部高密度）、ultra 48000（全赛道底色 + 局部高密度）；灯光最多 48 盏。
+湿材质默认最多 1400 个 surface；草 medium 9000（相机局部，62% 进 26 m 近景层）、high 16000、ultra 22000 + 全赛道底色 30000；灯光最多 48 盏。
 这些是 v1 的移动端安全上限，后续按真实性能数据调。
 
 ### 每帧预算
@@ -56,6 +56,9 @@ fx.attach(world, [car], camera)
 - 草的表面采样按 1.25 m 网格筛候选点（`WorldBody.surface_sample_at`，一次
   同时返回类型编号与高度），避免每株做一次字符串格式化 + 两次跨语言查询；
   需要 A/B 时设 `VETTURA_GRASS_TIMING=1` 打印单次重建耗时。
+- 草的风/成簇/枯草用一张 setup 时生成的 128² 可平铺噪声场（64 m 一循环），
+  顶点 2 次 `textureLod`、片元 3 次采样，不在着色器里算 hash；车推草每帧只写
+  3 个 uniform（最近两辆车），不重建实例。
 
 ## 验证
 

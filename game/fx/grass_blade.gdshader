@@ -1,6 +1,8 @@
 // GrassFX 草卡片（MultiMesh billboard）。
 //
 // 参考：
+// - 掘金《[Godot] 使用 MultiMeshInstance3D 和 Shader 绘制可交互草》：
+//   世界空间两层风场噪声、世界方向→模型空间的变换、按半径的推倒衰减；
 // - `mods/imitate/acc-shaders/recreated/ksGrass_ps.fx`：txVariation 世界色斑、
 //   RAINFX_WET、根部/叶片颜色层次；
 // - `mods/imitate/acc-shaders/custom_objects/common/smoothA2C.hlsl`：A2C 软边；
@@ -9,46 +11,71 @@
 // 硬约束：草属于 CSP ROUGH 类。wetness 只允许变暗 + 轻微贴伏，不允许
 // 增加 roughness/specular 来“反光”。wetness 来自 project.godot 的 global
 // uniform，由 WeatherRig 统一广播。
+//
+// 与上一版的差别：
+// 1. 噪声全部换成一张可平铺噪声场贴图（`field_tex`）：顶点少算 ~28 次 hash、
+//    片元少算 ~12 次 hash，移动端收益最大，视觉上反而更连贯（无 hash 台阶）；
+// 2. billboard 只跟相机偏航（圆柱），俯视时草不会被“扳倒”，卡片平面就是
+//    世界水平面的正投影，世界风/推倒可以直接投到卡片平面上；
+// 3. 车推草：x/z 两辆车按半径把草推倒，推倒量按高度平方加权（根部不动）。
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, alpha_to_coverage;
 
 uniform sampler2D grass_atlas : source_color, filter_linear_mipmap, repeat_disable;
+// 可平铺噪声场，由 GrassFX 在 setup 时程序化生成（见 grass_fx.gd）：
+// R = 风-宏观带、G = 风-细节、B = 成簇密度、A = 枯草/土色斑。
+uniform sampler2D field_tex : filter_linear_mipmap, repeat_enable;
+uniform float field_tile : hint_range(8.0, 256.0) = 64.0;
+
 uniform vec4 tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float wind_strength : hint_range(0.0, 0.4) = 0.055;
 uniform float wind_speed : hint_range(0.0, 4.0) = 1.4;
+uniform vec2 wind_dir = vec2(0.85, 0.53);
+uniform float wind_gain : hint_range(0.0, 3.0) = 1.0;
 uniform float fade_start : hint_range(0.0, 200.0) = 46.0;
 uniform float fade_end : hint_range(1.0, 250.0) = 74.0;
+uniform float far_start : hint_range(0.0, 200.0) = 28.0;
+uniform float far_end : hint_range(1.0, 250.0) = 66.0;
 uniform float variation_strength : hint_range(0.0, 0.5) = 0.14;
-uniform float root_darkness : hint_range(0.0, 0.8) = 0.55;
+uniform float root_darkness : hint_range(0.0, 0.8) = 0.50;
 uniform float clump_strength : hint_range(0.0, 1.0) = 0.55;
+
+// 车推草：xyz = 车世界坐标，w = 影响半径（0 = 关闭）；strength 由 GrassFX
+// 按车速给（停着的车也压草，但不会把草掀起来）。
+uniform vec4 car_push_a = vec4(0.0, -1000.0, 0.0, 0.0);
+uniform vec4 car_push_b = vec4(0.0, -1000.0, 0.0, 0.0);
+uniform vec2 car_push_strength = vec2(0.0, 0.0);
 
 global uniform float wetness;
 
 varying vec2 v_uv;
 varying vec3 v_color;
-varying vec3 v_world;
+varying vec2 v_field_uv;
 varying float v_height;
+varying float v_fade;
 
-float hash12(vec2 p) {
-	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.x + p3.y) * p3.z);
+// 世界方向 → 卡片模型空间。卡片基（right/up/back）是正交单位基，转置即可。
+vec3 world_to_model(vec3 v, vec3 right, vec3 up, vec3 back) {
+	return vec3(dot(v, right), dot(v, up), dot(v, back));
 }
 
-float value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = hash12(i);
-	float b = hash12(i + vec2(1.0, 0.0));
-	float c = hash12(i + vec2(0.0, 1.0));
-	float d = hash12(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-// 低频团块 + 高频细节；不需要贴图，CPU 散布那层仍负责真正的实例数量。
-float clump_noise(vec2 p) {
-	return value_noise(p * 0.24) * 0.72 + value_noise(p * 0.73 + 17.0) * 0.28;
+// 一辆车对草的推倒量（世界空间，单位米）。
+// 衰减用 smoothstep 的平方近似文章里的 falloff curve：贴车处最狠、半径外
+// 干净归零，不会留下一个圆形硬边。
+vec3 car_push_offset(vec4 car, float strength, vec2 world_xz) {
+	if (car.w <= 0.0 || strength <= 0.001) {
+		return vec3(0.0);
+	}
+	vec2 delta = world_xz - car.xz;
+	float dist = length(delta);
+	float falloff = 1.0 - smoothstep(0.0, car.w, dist);
+	falloff *= falloff;
+	if (falloff <= 0.0001) {
+		return vec3(0.0);
+	}
+	vec2 dir = dist > 0.001 ? delta / dist : vec2(0.0);
+	// 往外推 + 轻微下压：草被车头压得贴地，而不是整体平移。
+	return vec3(dir.x, -0.45, dir.y) * falloff * strength;
 }
 
 void vertex() {
@@ -59,85 +86,109 @@ void vertex() {
 	);
 	vec3 world_pos = MODEL_MATRIX[3].xyz;
 	vec2 world_xz = world_pos.xz;
+	// 实例原点的视空间长度即相机距离（INV_VIEW_MATRIX 的平移在顶点阶段不可靠）。
 	float dist = length((VIEW_MATRIX * vec4(world_pos, 1.0)).xyz);
 
-	// 远处减少每株的视觉贡献，同时把剩余叶片加宽补偿密度；不是直接缩小。
-	float far = smoothstep(28.0, 66.0, dist);
-	float width_compensation = mix(1.0, 1.85, far);
-
-	// 面向相机；保留实例位置与缩放。
+	// 圆柱 billboard：只取相机偏航，Y 轴恒为世界上方向。整机位俯仰时草不会
+	// 被扳倒；卡片平面等于世界水平面的正投影，世界风/推倒可以直接投上去。
+	vec3 cam_forward = -INV_VIEW_MATRIX[2].xyz;
+	cam_forward.y = 0.0;
+	if (dot(cam_forward, cam_forward) < 1e-6) {
+		cam_forward = vec3(0.0, 0.0, -1.0);
+	}
+	cam_forward = normalize(cam_forward);
+	vec3 cam_up = vec3(0.0, 1.0, 0.0);
+	vec3 cam_right = normalize(cross(cam_forward, cam_up));
+	vec3 cam_back = -cam_forward;
 	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
-		vec4(INV_VIEW_MATRIX[0].xyz, 0.0),
-		vec4(INV_VIEW_MATRIX[1].xyz, 0.0),
-		vec4(INV_VIEW_MATRIX[2].xyz, 0.0),
+		vec4(cam_right, 0.0),
+		vec4(cam_up, 0.0),
+		vec4(cam_back, 0.0),
 		vec4(world_pos, 1.0)
 	);
 	VERTEX *= instance_scale;
 
-	// 世界空间团块：同一片草地有疏有密，株高也有轻微变化。
-	float clump = clump_noise(world_xz);
-	float clump_mask = smoothstep(0.22, 0.72, clump);
-	VERTEX.y *= mix(0.70, 1.15, clump);
-	VERTEX.x *= width_compensation;
+	vec2 field_uv = world_xz / field_tile;
+	float height = UV.y;
+	float bend = height * height;
+	// 每株一个相位（实例色 alpha），同时当“随机数”用：风摆不同频，歪斜也不同。
+	float phase = COLOR.a * 6.2831853;
+
+	// 远处加宽补偿：实例数量不随距离变，靠更宽的单株撑住密度，避免“远处秃”。
+	float far = smoothstep(far_start, far_end, dist);
+	VERTEX.x *= mix(1.0, 1.85, far);
+
+	// 世界空间团块：同一片草地有疏有密，株高也跟着变。
+	float clump = textureLod(field_tex, field_uv, 0.0).b;
+	VERTEX.y *= mix(0.72, 1.18, smoothstep(0.12, 0.86, clump));
 
 	// 叶片从根到尖收窄，避免“上下同宽”的纸片。
-	float height = UV.y;
-	VERTEX.x *= mix(1.0, 0.32, height);
+	VERTEX.x *= mix(1.0, 0.26, height);
+	// 每株一点固定歪斜：全竖直的卡片像针床，微倾才像草。
+	float lean = (fract(phase * 7.13) - 0.5) * 0.7;
+	VERTEX.x += lean * height;
 
-	// 世界空间风场：两个不同频率的噪声方向 + 每株 hash 相位 + 尖端高频域扭曲。
-	float phase = hash12(world_xz * 1.71 + 0.37) * 6.2831853;
+	// 世界空间风场：两层不同尺度/滚动速度的噪声（文章的 wind_noise +
+	// wind_noise2 叠加），低频带决定整片倒向、高频给单株抖动。
 	float t = TIME * wind_speed;
-	vec2 wind_a = vec2(
-		value_noise(world_xz * 0.09 + vec2(t * 0.07, 0.0)) - 0.5,
-		value_noise(world_xz * 0.11 + vec2(0.0, t * 0.06)) - 0.5
+	vec2 dir = normalize(wind_dir + vec2(1e-5, 0.0));
+	vec2 scroll = dir * t;
+	float macro = textureLod(field_tex, field_uv - scroll * 0.018, 0.0).r;
+	float detail = textureLod(field_tex, field_uv * 2.7 + scroll * 0.045, 0.0).g;
+	float gust = max((macro - 0.45) * 1.8 + (detail - 0.5) * 0.7 + 0.42, 0.0);
+	float sway = 1.0 + 0.28 * sin(t * 1.7 + phase);
+	vec2 wind_world = dir * gust * wind_strength * wind_gain * sway * 3.2;
+	// 侧向相位抖动：整片草不会像一块板子一起摆。
+	wind_world += vec2(sin(t * 2.3 + phase), cos(t * 1.9 + phase * 1.3))
+		* wind_strength * wind_gain * gust * 0.55;
+	vec3 wind_model = world_to_model(
+		vec3(wind_world.x, -0.18 * length(wind_world), wind_world.y),
+		cam_right, cam_up, cam_back
 	);
-	vec2 wind_b = vec2(
-		value_noise(world_xz * 0.31 - vec2(t * 0.11, 0.0)) - 0.5,
-		value_noise(world_xz * 0.27 + vec2(0.0, -t * 0.09)) - 0.5
-	);
-	vec2 wind = (wind_a * 1.6 + wind_b * 0.7) * wind_strength * 2.0;
-	float tip_turbulence = (value_noise(world_xz * 1.7 + vec2(t * 0.55, t * 0.31)) - 0.5)
-		* wind_strength * height * height;
-	float bend = (wind.x + tip_turbulence) * height * height * 2.2;
-	// 根部压住、只让上半段弯；wetness 让草轻微贴伏下垂，不是整体缩放。
+	VERTEX += wind_model * bend;
+
+	// 车推草：贴车处整片倒伏，外缘平滑收住；根部不动（已按高度平方加权）。
+	vec3 push_world = car_push_offset(car_push_a, car_push_strength.x, world_xz)
+		+ car_push_offset(car_push_b, car_push_strength.y, world_xz);
+	VERTEX += world_to_model(push_world, cam_right, cam_up, cam_back) * bend;
+
+	// 湿草轻微贴伏下垂，不是整体缩放。
 	float wet = clamp(wetness, 0.0, 1.0);
-	float wet_lean = wet * 0.16 * height * height;
-	VERTEX.x += bend + wet_lean;
-	VERTEX.z += wind.y * height * height * 0.75;
-	VERTEX.y -= wet * 0.10 * height * height;
+	VERTEX.y -= wet * 0.10 * bend;
+	VERTEX.x += wet * 0.16 * bend;
 
 	v_uv = UV;
 	v_color = COLOR.rgb;
-	v_world = world_pos;
+	v_field_uv = field_uv;
 	v_height = height;
+	// 距离淡出放顶点：每株算一次，不必逐像素再算相机距离。
+	v_fade = 1.0 - smoothstep(fade_start, fade_end, dist);
 }
 
 void fragment() {
 	vec4 tex = texture(grass_atlas, v_uv);
-	float camera_distance = length(VERTEX);
-	float fade = 1.0 - smoothstep(fade_start, fade_end, camera_distance);
 
-	// 世界空间团块决定“这块地长不长草”，避免整片均匀插秧。
-	float clump = clump_noise(v_world.xz);
-	float clump_mask = smoothstep(0.20, 0.68, clump);
-	float coverage = tex.a * fade * mix(1.0 - clump_strength, 1.0, clump_mask);
-	ALPHA = coverage;
+	// 成簇密度：两级噪声叠加，低频决定“这块地长不长草”，高频打散边缘。
+	float clump = texture(field_tex, v_field_uv).b * 0.68
+		+ texture(field_tex, v_field_uv * 2.3 + vec2(0.37, 0.61)).b * 0.32;
+	float clump_mask = smoothstep(0.26, 0.70, clump);
+	ALPHA = tex.a * v_fade * mix(1.0 - clump_strength, 1.0, clump_mask);
 
 	// 世界空间低频色斑（ksGrass 的 txVariation 近似）+ 少量枯草/土色。
-	float variation = 1.0 + variation_strength * 0.5
-		* sin(v_world.x * 0.37 + v_world.z * 0.21)
-		* sin(v_world.x * 0.11 - v_world.z * 0.29 + 1.7);
-	float dry = smoothstep(0.70, 0.96, value_noise(v_world.xz * 0.63 + 9.7));
+	float macro = texture(field_tex, v_field_uv * 0.37).r;
+	float variation = 1.0 + variation_strength * (macro * 2.0 - 1.0);
+	float dry = smoothstep(0.58, 0.92, texture(field_tex, v_field_uv * 0.53 + vec2(0.19, 0.43)).a);
 	vec3 base = tex.rgb * tint.rgb * v_color * variation;
 	vec3 root_col = base * (1.0 - root_darkness);
 	vec3 tip_col = base * vec3(1.05, 0.94, 0.75);
 	vec3 color = mix(root_col, tip_col, smoothstep(0.0, 1.0, v_height));
-	color = mix(color, vec3(0.25, 0.21, 0.11) * (0.7 + 0.3 * variation), dry * 0.32);
+	// 枯草色按线性空间给（图集现在是线性贴图），别用 sRGB 观感的亮棕。
+	color = mix(color, vec3(0.12, 0.10, 0.055) * (0.7 + 0.3 * variation), dry * 0.32);
 
 	float wet = clamp(wetness, 0.0, 1.0);
 	// 去饱和：草不能是荧光绿；保留一点色相但让明度主导。
 	float luma = dot(color, vec3(0.299, 0.587, 0.114));
-	color = mix(vec3(luma), color, 0.82);
+	color = mix(vec3(luma), color, 0.72);
 	// ROUGH 类：只变暗，不提高高光/金属度。
 	color *= (1.0 - 0.20 * wet);
 	ALBEDO = color;

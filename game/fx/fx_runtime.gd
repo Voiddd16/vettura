@@ -66,6 +66,9 @@ func _process(delta: float) -> void:
 			float(weather.get("wetness", 0.0)),
 			weather.get("wind", Vector3.ZERO) as Vector3
 		)
+	# 草场倒向跟着天气风（5 Hz 足够：风向以秒计变化，per-vertex 采样才需要每帧）。
+	if _grass_fx != null and is_instance_valid(_grass_fx):
+		_grass_fx.set_wind(weather.get("wind", Vector3.ZERO) as Vector3)
 
 
 func attach(world: WorldBody, cars: Array, camera: Camera3D = null) -> void:
@@ -146,7 +149,7 @@ func _build_effects() -> void:
 		_grass_fx = load("res://game/fx/grass_fx.gd").new()
 		_grass_fx.name = "GrassFX"
 		add_child(_grass_fx)
-		_grass_fx.setup(_world, track_records, quality)
+		_grass_fx.setup(_world, track_records, quality, _cars)
 
 	if enable_lighting:
 		_lighting_fx = load("res://game/fx/lighting_fx.gd").new()
