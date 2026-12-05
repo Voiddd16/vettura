@@ -16,9 +16,6 @@ const LOOK_YAW_LIMIT := 1.15
 const LOOK_PITCH_LIMIT := 0.55
 const SETTINGS_LAYER := 3
 
-const ENGINE_EXT := "engine_ext"
-const ENGINE_INT := "engine_int"
-
 ## 玩家发车位（0 = 杆位），AI 占其余格位，保证排行榜两头都有人。
 const PLAYER_GRID_SLOT := 4
 const MAX_OPPONENTS := 5
@@ -87,7 +84,6 @@ var _started := false
 
 var _audio: FmodSystem
 var _audio_ready := false
-var _engine_event := ""
 
 
 func _ready() -> void:
@@ -561,24 +557,18 @@ func _setup_audio(car_path: String) -> void:
 		_audio.queue_free()
 		_audio = null
 		return
-	if not _audio.start(64):
+	if not _audio.start(96):
 		Log.race_warn("[drive] FMOD 未启动：%s" % _audio.last_error())
 		return
+	# FSB 解包要落盘；Android 只有应用 cache 目录可写。
+	if not _audio.set_cache_dir(OS.get_cache_dir()):
+		Log.race_warn("[drive] 音频缓存目录不可用：%s" % _audio.last_error())
 	if not _audio.load_car_path(car_path):
 		Log.race_warn("[drive] 车模声效加载失败：%s" % _audio.last_error())
 		return
-	var events := _audio.event_names()
-	var event := ENGINE_INT if _camera_mode == CAMERA_COCKPIT and events.has(ENGINE_INT) \
-			else ENGINE_EXT
-	if not events.has(event):
-		event = ENGINE_INT if events.has(ENGINE_INT) else ENGINE_EXT
-	if not events.has(event):
-		Log.race_warn("[drive] 车模没有 engine_ext / engine_int，无引擎声")
+	if not _audio.set_view(_camera_mode == CAMERA_COCKPIT):
+		Log.race_warn("[drive] 视角切换失败：%s" % _audio.last_error())
 		return
-	if not _audio.play(event):
-		Log.race_warn("[drive] 播放引擎声失败：%s" % _audio.last_error())
-		return
-	_engine_event = event
 	_audio_ready = true
 	print("[drive] audio on: %s" % _audio.fallback_summary())
 
@@ -589,32 +579,17 @@ func _update_audio() -> void:
 	var rpm := _car.engine_rpm()
 	var load := clampf(_throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))),
 			0.0, 1.0)
-	_audio.set_vehicle_parameters(
-		_engine_event, rpm, _throttle, load, _car.speed_kmh(),
-		1.0 if _camera_mode == CAMERA_COCKPIT else 0.0,
-		_car.gear(), _car.max_wheel_slip_angle())
-	var forward := -_camera.global_transform.basis.z
-	_audio.set_listener(_camera.global_position, Vector3.ZERO,
-			forward, _camera.global_transform.basis.y)
-	var car_forward := -_car.global_transform.basis.z
-	_audio.set_event_transform(_engine_event, _car.global_position,
-			car_forward * _car.forward_speed_mps(), car_forward,
-			_car.global_transform.basis.y)
+	_audio.set_vehicle_state(rpm, _throttle, load, _car.speed_kmh(),
+			_car.gear(), _car.max_wheel_slip_angle())
 	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
 		_audio.step_audio()
 
 
-func _switch_engine_for_camera() -> void:
+## 座舱用 `_int` 采样、车外用 `_ext` 采样；切换只影响选样，不重建混音。
+func _sync_audio_view() -> void:
 	if not _audio_ready:
 		return
-	var events := _audio.event_names()
-	var desired := ENGINE_INT if _camera_mode == CAMERA_COCKPIT and events.has(ENGINE_INT) \
-			else ENGINE_EXT
-	if desired == _engine_event or not events.has(desired):
-		return
-	_audio.stop(_engine_event)
-	if _audio.play(desired):
-		_engine_event = desired
+	_audio.set_view(_camera_mode == CAMERA_COCKPIT)
 
 
 func _update_camera(delta: float) -> void:
@@ -740,7 +715,7 @@ func _on_camera_pressed() -> void:
 	_camera_snap = true
 	GameSettings.set_value("race", "camera", _camera_mode)
 	GameSettings.save()
-	_switch_engine_for_camera()
+	_sync_audio_view()
 	GameInput.vibrate(0.1, 0.15, 0.25)
 
 
@@ -840,7 +815,7 @@ func _on_setting_changed(section: String, key: String, _value: Variant) -> void:
 		_camera_mode = clampi(int(_value), CAMERA_CHASE, CAMERA_HOOD)
 		_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 		_camera_snap = true
-		_switch_engine_for_camera()
+		_sync_audio_view()
 	elif section == "ui" and key == "hud_style":
 		if _started:
 			_spawn_hud(false)

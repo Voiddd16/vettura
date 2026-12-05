@@ -5,6 +5,27 @@
 
 ## 未发布
 
+### 音频：改用 Core API 混音，修 APK 无声 / 回火爆音 / 高转「上不去」
+
+AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树：实测
+`Bank::getBusCount() == 0`，事件 `start()` 后实例几帧就变 invalid，任何
+`FmodEventEmitter3D` 式的 Studio 播放都出不了声。所以把 Studio 事件路径整段删掉，
+只保留真正发声的那条：切出 bank 内嵌 FSB5，按角色分层，用 Core API 混音。
+
+- 车辆总线 `ChannelGroup` → `Limiter(-1 dB)`，总增益 2.0：多层叠加不再削波；
+- 引擎层只混相邻两条采样，权重改**等功率**（cos/sin），消掉梳状/拍频；
+- `pitch = rpm / 录制转速`，范围 0.60–1.60（原来 0.75–1.20，高转听着不上去）；
+- 怠速层只在低转淡出；车外优先车尾录音；`rpm` 区间做门控；
+- 一次性音效改**暂停态起播**，设好 pitch/音量再放，回火不再「啪」一下；
+- 单条 channel 操作失败不再中断整帧；`stop()` 卸载时清理临时 FSB 文件；
+- `set_cache_dir()`：FSB 解包落盘目录，Android 必须传 `OS.get_cache_dir()`
+  （`/tmp` 在 APK 沙箱不可写，之前会静默失败 → 整机无声）；
+- `FmodSystem` API 收缩为 `start / set_cache_dir / load_car_path / set_view /
+  set_vehicle_state / stop`，GDScript 侧（`drive.gd`、`ai_lap.gd`）同步。
+
+实测（Porsche 992 GT3R，rpm 1000→8000 台阶）：峰值 -10.3…-5.3 dBFS，
+RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
+
 ### 架构：去掉 cargo workspace，拆成 4 个独立 GDExtension
 
 - 删除根 `Cargo.toml` / `Cargo.lock`：每个 crate 变成独立工程（自带

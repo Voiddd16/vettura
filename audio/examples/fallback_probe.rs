@@ -1,16 +1,24 @@
-//! FSB fallback 诊断：加载真实 AC bank，按 ai_lap 的方式驱动采样，输出 WAV。
+//! FSB 混音验收探针：加载真实 AC bank，按 rpm 台阶渲染 WAV。
 //!
 //! ```bash
-//! cargo run -q -p vettura-audio --features fmod --example fallback_probe -- \
-//!     "mods/<car dir>" /tmp/fallback.wav
+//! cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
+//!     "mods/trr_porsche_992_gt3r" /tmp/fallback.wav
 //! ```
 //!
-//! 前半段是低油门 / 4000 rpm，后半段切到全油门 / 12000 rpm 并升一挡，
-//! 用来确认引擎 on/off 层、换挡一次性采样、风/胎噪层都在混音里。
-//! 可用 Python + numpy 检查频谱：<20 Hz 应为 0%，主能量落在 200–1000 Hz。
+//! 每段 1 秒、rpm 从 1000 到 8000 每 1000 一段（共 8 段），油门固定 0.5。
+//! 用 ffmpeg 量每段峰值/RMS：
+//!
+//! ```bash
+//! ffmpeg -hide_banner -i /tmp/fallback.wav -af "astats=metadata=1:reset=1" -f null -
+//! ```
+//!
+//! 验收标准：所有段峰值 ≤ -1 dBFS（limiter 生效）、相邻段响度差 < 3 dB、
+//! 没有静音段（RMS 不为 0）。
 use std::time::Duration;
 
 use vettura_audio::{AudioEngine, VehicleParams};
+
+const FRAMES_PER_STEP: usize = 60;
 
 fn main() {
     let car = std::env::args()
@@ -18,40 +26,47 @@ fn main() {
         .expect("用法: fallback_probe <car dir> <out.wav>");
     let out = std::env::args()
         .nth(2)
-        .expect("用法: fallback_probe <car dir> <out.wav>");
+        .expect("用法: fallback_probe <car dir> <out.wav> [throttle]");
+    let throttle = std::env::args()
+        .nth(3)
+        .and_then(|value| value.parse::<f32>().ok())
+        .unwrap_or(0.5);
 
     // SAFETY: 单线程诊断程序，启动 FMOD 前设置。
     unsafe { std::env::set_var("VETTURA_AUDIO_WAV", &out) };
-    let mut engine = match AudioEngine::start(64) {
+    let mut engine = match AudioEngine::start(96) {
         Ok(engine) => engine,
         Err(err) => {
             eprintln!("FMOD 不可用（需要 --features fmod 和本地 SDK）：{err}");
             return;
         }
     };
+    engine.set_cache_dir(std::env::temp_dir());
     println!("loaded car: {:?}", engine.load_car(&car));
-    engine.play("engine_ext").expect("play");
-    for frame in 0..240 {
-        let throttle = if frame < 120 { 0.0 } else { 0.8 };
-        let rpm = if frame < 120 { 4000.0 } else { 12000.0 };
-        let params = VehicleParams {
-            rpm,
-            throttle,
-            load: throttle,
-            speed: 200.0,
-            view_blend: 0.0,
-            gear: if frame < 120 { 2 } else { 3 },
-            slip: if frame < 120 { 0.0 } else { 0.2 },
-        };
-        engine.set_vehicle_parameters("engine_ext", params).unwrap();
-        engine.update().unwrap();
-        std::thread::sleep(Duration::from_millis(8));
+    engine.set_view(false);
+
+    let steps: Vec<f32> = (1..=8).map(|step| step as f32 * 1000.0).collect();
+    for rpm in &steps {
+        println!("step rpm={rpm}");
+        for _ in 0..FRAMES_PER_STEP {
+            engine.set_vehicle_state(VehicleParams {
+                rpm: *rpm,
+                throttle,
+                load: 0.5,
+                speed: 120.0,
+                gear: 3,
+                slip: 0.0,
+            });
+            engine.update().expect("update");
+            std::thread::sleep(Duration::from_millis(16));
+        }
     }
+
     println!(
-        "fallback: {:?}",
+        "layers: {}",
         engine
             .fallback_summary()
             .unwrap_or_else(|| "N/A".to_owned())
     );
-    println!("done -> {out}");
+    println!("done -> {out} ({} steps x 1 s)", steps.len());
 }

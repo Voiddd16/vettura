@@ -511,7 +511,6 @@ version = "0.0.1"
 dependencies = [
  "libfmod",
  "thiserror",
- "tracing",
 ]
 
 [[package]]

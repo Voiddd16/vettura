@@ -180,27 +180,31 @@ if car.open("res://cars/my_car"):
 ```gdscript
 var audio := FmodSystem.new()
 add_child(audio)
-if not audio.start(64):
+if not audio.start(96):
     push_warning("FMOD not linked: ", audio.last_error())
 else:
     var car := AcCar.new()
     car.open("res://cars/my_car")
-    audio.load_car(car)
-    audio.play("engine_ext")       # 循环声：引擎、轮胎、风
-    audio.play_once("gear_grind")  # 一次性声：碰撞、换挡、回火
-    audio.set_vehicle_parameters("engine_ext", 6000.0, 0.5, 0.25, 30.0, 0.0,
-                                 3, $VehicleBody.max_wheel_slip_angle())
+    audio.set_cache_dir(OS.get_cache_dir())   # FSB 解包落点（Android 必须）
+    audio.load_car_path(car.car_root())
+    audio.set_view(true)                      # 座舱 = _int 采样
+    audio.set_vehicle_state(
+        car.engine_rpm(), throttle, load, car.speed_kmh(),
+        car.gear(), car.max_wheel_slip_angle())
 ```
 
-- `start(max_channels)` 启动 FMOD runtime，并把坐标系设为 Godot 的右手系；
-- `load_car(car)` / `load_car_path(path)` 把 `.bank` 字节交给 FMOD；老 AC bank 的
-  Studio 事件缺 bus 静音时，会切到内嵌 FSB5 采样 + Core API fallback（详见
-  [audio.md](audio.md) 的「老 AC bank 的实际发声路径」）；
-- `event_count()` / `event_name(i)` / `event_guid_by_name(name)` 来自
-  `sfx/GUIDs.txt`；
-- `parameter_names(event)` / `set_vehicle_parameters(...)` 用于不同 mod 的参数名适配；
-- `set_event_transform()` / `set_listener()` 用 Vettura 物理帧
-  （`+X` 右、`+Y` 上、`-Z` 前）；`process()` 每帧自动调用 FMOD `update`。
+- `start(max_channels)` 启动 FMOD Core；建议 96（每条循环采样常驻一个 channel）；
+- `set_cache_dir(path)` FSB 解包临时文件的落点，Android 必须传
+  `OS.get_cache_dir()`（`/tmp` 在 APK 沙箱不可写）；
+- `load_car_path(path)` 定位 `<car>/sfx/<id>.bank`，切出 FSB5、按角色建立混音层；
+- `set_view(cockpit)` 决定用 `_int` 还是 `_ext` 采样；
+- `set_vehicle_state(rpm, throttle, load, speed, gear, slip)` 每帧调用一次，
+  `process()` 里统一消费；
+- `stop()` 卸载混音层（换车）；`event_names()` / `event_count()` 只读诊断。
+
+**没有** `play()` / `set_parameter()` / `set_listener()`：AC bank 是 FEV 容器，
+没有 Studio 的 `bus:/` 混音树，事件实例起不来；发声完全走 FSB 混音
+（详见 [audio.md](audio.md)）。
 
 未启用 `fmod` feature 时这些接口仍存在，但 `start()` 返回 `false` 并在
 `last_error()` 里说明原因；SDK 下载与版本锁定见 [audio.md](audio.md)。

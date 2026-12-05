@@ -1,51 +1,58 @@
 # vettura-audio
 
-AC 车模音频发现 + **FMOD Studio runtime 直连**。Rust 侧不解码音频：bank 里的
-FMOD 封装由 FMOD Engine 解码；只读一层参数表，给 FSB5 回退提供「哪个采样在
-哪个 rpm 区间、根转速是多少」。老 AC bank 缺 master bus、Studio 事件静音时，
-会扫描 bank 内嵌的 FSB5 容器，把真实采样交给 Core API 播放（见 `docs/audio.md`）。
+AC 车模音频：bank 发现 + **FSB5 采样分层混音**。
+
+AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（实测
+`Bank::getBusCount() == 0`，事件实例几帧后变 invalid），Studio 事件在这类 bank
+上永远无声。所以这一层不走 Studio：切出 bank 内嵌的 FSB5，按采样名分配角色，
+用 Core API 的 channel 自己混音。
 
 ## 模块地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `guids.rs` | 解析 `sfx/GUIDs.txt`：事件名 ↔ GUID 表（`SoundEvent`） |
-| `bank.rs` | 只读解析 bank 的 `PRMB` / `PMLB` / `WAIB` / `WAV ` / `INST`：子采样 → `rpms` 区间与（Studio）autopitch 根；FEV 没有根时只给区间 |
-| `manifest.rs` | `SoundManifest`：定位 `sfx/<car_id>.bank`，事件表落位 |
-| `runtime.rs` | `AudioEngine` 门面：`Studio::create` → `load_bank_memory` → `get_event` → `create_instance/start` → 每帧 `update`；3D 听者与车辆参数（rpm/load…）注入，候选参数名自适应不同 mod |
-| `runtime/roles.rs` | **统一采样解析器**：按通用 AC 命名 + 时长 + `ext/int` 视角给 FSB 采样分配角色；不含车型分支，带单元测试 |
-| `runtime/engine.rs` | `FmodEngine`：真正调用 libfmod 的实现（仅 `fmod_sdk_found` 时编译），含参数名探测、3D 属性转换与 FSB5 fallback 混音 |
-| `examples/fallback_probe.rs` | 诊断例程：加载真车 bank，按角色驱动 fallback 并写 WAV |
+| `guids.rs` | 解析 `sfx/GUIDs.txt`：事件名 ↔ GUID 表（诊断用） |
+| `manifest.rs` | `SoundManifest`：定位 `sfx/<car_id>.bank` |
+| `bank.rs` | 只读解析 `PRMB` / `PMLB` / `WAIB` / `WAV ` / `INST`：子采样 → rpm 区间与 autopitch 根 |
+| `runtime.rs` | `AudioEngine` 门面：start / load / set_view / set_vehicle_state / update |
+| `runtime/engine.rs` | **混音器**：FSB 解包、ChannelGroup + Limiter、等功率交叉、一次性音效 |
+| `runtime/roles.rs` | 采样分类（名字 + 时长 → 角色），不含车型分支，带单测 |
+| `examples/fallback_probe.rs` | rpm 台阶渲染 WAV，配合 ffmpeg 量峰值/RMS |
 | `examples/bank_roots.rs` | 不需要 SDK：打印真实 bank 的逐采样 rpm 区间 |
-| `runtime/plugins.rs` | bank 插件（FMOD Distance Filter）的搜索顺序与注册（仅 `fmod_sdk_found` 时编译） |
 | `error.rs` | `AudioError`（含 `NotLinked`） |
 
-## 版本与兼容规则（细节见 `docs/audio.md`）
+## 混音要点
 
-- 锁定 FMOD Engine SDK **2.02.22**，`libfmod ~2.222`；
-- 2.02.22 runtime 只保证加载 **2.02.x** 编出的 bank（2.03/2.04 不保证）；
-- **只动态链接，SDK 二进制不入库**：本地由 `scripts/fetch_fmod.py` 拉到 `.cache/fmod/`，
-  凭证在 `.fmod.env`（gitignore）。
+- 车辆总线 `ChannelGroup("vettura-car")` → `Limiter(-1 dB)`，总增益 2.0；
+- 引擎层只混相邻两条采样，权重 **等功率**（cos/sin）；
+- `pitch = rpm / 录制转速`，范围 0.60–1.60；
+- rpm 区间做门控；怠速层只在低转淡出；
+- 一次性音效**暂停态起播**，设好参数再放；
+- 单条 channel 操作失败不打断整帧。
+
+细节与实测数据见 [`docs/audio.md`](../docs/audio.md)。
+
+## 版本与兼容
+
+- 锁定 FMOD Engine SDK **2.02.22**（`libfmod ~2.222`，crate 最新只到 2.222.6）；
+- 只动态链接，SDK 二进制不入库：`scripts/fetch_fmod.py` 拉到 `.cache/fmod/`。
 
 ## 无 SDK 也能编译
 
 没找到本地 SDK 时，build.rs 输出 `fmod_sdk_missing`：`AudioEngine` API 完整保留，
-`start()` 返回 `AudioError::NotLinked`。因此默认构建在任何机器都能
-编译/测试/跑视觉与物理链路，接真声音才需要 feature：
+`start()` 返回 `AudioError::NotLinked`。因此默认构建在任何机器都能编译/测试。
 
 ```bash
 cd scripts && python3 fetch_fmod.py                    # 拉 SDK（一次性）
-cargo build --manifest-path ext/audio/Cargo.toml --features fmod          # 真机音频
+cargo build --manifest-path ext/audio/Cargo.toml --features fmod
 ```
 
-APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打进导出目录），
-这是预期行为，不是 bug。
+APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打进导出目录）。
 
 ## 边界（不放入）
 
-- bank/FSB 的音频解码与最终混音策略（FMOD 负责）；Rust 只切出 FSB5 容器、
-  按采样名挑角色并设音量/音调；
-- Godot 节点封装（`probes/fmod_system.rs` 的 `FmodSystem`）；
+- 音频解码与最终混音（FMOD 负责）；Rust 只切 FSB5、按角色设音量/音高；
+- Godot 节点封装（`ext/audio/src/fmod_system.rs` 的 `FmodSystem`）；
 - 车目录结构（`assets/`）。
 
 ## 验证
@@ -53,11 +60,6 @@ APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打�
 ```bash
 cargo test --manifest-path audio/Cargo.toml
 cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
-  "mods/trr_porsche_992_gt3r" /tmp/fallback.wav        # 需 SDK + mods/ 真车
-godot --headless --path . res://probes/fmod_probe.tscn   # 需 --features fmod + mods/ 真车
+  "mods/trr_porsche_992_gt3r" /tmp/fallback.wav 0.5      # 需 SDK + mods/ 真车
+godot --headless --path . res://probes/fmod_probe.tscn   # 需 --features fmod + 真车
 ```
-
-## 相关文档
-
-- [`docs/audio.md`](../docs/audio.md)：版本锁定、GUID 事件表、参数映射
-- [`scripts/README.md`](../scripts/README.md)：SDK 拉取与打包

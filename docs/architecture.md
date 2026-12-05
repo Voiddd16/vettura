@@ -210,19 +210,19 @@ stub，所以 `cargo build --features chrono` 在任意机器上都能编译。
 
 ### `vettura-audio`
 
-车模声音发现 + FMOD runtime 直达：
+车模声音发现 + FSB5 采样分层混音：
 
-- `guids`：解析 AC 车目录 `sfx/GUIDs.txt`，拿到事件名 / 路径 / GUID；
+- `guids`：解析 AC 车目录 `sfx/GUIDs.txt`，拿到事件名 / 路径 / GUID（诊断用）；
 - `manifest`：定位 `sfx/<car_id>.bank`，产出 `SoundManifest`；
-- `runtime`：`AudioEngine` 直接把 bank 字节交给 FMOD Studio runtime
-  （`Studio::create` → `load_bank_memory` → `get_event` → `create_instance/start` → `update`），
-  并用候选参数名适配不同 mod。
+- `bank`：只读解析 `PRMB`/`PMLB`/`WAIB`/`WAV `/`INST`，给出子采样 → rpm 区间；
+- `runtime`：`AudioEngine` 从 bank 切出 FSB5，用 Core API 的 channel 分层混音：
+  `ChannelGroup` → `Limiter(-1 dB)`，rpm/throttle/挡位每帧驱动音量与音高。
 
-**不放入**：bank / FSB 解析、音频解码、混音策略。FMOD 负责这些；crate 只负责
-“把 AC 的 GUID 表和 bank 路径送到 FMOD”。
+**不放入**：Studio 事件播放（AC bank 是 FEV 容器，没有 `bus:/` 混音树，
+`Bank::getBusCount() == 0`，事件实例起不来）；音频解码（FMOD 负责）。
 
-版本/兼容规则见 [`docs/audio.md`](audio.md)：锁定 FMOD Engine **2.02.22**、
-`libfmod ~2.222`，动态链接，SDK 不入库；2.02.22 runtime 只保证加载 2.02.x bank。
+版本见 [`docs/audio.md`](audio.md)：锁定 FMOD Engine **2.02.22**、
+`libfmod ~2.222`，动态链接，SDK 不入库。
 
 `fmod` feature 默认关闭。关闭时 `AudioEngine` / `FmodSystem` 保留完整 API，但
 `start()` 返回 `NotLinked`，因此没有 FMOD SDK 的机器仍能编译、测试、运行视觉与
@@ -249,7 +249,7 @@ stub，所以 `cargo build --features chrono` 在任意机器上都能编译。
 - `WorldBody`（Node3D）：拥有 `vettura_assets::TrackModule` + `World`，负责
   赛道安装、多车调度、固定步长推进、圈速计时，以及把 `VehicleSnapshot`
   同步回场景树。这是主项目调用 Rust 侧赛车模拟的入口；
-- `FmodSystem`（Node3D）：每帧调用 FMOD `update`，并提供播放 / 参数 / 3D 听者接口；
+- `FmodSystem`（Node3D）：每帧推进 FSB 混音，接收车辆状态并切换座舱/车外采样；
   车目录通过 `load_car_path()` 传字符串，不依赖 `AcCar` 类型；
 - `AcVisualCompat`（RefCounted）：扫描 AC mod，报告材质 / `ext_config` / FX 兼容性；
 - `VetturaLogger`（RefCounted）：GDScript 日志 API（reload / set_level / recent / dump）。

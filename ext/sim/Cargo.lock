@@ -970,7 +970,6 @@ name = "vettura-audio"
 version = "0.0.1"
 dependencies = [
  "thiserror",
- "tracing",
 ]
 
 [[package]]

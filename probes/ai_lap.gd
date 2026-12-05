@@ -126,8 +126,6 @@ const TARGET_LAPS := 1
 const DEFAULT_AI_SKILL := 100
 
 ## FMOD 声效事件：AC 车模通用命名，驾驶位用车内声，其余视角用车外声。
-const ENGINE_EXT := "engine_ext"
-const ENGINE_INT := "engine_int"
 
 ## 全程 ABS / TC 开：验的是「链路」，不是物理边界。
 const ABS_ON := true
@@ -148,7 +146,6 @@ var _last_input := [0.0, 0.0, 0.0]
 ## FMOD 声效：start() + load_car_path() 都成功才真正播放。
 var _audio: FmodSystem
 var _audio_ready := false
-var _engine_event := ""
 
 ## 最长连续 0 轮接触时长（秒）。F1 高速过 crest 会短暂腾空（实测 150 km/h
 ## 腾空 ~2–3 s 属正常），所以不能用「瞬时 min contacts」判丢赛道；真丢赛道
@@ -495,29 +492,14 @@ func _setup_audio() -> void:
 	if not _audio.load_car_path(_car_dir):
 		push_warning("[ai-lap] 声效 bank 加载失败（%s），本圈无声" % _audio.last_error())
 		return
-
-	# 驾驶位用车内声，其余视角用车外声；某个事件缺失时退回另一个。
-	var events := _audio.event_names()
-	if _view == "cockpit" and events.has(ENGINE_INT):
-		_engine_event = ENGINE_INT
-	else:
-		_engine_event = ENGINE_EXT
-	if not events.has(_engine_event):
-		push_warning("[ai-lap] 车模没有 %s / %s，本圈无声" % [ENGINE_EXT, ENGINE_INT])
-		return
-	if not _audio.play(_engine_event):
-		push_warning("[ai-lap] 播放 %s 失败（%s），本圈无声" % [_engine_event, _audio.last_error()])
-		return
+	_audio.set_cache_dir(OS.get_cache_dir())
+	_audio.set_view(_view == "cockpit")
 
 	_audio_ready = true
-	print("[ai-lap] audio on: event=%s bank=%s" % [_engine_event, _audio.soundbank_path()])
-	print("[ai-lap] audio fallback: %s" % _audio.fallback_summary())
+	print("[ai-lap] audio on: bank=%s" % _audio.soundbank_path())
+	print("[ai-lap] audio layers: %s" % _audio.fallback_summary())
 
-## 每帧把车辆状态喂给 FMOD 的引擎事件。
-##
-## 这里只写参数、不设 3D 声源/听者：FMOD 的默认听者与事件都在原点，引擎声就会
-## 以固定音量持续播放（`fmod_probe` 也是这么验的）。参数名由 FmodSystem 侧用
-## 候选名逐个尝试，缺失的直接跳过，这里只管给值。
+## 每帧把车辆状态喂给混音层。
 func _update_audio(_delta: float) -> void:
 	if not _audio_ready:
 		return
@@ -526,9 +508,8 @@ func _update_audio(_delta: float) -> void:
 	var throttle: float = _last_input[0]
 	# 没有独立的发动机负载信号，用油门配合转速做近似：高转全油门负载也略降。
 	var load := clampf(throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))), 0.0, 1.0)
-	_audio.set_vehicle_parameters(
-		_engine_event, rpm, throttle, load, _car.speed_kmh(),
-		1.0 if _view == "cockpit" else 0.0,
+	_audio.set_vehicle_state(
+		rpm, throttle, load, _car.speed_kmh(),
 		_car.gear(), _car.max_wheel_slip_angle()
 	)
 	# WAV 录制：每个物理帧推进一步混音，让音轨时长与仿真/视频时间轴一致。
