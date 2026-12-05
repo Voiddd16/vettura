@@ -3,47 +3,64 @@
 本项目所有工程脚本都用 Python 标准库编写，**零第三方包依赖**，
 直接用 `python3`（≥ 3.10）运行，不需要 uv / venv / pip。
 
-## 当前脚本
+## 分簇结构
 
-| 脚本 | 职责 |
-| --- | --- |
-| `build.py` | 一键编译链：默认进 **TUI**（交互选「平台 + 架构」「动作」「flavor」），也支持参数化 `--platform macos+arm64,windows+x86_64`；老用法 `host` / `android` / `apk` / `all` / `check` / `test` 保留。`--flavor dev\|release`（`--release` 为其别名）、`--profile`、`--export-mode`、`--hud`、`--fmod`、`--export`、`--strict`、`--dry-run`、`--list`。Android 细节内部转发 `android.py`，桌面跨架构自动 `rustup target add`，macOS 多架构自动 `lipo` 成 universal |
-| `build_info.py` | 构建信息戳：`stamp()` 写 `game/build_info.json`；`flavor_features()` 在导出窗口内临时改写 `export_presets.cfg` 的 `custom_features` 再逐字节还原（该文件被 gitignore，不能提交） |
-| `extensions.py` | 扩展清单（唯一事实来源）：4 个扩展的包名 / 目录 / 库名、纯库与工具列表、产物文件名规则；`build.py` / `android.py` / `pack_fmod.py` 共用。仓库没有 cargo workspace，所有构建按这份清单逐个 `--manifest-path` 跑 |
-| `tui.py` | 极简终端 UI（纯标准库，ANSI + `termios`）：方向键/空格多选、单选、确认。没有 `termios`（Windows）或非 TTY 时自动降级成「输序号」问答 |
-| `hud_build.py` | HUD 构建选项：校验风格素材、写 `game/hud/build_manifest.cfg`、导出期临时把未选风格加进 `export_presets.cfg` 的 `exclude_filter` |
-| `clean.py` | 清理构建产物与缓存：`quick`（增量缓存等）/ `rust`（整个 target/）/ `godot`（导入缓存+模板下载缓存）/ `artifacts`（build/）/ `all`，默认预览，`--run` 才真删 |
-| `android.py` | 移动端初始化与导出全流程：配置诊断、下载模板、写入 SDK 设置、装 NDK、编译 Android .so、导出 APK，每步幂等可单独执行；`--fmod` 额外链接 FMOD 并在导出后注入 APK |
-| `fetch_fmod.py` | 从 fmod.com 下载 FMOD Engine SDK 2.02.22，解压到本地 `.cache/`，并编译 AC/mod bank 可能依赖的 `FMOD Distance Filter` DSP 插件（`--android` 拉 Android 包，按 ABI 收集、用 NDK 交叉编译插件） |
-| `pack_fmod.py` | 把 FMOD 运行期动态库放进发行物：桌面拷到导出目录，Android 注入 APK 的 `lib/<abi>/` 并 `zipalign`/`apksigner` 重签；缓存缺失时自动下载 |
-| `load_probe.py` | 生成合成车模（`.kn5` + 合法 DXT1 DDS）并跑 Godot 无头加载探针，输出解析 / 冷实例化 / 缓存命中 / 分帧加载四段耗时 |
-| `run_ai_lap_test.py` | AI 整圈测试全流程：全量重编译 → test/fmt → 车后/驾驶位两段**直录**（引擎 MovieWriter 边跑边写 AVI + FMOD WAV 音轨）→ atempo 对齐混流 → 两段合并 → 抽帧/音量 QA → `REPORT.md` |
-| `record_ai_lap.py` | 单视角快速录制：`--write-movie` 直出整段 AVI，ffmpeg 转 mp4 并混入 FMOD 音轨；`run_ai_lap_test.py` 的轻量版 |
-| `capture_telemetry.py` | 抓取 UDP 遥测 JSON 帧并按行写文件（调试 `telemetry.cfg` 用） |
-| `engine_patch.py` | 按 `engine/patches/<version>/series` 检查/应用 Godot 补丁；只包 `git apply`，不构建 |
+主目录只放**命令行入口脚本**（薄转发）和这份说明；真正的实现按功能分在三个子目录：
+
+```
+scripts/
+├── build.py  android.py  clean.py  bundle_resources.py      ← 入口（转发 build/）
+├── fetch_fmod.py  pack_fmod.py                             ← 入口（转发 audio/）
+├── load_probe.py  capture_telemetry.py  record_ai_lap.py
+├── run_ai_lap_test.py  gen_hud_assets.py  engine_patch.py   ← 入口（转发 tools/）
+├── README.md
+├── build/     编译 · 打包 · 导出主链
+│   ├── build.py             一键编译链（TUI / 参数化 / 老用法）
+│   ├── android.py           Android SDK/NDK、.so 编译、APK 导出
+│   ├── build_info.py        构建信息戳 + flavor 特征注入
+│   ├── bundle_resources.py  bundled/ 内置资源与 APK 不压缩处理
+│   ├── clean.py             清理构建产物与缓存
+│   ├── extensions.py        扩展清单（唯一事实来源，跨簇共用）
+│   ├── hud_build.py         HUD 风格构建选项
+│   └── tui.py               纯标准库终端 UI
+├── audio/     FMOD SDK 与运行期
+│   ├── fetch_fmod.py        拉 SDK / 编译 DSP 插件
+│   └── pack_fmod.py         拷运行期库 / 注入 APK / 重签
+└── tools/     验证 · 探针 · 录制 · 杂项
+    ├── load_probe.py        合成车模加载性能探针
+    ├── capture_telemetry.py UDP 遥测抓取
+    ├── record_ai_lap.py     单视角快速录制
+    ├── run_ai_lap_test.py   AI 整圈测试全流程
+    ├── gen_hud_assets.py    生成 HUD 素材
+    └── engine_patch.py      Godot 补丁检查/应用
+```
+
+根目录的入口脚本只是 `runpy.run_path` 一层转发，所有命令路径与分簇前完全一致；
+改实现时改子目录里的文件，不要改入口。跨簇导入由实现脚本自己补 `sys.path`，
+不需要 `__init__.py`。
 
 ## 使用方式
 
-```bash
-cd /path/to/vettura/scripts
+命令仍从仓库根执行，**不需要带簇名**：
 
+```bash
 # 首次/更新 SDK（需要 fmod.com 账号）
-python3 fetch_fmod.py
+python3 scripts/fetch_fmod.py
 
 # CI/多平台
-python3 fetch_fmod.py --all
+python3 scripts/fetch_fmod.py --all
 
 # Android（arm64-v8a + x86_64，插件用 NDK clang++ 编）
-python3 fetch_fmod.py --android
+python3 scripts/fetch_fmod.py --android
 
 # 已下载过，只重新解压 + 重建 runtime 与插件
-python3 fetch_fmod.py --extract-only
+python3 scripts/fetch_fmod.py --extract-only
 ```
 
 ## Android + FMOD
 
 ```bash
-python3 fetch_fmod.py --android          # 首次：拉 Android SDK 到 .cache/fmod/
+python3 scripts/fetch_fmod.py --android   # 首次：拉 Android SDK 到 .cache/fmod/
 python3 scripts/build.py android --fmod  # 两个 ABI 的 libvettura_ext_*.so（链接 fmod）
 python3 scripts/build.py apk --fmod      # 导出 APK → 注入 lib/<abi>/libfmod*.so → 重签
 ```
@@ -149,10 +166,14 @@ python3 scripts/build.py --platform all --dry-run             # 看计划不执�
 python3 scripts/build.py -p win+x86 --strict                  # 不可用就直接失败
 ```
 
-`--flavor dev|release` 是唯一入口，派生 cargo profile / 导出模板 /
-`custom_features` / 日志策略 / 大厅构建戳；`--release` 保留为
-`--flavor release` 的别名，`--profile` / `--export-mode` 可单独覆盖某一项。
+`--flavor dev|release` 是唯一入口，派生导出模板 / `custom_features` / 日志策略
+/ 大厅构建戳；**两种 flavor 都用 cargo release profile（`STRIP=symbols`，
+与正式版同一套编译参数，不带符号表）**。`--release` 保留为 `--flavor release`
+的别名，`--profile` / `--export-mode` 可单独覆盖某一项。
 取舍见 `docs/plans/build-flavor.md`。
+
+Android 相关开关：`--bundle` / `--bundle-compress auto|none`（内置资源压缩模式），
+`--split-arch`（每个 ABI 单独出 `Vettura-<abi>.apk`，默认一个包带全部 ABI）。
 
 平台别名：`mac`/`osx`/`darwin`、`win`、`linux`、`android`；
 架构别名：`arm64`/`aarch64`/`armv8a`/`arm64-v8a`、`x86_64`/`x64`/`x86`/`amd64`、

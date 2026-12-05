@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 MANIFEST = ROOT / "game" / "hud" / "build_manifest.cfg"
 PRESETS = ROOT / "export_presets.cfg"
 

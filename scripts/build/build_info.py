@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 INFO_PATH = ROOT / "game" / "build_info.json"
 PRESETS = ROOT / "export_presets.cfg"
 # 改写 export_presets.cfg 前的原件备份：进程被 kill -9 时 `finally` 不执行，

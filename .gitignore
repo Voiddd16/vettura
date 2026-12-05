@@ -12,6 +12,7 @@ export_presets.cfg
 .cache/
 scripts/.venv/
 scripts/__pycache__/
+scripts/*/__pycache__/
 
 # Rust workspace 构建产物（workspace 根就是工程根）
 /target/*
@@ -45,8 +46,11 @@ skills-lock.json
 # HUD 构建盖章（scripts/build.py --hud 生成，随构建变化）
 game/hud/build_manifest.cfg
 
-# 构建信息戳（scripts/build_info.py 生成；dev 直接跑编辑器时允许缺失，运行时降级）
+# 构建信息戳（scripts/build/build_info.py 生成；dev 直接跑编辑器时允许缺失，运行时降级）
 game/build_info.json
+# 编译时内置资源：只跟踪说明文件，实际资源是本地文件
+/bundled/**
+!/bundled/README.md
 # export_presets.cfg 改写前的临时备份（进程被 kill 时用于下次还原）
 export_presets.cfg.vettura-bak
 
