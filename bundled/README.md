@@ -53,6 +53,15 @@ python3 scripts/bundle_resources.py --list
 `--garage` / `--car` / `--track` 给 `bundled/<类别>/` 下的目录名；给其它路径时
 脚本会先把目录拷进对应类别。不传 `--garage` 时取 `garage/` 下第一个目录当默认展厅。
 
+### 分发边界
+
+本目录的**内容不入库**（`.gitignore` 只放行这份 README），仓库也不提供任何成品包：
+需要的人在本地用 `--garage` / `--car` / `--track` 填进来，所以 `build_id` 按机器不同。
+
+默认行为是"有内容就带上"（`--bundle` 只是显式确认）。**把包发给别人时用
+`--no-bundle` 明确关掉**——本地能玩的内容不等于有分发权。项目没有 CI，构建产物只在
+本机产生，包内内容的授权由编译者自己负责。
+
 ### 限制
 
 - 内置车辆/赛道只是随包分发的第一份内容，玩家仍可在车库/赛道选择页覆盖；
@@ -114,6 +123,17 @@ python3 scripts/bundle_resources.py --list
 `--garage` / `--car` / `--track` take a directory name under `bundled/<category>/`;
 any other path is copied into the matching category first. Without `--garage`,
 the first directory under `garage/` becomes the default showroom.
+
+### Distribution boundary
+
+**No content in this directory is version-controlled** (`.gitignore` only lets this
+README through) and no ready-made build is published from this repository: you fill
+it in locally via `--garage` / `--car` / `--track`, so `build_id` differs per machine.
+
+The default is "bundle whatever is here" (`--bundle` only makes it explicit). **Pass
+`--no-bundle` before handing a build to anyone else** — content you may run locally is
+not necessarily content you may redistribute. There is no CI: builds only happen on
+your machine, and whoever compiles owns the licensing of what's inside.
 
 ### Limitations
 

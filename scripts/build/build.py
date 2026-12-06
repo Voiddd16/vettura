@@ -231,6 +231,8 @@ class Plan:
     cars: list[str] = field(default_factory=list)
     tracks: list[str] = field(default_factory=list)
     bundle: bool = False
+    # 显式关闭：即使 bundled/ 有内容也不进包（对外分发时用）。
+    no_bundle: bool = False
     bundle_compress: str = "auto"
     split_arch: bool = False
     jobs: int = 0
@@ -320,7 +322,8 @@ def legacy_plan(action: str, args: argparse.Namespace) -> Plan:
     android_all = [v for v in VARIANTS if v.platform == "android" and v.arch != "armv7"]
     plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
                 garage=args.garage or "", cars=args.car or [], tracks=args.track or [],
-                bundle=args.bundle, bundle_compress=args.bundle_compress,
+                bundle=args.bundle, no_bundle=args.no_bundle,
+                bundle_compress=args.bundle_compress,
                 split_arch=args.split_arch,
                 godot=Path(args.godot).expanduser(), dry_run=args.dry_run,
                 strict=args.strict, **plan_overrides(args))
@@ -540,11 +543,19 @@ def describe(plan: Plan) -> list[str]:
         f"HUD={plan.hud}",
         f"jobs={plan.jobs}" if plan.jobs else "",
     ])) or "无")
-    selections = bundle_selections(plan)
-    if plan.bundle or selections or bundled.has_content():
-        lines.append("内置资源：bundled/（{} · {}）".format(
-            bundled.describe(selections),
-            "auto 压缩" if plan.bundle_compress == "auto" else "none 不压缩"))
+    # 只编译库时不涉及内置资源，别在计划里制造噪音。
+    if plan.export:
+        selections = bundle_selections(plan)
+        wanted = bundle_wanted(plan, selections)
+        if plan.no_bundle:
+            if wanted:
+                lines.append("内置资源：跳过（--no-bundle：bundled/ 的内容不进包）")
+        elif wanted:
+            mode = "auto 压缩" if plan.bundle_compress == "auto" else "none 不压缩"
+            # 自动启用要写明，否则很容易在“只是打个包”时把本地内容带出去。
+            auto = "" if (plan.bundle or selections) else " · 自动启用，--no-bundle 可关闭"
+            lines.append("内置资源：bundled/（{} · {}{}）".format(
+                bundled.describe(selections), mode, auto))
     if plan.split_arch and any(v.platform == "android" for v in plan.variants):
         lines.append("Android：按 ABI 拆包（split-arch）")
     return lines
@@ -553,6 +564,16 @@ def describe(plan: Plan) -> list[str]:
 def bundle_selections(plan: Plan) -> list[bundled.Selection]:
     """Plan 里的车库/车辆/赛道参数 → 待落进 bundled/ 的选择列表。"""
     return bundled.plan(plan.garage or None, plan.cars, plan.tracks)
+
+
+def bundle_wanted(plan: Plan, selections: list[bundled.Selection]) -> bool:
+    """是否**打算**内置资源（不考虑 `--no-bundle` 的否决）。
+
+    三种来源：显式 `--bundle`、给了具体选择、或 `bundled/` 已有内容。最后一条是
+    为了方便本地迭代（填过一次就一直带上），但也意味着"只是打个包"会把本地内容
+    一起带出去——所以对外分发必须用 `--no-bundle` 明确关掉。
+    """
+    return plan.bundle or bool(selections) or bundled.has_content()
 
 
 def execute(plan: Plan) -> int:
@@ -616,7 +637,10 @@ def execute(plan: Plan) -> int:
         # 内置资源：按 --bundle-compress 决定压缩模式，导出钩子负责塞文件/裁剪。
         # 显式 --bundle、给了具体选择、或 bundled/ 已有内容时都启用。
         selections = bundle_selections(plan)
-        use_bundle = plan.bundle or bool(selections) or bundled.has_content()
+        use_bundle = bundle_wanted(plan, selections) and not plan.no_bundle
+        if plan.no_bundle and bundle_wanted(plan, selections):
+            # 本地能玩不等于可以分发：显式关掉时留一条记录，避免事后翻包才发现。
+            print("[bundle] --no-bundle：bundled/ 不进包（对外分享时用这个）")
         if use_bundle:
             bundled.prepare(selections, plan.bundle_compress)
         # custom_features / include_filter 只在这段窗口里被改写，
@@ -813,6 +837,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fmod", action="store_true", help="接 FMOD（Android 一并注入 APK）")
     parser.add_argument("--bundle", action="store_true",
                         help="把 bundled/ 打进包；有 bundled/ 内容时也会自动启用")
+    parser.add_argument("--no-bundle", action="store_true",
+                        help="即使 bundled/ 有内容也不打进包（对外分享时用：本地能玩的内容不一定可分发）")
     parser.add_argument("--bundle-compress", choices=["auto", "none"], default="auto",
                         help="auto（默认）= 压成 payload，运行时解压；none = 原样进包，运行时只拷贝不解压")
     parser.add_argument("--split-arch", action="store_true",
@@ -852,7 +878,8 @@ def main() -> None:
 
     plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
                 garage=args.garage or "", cars=args.car or [], tracks=args.track or [],
-                bundle=args.bundle, bundle_compress=args.bundle_compress,
+                bundle=args.bundle, no_bundle=args.no_bundle,
+                bundle_compress=args.bundle_compress,
                 split_arch=args.split_arch,
                 godot=Path(args.godot).expanduser(), check=args.check,
                 test=args.test, dry_run=args.dry_run, **plan_overrides(args))

@@ -59,12 +59,28 @@ python3 scripts/build.py -p android+arm64 --flavor dev --profile release \
 python3 scripts/build.py -p android+arm64 --bundle --bundle-compress none \
     --garage ltk_csr_garage --export --yes
 
+# 对外分享：即使 bundled/ 有内容也不打进包
+python3 scripts/build.py -p android+arm64 --fmod --no-bundle --export --yes
+
 # 查看现状
 python3 scripts/bundle_resources.py --list
 ```
 
 `--garage` / `--car` / `--track` 给 `bundled/<类别>/` 下的目录名；给别的路径时
 脚本会先拷进 `bundled/` 对应类别。不传 `--garage` 时取 `garage/` 下第一个目录。
+
+## 分发边界
+
+`bundled/` 的内容**不入库**（`.gitignore` 只放行 `README.md`），本仓库也不发布任何
+带内容的成品包：需要的人在本机用 `--garage/--car/--track` 填进去，因此 `build_id`
+按机器不同。
+
+默认行为是「有内容就带上」（`--bundle` 只是显式确认，方便本地反复迭代）。**把包交给
+别人之前用 `--no-bundle` 关掉**——本地能玩的内容不等于有分发权。项目没有 CI，构建
+只在本机发生，包内内容的授权由编译者负责。
+
+这条也和「不做空 bundle 检查」一致：既然没有统一的构建机，检查没有意义；
+真正的护栏是 `--no-bundle` 的显式开关与 `.gitignore`。
 
 ## 限制
 
