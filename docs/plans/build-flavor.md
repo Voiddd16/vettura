@@ -95,7 +95,7 @@ GDScript 降级成"未标记的 dev 构建"，不报错）。
 
 | 文件 | 改动 |
 | --- | --- |
-| `scripts/build_info.py`（新） | `collect` / `stamp` / `flavor_features()` 上下文管理器 |
+| `scripts/build/build_info.py`（新） | `collect` / `stamp` / `flavor_features()` 上下文管理器 |
 | `scripts/build.py` | `Plan.release` → `Plan.flavor`；`--flavor/--profile/--export-mode`；TUI 从两个 checkbox 改成 flavor 单选 |
 | `scripts/android.py` | `step_lib` 的 `--release`、`step_export` 的 `--export-debug` 参数化 |
 | `.gitignore` | 忽略 `game/build_info.json` |

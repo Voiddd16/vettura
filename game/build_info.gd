@@ -1,5 +1,5 @@
 extends RefCounted
-## 构建信息（读 `res://game/build_info.json`，由 `scripts/build_info.py` 在导出前生成）。
+## 构建信息（读 `res://game/build_info.json`，由 `scripts/build/build_info.py` 在导出前生成）。
 ##
 ## 用 `const BuildInfo := preload("res://game/build_info.gd")` 取用，**不要**
 ## 加 `class_name`：全局类名依赖 `.godot/global_script_class_cache.cfg`，而

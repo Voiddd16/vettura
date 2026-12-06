@@ -113,7 +113,7 @@ race-control/
     fixtures/*.jsonl         # 帧流 + 期望事件
 ```
 
-`scripts/extensions.py` 的 `LIB_CRATES` 加一行 `"race-control"`，`check` / `test` 自动覆盖。
+`scripts/build/extensions.py` 的 `LIB_CRATES` 加一行 `"race-control"`，`check` / `test` 自动覆盖。
 
 **当前实际落地**（2026-12-03）：`lib.rs` / `penalty.rs` / `hash.rs` / `ruleset/{mod,validate,migrate,presets}.rs`
 + `rulesets/*.toml` + `tests/ruleset_schema.rs` + `README.md` / `RULESET.md`。
@@ -586,7 +586,7 @@ impl RuleSet { pub fn digest(&self) -> u64; }
   `control.rs` / `frame.rs` / `penalty.rs` / `view.rs` 等，**行为不变**；
 - `world` 删 `mod race`，`world/src/lib.rs` 的导出移除；
 - `ext/sim` 改依赖 `vettura-race-control`，`use` 路径改一行；
-- `scripts/extensions.py` 的 `LIB_CRATES` 加 `"race-control"`；
+- `scripts/build/extensions.py` 的 `LIB_CRATES` 加 `"race-control"`；
 - 验收：`cargo test --manifest-path race/Cargo.toml` 全绿（原 6 个单测跟着搬），
   `python3 scripts/build.py check` 通过，`drive_smoke` 行为不变。
 

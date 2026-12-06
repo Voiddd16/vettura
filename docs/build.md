@@ -44,7 +44,7 @@ rustup update stable
 | ACD 检查工具 | `cargo build --release --manifest-path tools/acd-inspect/Cargo.toml` | `target/release/acd-inspect` |
 
 > **关键区别**：没有 workspace，`cargo build` 必须在某个 crate 目录里（或带
-> `--manifest-path`）。扩展清单见 `scripts/extensions.py`；`scripts/build.py`
+> `--manifest-path`）。扩展清单见 `scripts/build/extensions.py`；`scripts/build.py`
 > 会按清单逐个编译并收集产物。
 
 ### 2.1 构建风味（flavor）
