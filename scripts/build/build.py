@@ -643,33 +643,47 @@ def execute(plan: Plan) -> int:
             print("[bundle] --no-bundle：bundled/ 不进包（对外分享时用这个）")
         if use_bundle:
             bundled.prepare(selections, plan.bundle_compress)
-        # custom_features / include_filter 只在这段窗口里被改写，
-        # 导完立刻还原用户的预设文件。
-        with build_info.flavor_features(plan.flavor):
-            with (bundled.include_filter() if use_bundle else nullcontext()):
-                # Android 只导一次，但要把**所有**选中的 ABI 一起交给导出/注入：
-                # FMOD 运行期库是按 ABI 注入的，漏一个那个 ABI 在真机上 dlopen 就会失败。
-                android_abis = [variant.abi for variant in plan.variants
-                                if variant.platform == "android"]
-                if plan.split_arch:
-                    # 每个 ABI 单独出包：临时把预设里其它架构关掉，并改导出路径。
-                    for abi in android_abis:
-                        name = f"build/android/Vettura-{abi}.apk"
-                        with android_script.android_arch_preset(abi, name):
-                            android_script.step_export(
-                                android_namespace(plan, [abi], export_path=name))
-                        print(f"  拆分产物：{ROOT / name}")
-                elif android_abis:
-                    # 一个包带所有选中的 ABI；FMOD 按全部 ABI 注入。
-                    android_script.step_export(android_namespace(plan, android_abis))
-                # 桌面同一个预设只导一次（macOS 的 universal 包不该按架构各导一遍）。
-                done: set[str] = set()
-                for variant in plan.variants:
-                    if variant.platform == "android" or variant.preset in done:
-                        continue
-                    done.add(variant.preset)
-                    export_variant(variant, plan)
+        # 导出插件靠 `bundled/export_config.json` 判断是否启用，而那是上次构建的
+        # 产物；不显式否决的话，`--no-bundle` 只能阻止重新生成 payload，旧 payload
+        # 仍会被塞进包（实测踩过）。
+        if plan.no_bundle:
+            os.environ["VETTURA_BUNDLE_DISABLE"] = "1"
+        try:
+            _export_all(plan, use_bundle)
+        finally:
+            if plan.no_bundle:
+                os.environ.pop("VETTURA_BUNDLE_DISABLE", None)
     return 0
+
+
+def _export_all(plan: Plan, use_bundle: bool) -> None:
+    """按选择导出：Android 一次带全部 ABI；桌面每个预设一次。"""
+    # custom_features / include_filter 只在这段窗口里被改写，
+    # 导完立刻还原用户的预设文件。
+    with build_info.flavor_features(plan.flavor):
+        with (bundled.include_filter() if use_bundle else nullcontext()):
+            # Android 只导一次，但要把**所有**选中的 ABI 一起交给导出/注入：
+            # FMOD 运行期库是按 ABI 注入的，漏一个那个 ABI 在真机上 dlopen 就会失败。
+            android_abis = [variant.abi for variant in plan.variants
+                            if variant.platform == "android"]
+            if plan.split_arch:
+                # 每个 ABI 单独出包：临时把预设里其它架构关掉，并改导出路径。
+                for abi in android_abis:
+                    name = f"build/android/Vettura-{abi}.apk"
+                    with android_script.android_arch_preset(abi, name):
+                        android_script.step_export(
+                            android_namespace(plan, [abi], export_path=name))
+                    print(f"  拆分产物：{ROOT / name}")
+            elif android_abis:
+                # 一个包带所有选中的 ABI；FMOD 按全部 ABI 注入。
+                android_script.step_export(android_namespace(plan, android_abis))
+            # 桌面同一个预设只导一次（macOS 的 universal 包不该按架构各导一遍）。
+            done: set[str] = set()
+            for variant in plan.variants:
+                if variant.platform == "android" or variant.preset in done:
+                    continue
+                done.add(variant.preset)
+                export_variant(variant, plan)
 
 
 # ---------------------------------------------------------------- 检查 / 测试

@@ -26,6 +26,13 @@ func _get_name() -> String:
 
 
 func _export_begin(features: PackedStringArray, is_debug: bool, path: String, flags: int) -> void:
+	# `build.py --no-bundle` 通过环境变量否决：本插件只看 `export_config.json` 是否
+	# 存在，无法区分"这次构建要不要带资源"，而那个文件是上一次构建的产物，
+	# 不否决的话 payload 会继续被塞进包。
+	if OS.get_environment("VETTURA_BUNDLE_DISABLE") == "1":
+		_active = false
+		print("[vettura-bundle] VETTURA_BUNDLE_DISABLE=1：跳过内置资源（--no-bundle）")
+		return
 	var config := _read_json(CONFIG_PATH)
 	_active = not config.is_empty()
 	if not _active:
