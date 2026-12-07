@@ -51,7 +51,10 @@ python3 scripts/bundle_resources.py --list
 ```
 
 `--garage` / `--car` / `--track` 给 `bundled/<类别>/` 下的目录名；给其它路径时
-脚本会先把目录拷进对应类别。不传 `--garage` 时取 `garage/` 下第一个目录当默认展厅。
+脚本会先把目录拷进对应类别。**不传 `--garage` 时自动挑**（`bundle_resources.auto_garage()`）：
+先看 `default_garage.txt` 已声明的，再看 `garage/` 下第一个目录，最后退到 `mods/` 里
+第一个非车目录。所以本地构建不用带参数就有默认展厅；CI 上既没 `bundled/` 也没
+`mods/`，挑不到自然不打包。
 
 ### 分发边界
 
@@ -121,8 +124,11 @@ python3 scripts/bundle_resources.py --list
 ```
 
 `--garage` / `--car` / `--track` take a directory name under `bundled/<category>/`;
-any other path is copied into the matching category first. Without `--garage`,
-the first directory under `garage/` becomes the default showroom.
+any other path is copied into the matching category first. **Without `--garage` it is
+auto-picked** (`bundle_resources.auto_garage()`): the declared `default_garage.txt` first,
+then the first directory under `garage/`, then the first non-car directory in `mods/`.
+So a local build already has a default showroom with no extra flags; on CI neither
+`bundled/` nor `mods/` exists, nothing is picked and nothing is bundled.
 
 ### Distribution boundary
 

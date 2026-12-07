@@ -11,6 +11,8 @@
 scripts/
 ├── build.py  android.py  clean.py  bundle_resources.py      ← 入口（转发 build/）
 ├── fetch_fmod.py  pack_fmod.py                             ← 入口（转发 audio/）
+├── fetch_godot.py                                          ← 下载 Godot 给 CI / 无 Godot 的机器
+├── check_platform_excludes.py  check_platform_refs.py      ← 平台目录裁剪的两条检查
 ├── load_probe.py  capture_telemetry.py  record_ai_lap.py
 ├── run_ai_lap_test.py  gen_hud_assets.py  engine_patch.py   ← 入口（转发 tools/）
 ├── README.md
@@ -175,6 +177,12 @@ python3 scripts/build.py -p win+x86 --strict                  # 不可用就直�
 Android 相关开关：`--bundle` / `--bundle-compress auto|none`（内置资源压缩模式），
 `--split-arch`（每个 ABI 单独出 `Vettura-<abi>.apk`，默认一个包带全部 ABI）。
 
+**内置车库缺省就带**：不写 `--garage` 时按 `bundled/default_garage.txt` →
+`bundled/garage/` 第一个目录 → `mods/` 里第一个**非车**目录的顺序自动挑
+（`bundle_resources.auto_garage()`）。所以本地 `python3 scripts/build.py -p macos+arm64 --export`
+不用带一堆参数就已经有默认展厅；CI 上既没 `bundled/` 也没 `mods/`，自动挑不到，
+自然不会打包。显式 `--garage` 永远优先，`--no-bundle` 仍然能整段关掉。
+
 平台别名：`mac`/`osx`/`darwin`、`win`、`linux`、`android`；
 架构别名：`arm64`/`aarch64`/`armv8a`/`arm64-v8a`、`x86_64`/`x64`/`x86`/`amd64`、
 `armv7`/`arm32`。组合写成 `平台+架构`，多个用逗号分隔或重复 `--platform`。
@@ -257,6 +265,49 @@ python3 pack_fmod.py --platform macos --dest ../dist/Vettura.app --offline   # C
   `--abi` 可只处理某个 ABI；
 - Windows 安装包解压需要 `7z`（`brew install p7zip`）。
 
+## nightly 构建（GitHub Actions）
+
+`.github/workflows/nightly.yml`，每晚 UTC 19:00（北京 03:00）跑一次，也可手动触发。
+
+| job | runner | 做什么 |
+| --- | --- | --- |
+| `check` | ubuntu | `build.py check` + `build.py test`，**不需要 Godot**，最先给结论 |
+| `desktop` | macos-14 / ubuntu / windows 矩阵 | macOS 与 Linux 导出包；**Windows 只编库**（没有 Windows 导出预设） |
+| `android` | ubuntu | `android+arm64` 编译并导出 APK |
+
+两条必须知道的约定：
+
+1. **不带任何 mod 内容。** `mods/` 与 `bundled/` 都不入库，CI 上本来为空；
+   仍显式传 `--no-bundle`，因为它表达的是"这份产物可以公开分发"。
+2. **`export_presets.cfg` 不入库**，每个 job 先
+   `cp export_presets.example.cfg export_presets.cfg`。
+
+CI 上没有 Godot，用 `scripts/fetch_godot.py` 下载：
+
+```bash
+python3 scripts/fetch_godot.py                 # 下载到 .cache/godot 并打印可执行路径
+python3 scripts/fetch_godot.py --version 4.7.2 --platform linux
+python3 scripts/fetch_godot.py --url <zip>     # 官方改名时的逃生口
+```
+
+`build.py` 的 `--godot` 默认值在找不到 Godot 时**不再直接退出**（返回占位
+`godot`）；只有真正要导出时才由 `require_godot()` 报清晰错误。这样
+`check` / `test` / 只编库都不需要装 Godot。
+
+### 平台目录裁剪的两条检查
+
+`platform/<tag>/` 是平台专用文件的落点（约定见 `platform/README.md`、
+`docs/build.md` §5.7）。裁剪靠预设的 `exclude_filter` 实现——**不是**导出插件：
+实测 `_export_file` 在二进制 tokens 模式下看不到 `.gd`。
+
+```bash
+python3 scripts/check_platform_excludes.py   # 每个预设是否排除了别的平台目录（读写预设）
+python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() 静态引用
+```
+
+前者失败时要改 `export_presets.example.cfg` 再 `cp`；后者失败要把引用改成
+`load()` 或把文件挪出 `platform/`。
+
 ## 依赖策略
 
 脚本本体只用 Python 标准库，不引入 pip 包；缺少的外部程序按需安装即可，
@@ -265,7 +316,7 @@ python3 pack_fmod.py --platform macos --dest ../dist/Vettura.app --offline   # C
 | 外部程序 | 用到的脚本 | 说明 |
 | --- | --- | --- |
 | Python ≥ 3.10 | 全部 | 唯一必需项，无需 venv / uv / pip |
-| Godot 4.7 | `android.py` / `load_probe.py` / `run_ai_lap_test.py` / `record_ai_lap.py` | 可用 `--godot` 或 `$GODOT` 指定路径 |
+| Godot 4.7 | `android.py` / `load_probe.py` / `run_ai_lap_test.py` / `record_ai_lap.py` | 可用 `--godot` 或 `$GODOT` 指定路径；没有时 `fetch_godot.py` 可下一份 |
 | cargo / rustup | `build.py` / `android.py` / `run_ai_lap_test.py` | 编译扩展与跑测试 |
 | ffmpeg + ffprobe | `run_ai_lap_test.py` / `record_ai_lap.py` | 仅录像流程；自动探测 PATH，`run_ai_lap_test.py` 可用 `--ffmpeg` / `--ffprobe` 指定 |
 | 7z（p7zip） | `fetch_fmod.py` | 仅在解 Windows 安装包时需要 |

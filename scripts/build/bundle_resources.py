@@ -56,9 +56,71 @@ def plan(garage: str | None, cars: list[str] | None,
     items: list[Selection] = []
     if garage:
         items.append(Selection("garage", garage))
+    else:
+        # 没显式给 --garage 时自动挑一个：先把「缺省就带车库」变成默认行为，
+        # 否则每台机器/每次构建都要手写一遍 `--garage mods/ltk_csr_garage`。
+        # 找不到就返回 None（CI 上既没有 bundled/ 也没有 mods/，此时不打包）。
+        discovered = auto_garage()
+        if discovered:
+            items.append(Selection("garage", discovered))
     items += [Selection("cars", item) for item in (cars or [])]
     items += [Selection("tracks", item) for item in (tracks or [])]
     return items
+
+
+def is_car_dir(path: Path) -> bool:
+    """是不是**车**模目录（有 `data.acd` 或 `data/car.ini`）。
+
+    与 `game/garage_mod.gd` 的 `visual_plan()` 用同一判定：车的目录不能当展厅，
+    否则玩家会把车当展台选进来。
+    """
+    return ((path / "data.acd").is_file()
+            or (path / "data" / "car.ini").is_file())
+
+
+def auto_garage() -> str | None:
+    """缺省展厅：以 `bundled/default_garage.txt` 为准，没有才去猜。
+
+    三级来源，越靠前越权威：
+
+    1. **`default_garage.txt` 已声明** → 就是它。这是构建脚本上一轮写下的默认
+       展厅，也是运行时 `BundledResources` 读的那份。**不按目录排序重挑**，
+       否则同一份 checkout 的默认展厅会随机漂。
+    2. `bundled/garage/` 下第一个目录。
+    3. `mods/` 下第一个**不是车**的目录（按名字排序，保证可复现）。
+
+    返回能直接塞进 `Selection("garage", ...)` 的值：落在 `bundled/garage/` 下的
+    返回相对 garage 根的路径，其它返回绝对路径。找不到返回 `None`（CI 上既没
+    `bundled/` 也没 `mods/`，此时不打包——这是我们要的行为）。
+    """
+    garage_root = BUNDLE_DIR / "garage"
+
+    # 1) 已声明的默认展厅。
+    declared = BUNDLE_DIR / DEFAULT_GARAGE_NAME
+    if declared.is_file():
+        relative = declared.read_text(encoding="utf-8").strip()
+        target = BUNDLE_DIR / relative
+        if relative and target.is_dir():
+            try:
+                return target.relative_to(garage_root).as_posix()
+            except ValueError:
+                return str(target.resolve())
+
+    # 2) bundled/garage/ 里现成的。
+    if garage_root.is_dir():
+        for candidate in sorted(garage_root.iterdir()):
+            if candidate.is_dir() and not candidate.name.startswith("."):
+                return candidate.name
+
+    # 3) mods/ 里的（排除车）。
+    mods_root = ROOT / "mods"
+    if mods_root.is_dir():
+        for candidate in sorted(mods_root.iterdir()):
+            if (candidate.is_dir() and not candidate.name.startswith(".")
+                    and not is_car_dir(candidate)):
+                return candidate.relative_to(ROOT).as_posix()
+    return None
+
 
 
 def describe(selections: list[Selection]) -> str:
@@ -101,10 +163,21 @@ def _resolve(selection: Selection) -> Path | None:
     return target
 
 
+# 操作系统的目录元数据，不是资源。放进来只会让 build_id 随 Finder 心情变，
+# 还会在玩家 `user://mods/` 里多出一堆没用文件。
+JUNK_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", ".gitkeep"})
+
+
+def _is_junk(path: Path) -> bool:
+    """是否要跳过：系统元数据 + macOS 的 `._*` 资源分支。"""
+    return path.name in JUNK_NAMES or path.name.startswith("._")
+
+
 def resource_files() -> list[Path]:
-    """真正算资源的文件：类别目录 + 默认车库声明，不含生成物与说明。"""
+    """真正算资源的文件：类别目录 + 默认车库声明，不含生成物、说明与系统垃圾。"""
     files = [path for category in CATEGORIES
-             for path in (BUNDLE_DIR / category).rglob("*") if path.is_file()]
+             for path in (BUNDLE_DIR / category).rglob("*")
+             if path.is_file() and not _is_junk(path)]
     default_file = BUNDLE_DIR / DEFAULT_GARAGE_NAME
     if default_file.is_file():
         files.append(default_file)

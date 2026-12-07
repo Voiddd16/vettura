@@ -359,6 +359,59 @@ Android 的 dev 包**，Actions 页面也能手动触发。产物名带构建时
 > `target/debug/`。干净 checkout 上那里是空的，所以 `build.py` 在导出前会把库同时复制一份
 > 到 `target/debug/`（`mirror_debug_libs`）；本机能导出只是因为之前跑过 debug 编译。
 
+## 5.7 平台专用目录（`platform/<tag>/`）
+
+GDScript **没有预处理器**（没有 `#if` / `#define`），所以"编译期去掉某个平台的代码"
+只能靠**导出期排除**。约定：
+
+```
+platform/<tag>/...     只有 <tag> 匹配本次导出才进包
+platform/common/...    永远进包
+```
+
+`<tag>`：`android` / `ios` / `macos` / `windows` / `linux` / `desktop`
+（`desktop` = 任何非 mobile 导出，macOS/Windows/Linux 的通用差异放这里）。
+
+实现**不是**导出插件，而是每个预设的 `exclude_filter`：
+
+```
+Android     排除 platform/ios|macos|windows|linux|desktop/*
+Linux/X11   排除 platform/android|ios|macos|windows/*
+macOS       排除 platform/android|ios|windows|linux/*
+```
+
+### 为什么不用 `EditorExportPlugin._export_file`
+
+实测（Godot 4.7，本项目默认 `script_export_mode=2` 二进制 tokens）：
+
+| 文件类型 | `_export_file` 能裁吗 |
+| --- | --- |
+| `.tres` / `.json` / 场景等资源 | ✅ 能，`skip()` 生效 |
+| `.gd`（脚本） | ❌ **看不到**——脚本被编译成 `.gdc` 后绕过钩子，照样进包 |
+
+把 `script_export_mode` 改成 `0`（文字模式）后钩子才看得到 `.gd`，代价是源码进包、
+加载变慢，不值得。而 `exclude_filter` 对脚本、场景、资源、**嵌套目录**一视同仁
+（`platform/android/*` 也覆盖 `platform/android/sub/x.gd`），所以统一用它。
+
+### 硬约束：只能动态加载
+
+被排除目录里的文件**不能**被 `.tscn` 或 `preload()` 静态引用——导出后是悬空路径，
+**运行时才炸**。门面里按平台 `load()`：
+
+```gdscript
+return load("res://platform/%s/mod_picker_impl.gd" % tag)
+```
+
+### 两条检查（提交前 / CI）
+
+```bash
+python3 scripts/check_platform_excludes.py   # 每个预设是否排除了别的平台目录
+python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() 静态引用
+```
+
+规则写在 `export_presets.example.cfg`（真 `export_presets.cfg` 不入库），
+改了模板记得 `cp export_presets.example.cfg export_presets.cfg`。
+
 ## 6. 测试、格式与静态检查
 
 ```bash
