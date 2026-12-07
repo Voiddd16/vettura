@@ -36,7 +36,7 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `tools/` | `kn5-inspect` / `acd-inspect` / `render-inspect` CLI（格式逆向排查用，各自独立工程） | — |
 | `engine/` | **魔改引擎落点**：Godot 补丁序列（`patches/`）、显示能力契约（`display_contract.json`）、扩展 manifest（`mods/`） | 不是 crate；不放引擎源码/二进制 |
 | `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`extensions.py`（扩展清单）、`clean.py`、`fetch_fmod.py`、`fetch_godot.py`（给 CI 下 Godot）、`load_probe.py` | 不是游戏代码 |
-| `.github/workflows/` | `nightly.yml`：每晚全平台构建（check+test / macOS+Linux 导出 / Android APK）；`dev-build.yml`：推 `dev` 分支即出四平台 dev 包（产物名带构建时间、保留 1 天、失败静默重试 3 次）。**都不带任何 mod 内容**（`--no-bundle`），靠 `export_presets.example.cfg` 补预设，见 `docs/build.md` §5.5–5.6 | 不是可执行代码 |
+| `.github/workflows/` | `nightly.yml`：每晚全平台构建（check+test / macOS+Linux 导出 / Android APK）；`dev-build.yml`：推 `dev` 分支即出 Windows/Linux/Android 的 dev 包（产物名带构建时间、保留 1 天、失败静默重试 3 次；macOS 只在本地出）。**都不带任何 mod 内容**（`--no-bundle`），靠 `export_presets.example.cfg` 补预设，见 `docs/build.md` §5.5–5.6 | 不是可执行代码 |
 | `docs/` | 设计文档 + `plans/`（方案文档，如主项目方案评审稿） | — |
 | `mods/` | **游戏 mod 根目录**（车模/赛道/车库，递归扫描自动分类；数 GB，gitignore + `.gdignore`） | **不是测试代码！** |
 | `addons/` | `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子，见 `docs/bundled-resources.md`） | 导出 APK 时都不进包；`godot_mcp` 的 autoload 会被临时摘除（见下） |

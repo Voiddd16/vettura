@@ -1,8 +1,13 @@
-# dev-build —— 推送到 dev 分支就出全平台 dev 包
+# dev-build —— 推送到 dev 分支就出 dev 包（Windows / Linux / Android）
 #
 # 与 nightly.yml 的分工：
 #   nightly   = 每晩一次「干净 checkout 能编出来」的证据，产物留 90 天，给人看趋势；
 #   dev-build = 每次提交都出可下载的 dev 包，产物只留 1 天（消费型，过期即弃）。
+#
+# 平台范围：Windows / Linux / Android。**不含 macOS**——macOS runner 在公开仓库
+# 有单独的并发子额度，排队经常二十分钟起步，把「推完就能下」的反馈周期拖没了；
+# 需要 macOS 包时本地 `build.py -p macos+arm64 --export`（本机就是 mac）。
+# iOS / iPadOS 另见文件末尾的说明。
 #
 # 四条硬规则（改这个文件前先读）：
 #
@@ -45,7 +50,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------- 统一构建时间戳
-  # 单独一个 job 是为了让四个平台的产物名用**同一个**时间，下载时能一眼归组。
+  # 单独一个 job 是为了让各平台的产物名用**同一个**时间，下载时能一眼归组。
   meta:
     name: 构建时间戳
     runs-on: ubuntu-latest
@@ -62,8 +67,8 @@ jobs:
           echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- 桌面平台
-  # 一个矩阵跑三种宿主：Rust 交叉编译需要对应平台的 C++ 工具链（Jolt 从源码编），
-  # 所以 Windows / Linux 必须在自己的 runner 上编，不能在 macOS 上「顺便交叉」。
+  # Rust 交叉编译需要对应平台的 C++ 工具链（Jolt 从源码编），所以 Windows / Linux
+  # 必须各自在自己的 runner 上编，不能在一个 runner 上「顺便交叉」。
   desktop:
     name: ${{ matrix.name }}
     needs: meta
@@ -73,12 +78,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS arm64
-            slug: macos-arm64
-            os: macos-latest       # M1 标准 runner（公开仓库免费）
-            platform: macos+arm64
-            artifact: build/macos/*.zip
-            py: python3
           - name: Linux x86_64
             slug: linux-x86_64
             os: ubuntu-latest
@@ -165,15 +164,6 @@ jobs:
           warning_on_retry: false  # 静默重试，不刷 annotation
           shell: bash
           command: ${{ matrix.py }} scripts/build.py --platform "${{ matrix.platform }}" --flavor dev --godot "${{ steps.godot.outputs.path }}" --no-bundle --export --yes
-
-      # .app 里有符号链接和执行位，直接上传目录会被 artifact 的 zip 抹掉；
-      # 先用 ditto 打成保真 zip，下载解压后仍是能双击的 app。
-      - name: 打包 macOS app
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/macos/Vettura.app "build/macos/Vettura-${STAMP}-macos-arm64.zip"
 
       - name: 上传产物（保留 ${{ env.RETENTION_DAYS }} 天）
         uses: actions/upload-artifact@v4

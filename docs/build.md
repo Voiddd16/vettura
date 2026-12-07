@@ -322,15 +322,19 @@ python3 scripts/fetch_godot.py --version 4.7.2 --dest .cache/godot
 
 ## 5.6 dev-build（推 dev 分支出可下载的包）
 
-`.github/workflows/dev-build.yml`：**推到 `dev` / `dev/**` 就出四个平台的 dev 包**，
-Actions 页面也能手动触发。产物名带构建时间（北京时间，如
-`vettura-dev-macos-arm64-20261207-2253`），保留 **1 天**后自动清除。
+`.github/workflows/dev-build.yml`：**推到 `dev` / `dev/**` 就出 Windows / Linux /
+Android 的 dev 包**，Actions 页面也能手动触发。产物名带构建时间（北京时间，如
+`vettura-dev-linux-x86_64-20261207-2340`），保留 **1 天**后自动清除。
 
 | job | runner | 产物 |
 | --- | --- | --- |
-| `meta` | ubuntu-latest | 统一时间戳（四个平台用同一个名字，下载时好归组） |
-| `desktop` | macos-latest / ubuntu / windows 矩阵 | macOS `Vettura-*.zip`、Linux 可执行目录、Windows `Vettura.exe` |
+| `meta` | ubuntu-latest | 统一时间戳（各平台用同一个名字，下载时好归组） |
+| `desktop` | ubuntu / windows 矩阵 | Linux 可执行目录、Windows `Vettura.exe` |
 | `android` | ubuntu-latest | `Vettura.apk` |
+
+**不含 macOS**：macOS 标准 runner 在公开仓库有单独的并发子额度，排队常常二十
+分钟起步（实测两次），把「推完就能下」的反馈周期拖没了；首轮还被平台在排队阶段
+取消过一次。macOS 包仍在本地出：`python3 scripts/build.py -p macos+arm64 --export`。
 
 四条约定：
 
@@ -339,7 +343,7 @@ Actions 页面也能手动触发。产物名带构建时间（北京时间，如
    让中间失败不刷 annotation，只有最终仍失败才发通知。
 2. **连续 push 取消上一次未跑完的构建**（`concurrency.cancel-in-progress`），
    不必排一串过期的构建。
-3. **公开仓库上标准 runner 免费、不限分钟**（含 macOS），产物只留 1 天。
+3. **公开仓库上标准 runner 免费、不限分钟**，产物只留 1 天。
 4. 依旧 `--no-bundle`、依旧从 `export_presets.example.cfg` 复制预设——
    和 nightly 同一套纪律。
 
@@ -348,8 +352,8 @@ Actions 页面也能手动触发。产物名带构建时间（北京时间，如
 `docs/plans/ios-port.md`（§13 是按文件的落地清单）。iPadOS 不需要单独目标：
 同一个 iOS 包同时装 iPhone 与 iPad。
 
-> 下载后的包没有签名：macOS 首次运行要 `xattr -dr com.apple.quarantine Vettura.app`，
-> Linux 要 `chmod +x Vettura.x86_64`。这是**未签名 dev 包**的固有代价，不是 CI 的错。
+> 下载后的包没有签名：Linux 要 `chmod +x Vettura.x86_64`，Windows 首次运行可能弹
+> SmartScreen（「更多信息 → 仍要运行」）。这是**未签名 dev 包**的固有代价，不是 CI 的错。
 >
 > dev 包的库是 release 编的、导出却用 debug 模板，而 `.gdextension` 的 debug 路径写的是
 > `target/debug/`。干净 checkout 上那里是空的，所以 `build.py` 在导出前会把库同时复制一份
