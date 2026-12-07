@@ -557,8 +557,15 @@ def restore_project_godot() -> bool:
 
 
 @contextmanager
-def android_arch_preset(abi: str, export_path: str | None = None):
-    """导出期间只启用一个 Android ABI，并可改 export_path；导完还原预设文件。"""
+def android_arch_preset(abi: str | list[str], export_path: str | None = None):
+    """导出期间只启用给定的 Android ABI，并可改 export_path；导完还原预设文件。
+
+    `abi` 收单个字符串或列表：`build.py -p android+arm64` 只编了 arm64，导出时
+    就必须把 x86_64 关掉——否则 Godot 会去要 `target/android/x86_64/*.so`
+    （不存在），在包里留下一个「声明支持 x86_64 但没有扩展」的残废 APK。
+    """
+    abis = [abi] if isinstance(abi, str) else list(abi)
+    enabled = {f"architectures/{item}" for item in abis}
     config = ROOT / "export_presets.cfg"
     original = config.read_text(encoding="utf-8")
     out: list[str] = []
@@ -572,7 +579,7 @@ def android_arch_preset(abi: str, export_path: str | None = None):
             in_android = True
         if in_android and stripped.startswith("architectures/"):
             key = stripped.split("=", 1)[0]
-            line = f"{key}={'true' if key == f'architectures/{abi}' else 'false'}\n"
+            line = f"{key}={'true' if key in enabled else 'false'}\n"
         if in_android and export_path and stripped.startswith("export_path="):
             line = f'export_path="{export_path}"\n'
         out.append(line)
@@ -622,7 +629,7 @@ def step_export(args: argparse.Namespace) -> None:
         print("  已临时移除 MCPRuntimeProbe autoload 与 godot_mcp 编辑器插件"
               "（addons 不随包导出，插件启动还会把 autoload 写回来）")
     try:
-        with hud_build.export_filter(), Step("导出 APK"):
+        with hud_build.export_filter(), Step("导出 APK"), android_arch_preset(abis):
             export_path.parent.mkdir(parents=True, exist_ok=True)
             run(command)
         apk = export_path
