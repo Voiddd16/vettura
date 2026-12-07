@@ -350,6 +350,10 @@ Actions 页面也能手动触发。产物名带构建时间（北京时间，如
 
 > 下载后的包没有签名：macOS 首次运行要 `xattr -dr com.apple.quarantine Vettura.app`，
 > Linux 要 `chmod +x Vettura.x86_64`。这是**未签名 dev 包**的固有代价，不是 CI 的错。
+>
+> dev 包的库是 release 编的、导出却用 debug 模板，而 `.gdextension` 的 debug 路径写的是
+> `target/debug/`。干净 checkout 上那里是空的，所以 `build.py` 在导出前会把库同时复制一份
+> 到 `target/debug/`（`mirror_debug_libs`）；本机能导出只是因为之前跑过 debug 编译。
 
 ## 6. 测试、格式与静态检查
 

@@ -432,6 +432,7 @@ def step_lib(args: argparse.Namespace) -> None:
             raise RuntimeError(f"NDK clang 不存在：{clang}")
         with Step(f"编译扩展 {abi}（{target}）{' + fmod' if features else ''}"):
             build = ROOT / "target" / target / profile
+            llvm_bin = clang.parent
             env = {
                 # oxijolt-sys 的 build.rs 用这三个变量之一定位 NDK。
                 "ANDROID_NDK_HOME": str(ndk),
@@ -442,6 +443,15 @@ def step_lib(args: argparse.Namespace) -> None:
                 "CXX_aarch64-linux-android": str(clang.with_name(f"{clang.name}++")),
                 "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER": str(clang),
             }
+            # lua-src（经 mlua-sys）用 cc crate 编 Lua 源码时要 `ar`。cc 自己会去找
+            # `<target>-ar`，而 NDK r23+ 只提供 `llvm-ar`（没有带前缀的 ar），
+            # 于是干净环境下报 `ToolNotFound: aarch64-linux-android-ar`。
+            # 显式指到 llvm-* 一套，别让它猜。
+            for tool, suffix in (("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"),
+                                 ("NM", "llvm-nm"), ("OBJCOPY", "llvm-objcopy")):
+                candidate = llvm_bin / suffix
+                if candidate.exists():
+                    env[f"{tool}_{target}"] = str(candidate)
             if features:
                 # build.rs 靠它定位 SDK（api/）与运行期目录；虽然也能从祖先目录的
                 # `.cache/fmod` 推出来，显式传一份省得踩缓存目录被改名的坑。

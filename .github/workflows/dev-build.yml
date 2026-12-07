@@ -37,6 +37,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   GODOT_VERSION: "4.7.2"
+  # Windows runner 的控制台代码页不是 UTF-8，Python 打印中文会抛
+  # UnicodeEncodeError（实测在 fetch_godot.py 第一步就挂）。统一强制 UTF-8。
+  PYTHONIOENCODING: utf-8
   # 产物保留天数。1 天是 GitHub 允许的最小值（范围 1–90）。
   RETENTION_DAYS: "1"
 
@@ -212,13 +215,15 @@ jobs:
           python-version: "3.12"
 
       # GitHub 的 ubuntu 镜像预装 Android SDK（$ANDROID_HOME）与 JDK 17，但常常没有 NDK。
-      - name: 检查 Android SDK / NDK
+      # 注意这里**不能**跑 `doctor`：它要 `godot --version`，而 Godot 还没下载。
+      - name: 确保 NDK 在位
         shell: bash
         run: |
-          python3 scripts/build/android.py doctor || true
           if [ ! -d "$ANDROID_HOME/ndk" ] || [ -z "$(ls -A "$ANDROID_HOME/ndk" 2>/dev/null)" ]; then
             echo "预装镜像没有 NDK，用 sdkmanager 装一个"
             python3 scripts/build/android.py sdk --ndk
+          else
+            echo "已有 NDK：$(ls "$ANDROID_HOME/ndk")"
           fi
 
       - name: 准备导出预设
@@ -232,6 +237,10 @@ jobs:
           python3 scripts/fetch_godot.py \
             --version "$GODOT_VERSION" --dest .cache/godot | tee godot.log
           echo "path=$(sed -n 's/^\[godot\] 可执行文件：//p' godot.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 环境自检（Godot / Java / SDK / NDK）
+        shell: bash
+        run: python3 scripts/build/android.py --godot "${{ steps.godot.outputs.path }}" doctor || true
 
       - name: 安装导出模板
         uses: nick-fields/retry@v3

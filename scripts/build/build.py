@@ -464,6 +464,38 @@ def build_variant(variant: Variant, plan: Plan) -> dict[str, Path]:
     return artifacts
 
 
+def mirror_debug_libs(plan: Plan, built: dict[Variant, dict[str, Path]]) -> None:
+    """dev 包用 **debug 导出模板**，Godot 会按 `.gdextension` 里不带 `.release`
+    的路径找库（`target/debug/...`）；而 flavor=dev 编的是 **release 库**。
+
+    干净 checkout（CI、新克隆的机器）上 `target/debug/` 是空的，导出就会：
+    `ERROR: GDExtension dynamic library not found` → 整个包跑起来没有扩展。
+    本机能导出只是因为之前跑过 `cargo build`，`target/debug/` 里恰好有旧库。
+
+    所以这里把刚编好的库同时放一份到 debug 路径。只在「导出 debug 模板」时做，
+    `--profile debug` 时本来就是那个路径，不用多此一举。
+    """
+    if plan.profile == "debug" or plan.export_mode != "debug" or not plan.export:
+        return
+    debug_dir = ROOT / "target" / "debug"
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for variant, artifacts in built.items():
+        # Android 的 `.gdextension` 没有 debug/release 之分，路径是
+        # `target/android/<abi>/`，由 android.py 直接写在那儿。
+        if variant.platform == "android" or not is_native(variant):
+            continue
+        for lib, path in artifacts.items():
+            destination = debug_dir / extensions.lib_filename(lib, variant.platform)
+            if destination.resolve() == path.resolve():
+                continue
+            shutil.copy2(path, destination)
+            copied += 1
+    if copied:
+        print(f"  已把 {plan.profile} 库复制到 target/debug/（debug 模板按该路径找库）："
+              f"{copied} 个")
+
+
 def finalize_macos(plan: Plan, artifacts: dict[str, list[Path]]) -> None:
     """收尾 macOS 的库目录：多架构 → universal；单架构 → 放到预设认的位置。
 
@@ -622,14 +654,17 @@ def execute(plan: Plan) -> int:
 
     hud_build.prepare(plan.hud)
     macos_artifacts: dict[str, list[Path]] = {}
+    built_by_variant: dict[Variant, dict[str, Path]] = {}
     for variant in plan.variants:
         if plan.build_lib:
             built = build_variant(variant, plan)
+            built_by_variant[variant] = built
             if variant.platform == "macos":
                 for lib, artifact in built.items():
                     macos_artifacts.setdefault(lib, []).append(artifact)
     if plan.build_lib:
         finalize_macos(plan, macos_artifacts)
+        mirror_debug_libs(plan, built_by_variant)
 
     if plan.export:
         # 构建信息必须在导出**之前**写好：它会跟着 res:// 进包，是运行时

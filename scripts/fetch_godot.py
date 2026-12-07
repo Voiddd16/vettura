@@ -33,6 +33,15 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+# Windows 上 stdout 默认走 cp1252（控制台代码页），打印中文会直接抛
+# UnicodeEncodeError —— 在 GitHub 的 windows runner 上实测就是这一步挂的。
+# 这里显式切 UTF-8；CI 里另外设了 PYTHONIOENCODING=utf-8 兜住其它脚本。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):  # 被重定向成非 TextIOWrapper 时跳过
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "4.7.2"
 DEFAULT_DEST = ROOT / ".cache" / "godot"
