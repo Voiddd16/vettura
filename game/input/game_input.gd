@@ -75,8 +75,17 @@ var _touch_device := false
 ## - `tilt_raw` / `tilt_angle_deg`：同一帧的未平滑值，设置页实时预览用。
 var gyro_available := false
 var gyro_enabled := false
-## 总开关之下再分两项：倾斜转向（重力，绝对角度）与体感视角（角速度）。
-## 有的人只想要转向、不想让镜头跟着动，所以不给单一开关。
+
+## 体感模式（Phase 14）：四选一，互斥与叠加都是枚举取值，不再靠两个 bool 自由组合。
+## `gyro_steer_enabled` / `gyro_look_enabled` 保留为**只读派生**，供设置页/外部查询，
+## 唯一写入口是 `set_gyro_mode()`——这保证"关"时传感器不被读、选"转向"时视角增量为零。
+const GYRO_MODE_OFF := "off"
+const GYRO_MODE_STEER := "steer"
+const GYRO_MODE_LOOK := "look"
+const GYRO_MODE_BOTH := "both"
+const GYRO_MODES := [GYRO_MODE_OFF, GYRO_MODE_STEER, GYRO_MODE_LOOK, GYRO_MODE_BOTH]
+
+var gyro_mode := GYRO_MODE_BOTH
 var gyro_steer_enabled := true
 var gyro_look_enabled := true
 var gyro_look_delta := Vector2.ZERO
@@ -145,7 +154,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	gyro_look_delta = Vector2.ZERO
-	if not gyro_enabled or not gyro_available:
+	# 模式 OFF 时连传感器都不读（省电、避免后台权限提示）。
+	if not gyro_enabled or not gyro_available or gyro_mode == GYRO_MODE_OFF:
 		_reset_tilt()
 		return
 	if not _gyro_calibrated:
@@ -173,6 +183,7 @@ func _process(delta: float) -> void:
 	if gyro_steer_enabled:
 		_update_tilt(delta)
 	else:
+		# 模式不含转向：舵量必须清零，不能留着上一次的残留继续打方向。
 		_reset_tilt()
 
 
@@ -724,8 +735,17 @@ func _init_gyro() -> void:
 			float(GameSettings.get_value("input", "gyro_steer_saturation", 1.0)),
 			GYRO_STEER_SATURATION_RANGE.x, GYRO_STEER_SATURATION_RANGE.y)
 	gyro_enabled = bool(GameSettings.get_value("input", "gyro_enabled", true)) and gyro_available
-	gyro_steer_enabled = bool(GameSettings.get_value("input", "gyro_steer_enabled", true))
-	gyro_look_enabled = bool(GameSettings.get_value("input", "gyro_look_enabled", true))
+	# 老配置迁移：两个 bool → 四选一。都假=关、只转=转向、只看=视角、都真=叠加。
+	# 老用户（两个 bool 默认都 true）升级后落在"叠加"，手感不变。
+	var steer_was := bool(GameSettings.get_value("input", "gyro_steer_enabled", true))
+	var look_was := bool(GameSettings.get_value("input", "gyro_look_enabled", true))
+	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", ""))
+	if GYRO_MODES.has(saved_mode):
+		gyro_mode = saved_mode
+	else:
+		gyro_mode = _mode_from_bools(steer_was, look_was)
+		GameSettings.set_value("input", "gyro_mode", gyro_mode)
+	_apply_gyro_mode()
 	calibrate_gyro()
 	_gyro_calibrated = false
 	gyro_changed.emit(gyro_available, gyro_enabled)
@@ -761,15 +781,9 @@ func _on_settings_changed(section: String, key: String, value: Variant) -> void:
 			_gyro_no_data_warned = false
 			_reset_tilt()
 			gyro_changed.emit(gyro_available, gyro_enabled)
-		"gyro_steer_enabled":
-			gyro_steer_enabled = bool(value)
-			_reset_tilt()
-			gyro_changed.emit(gyro_available, gyro_enabled)
-		"gyro_look_enabled":
-			gyro_look_enabled = bool(value)
-			if not gyro_look_enabled:
-				gyro_look_delta = Vector2.ZERO
-			gyro_changed.emit(gyro_available, gyro_enabled)
+		"gyro_mode":
+			# 设置页只有一个入口；外部直接改配置也走同一套派生逻辑。
+			set_gyro_mode(String(value))
 		"gyro_sensitivity":
 			_gyro_sensitivity = clampf(float(value),
 					GYRO_LOOK_SENSITIVITY_RANGE.x, GYRO_LOOK_SENSITIVITY_RANGE.y)
@@ -860,24 +874,63 @@ func gyro_inverted() -> bool:
 	return _gyro_invert
 
 
-## 倾斜转向此刻是否真的在起作用（总开关 + 转向开关 + 传感器）。
+## 倾斜转向此刻是否真的在起作用（总开关 + 模式含转向 + 传感器）。
 func gyro_steering_active() -> bool:
 	return gyro_enabled and gyro_steer_enabled and gyro_available
 
 
-func set_gyro_steer_enabled(enabled: bool) -> void:
-	gyro_steer_enabled = enabled
-	_reset_tilt()
-	GameSettings.set_value("input", "gyro_steer_enabled", enabled)
+## 体感视角此刻是否生效（总开关 + 模式含视角 + 传感器）。
+func gyro_look_active() -> bool:
+	return gyro_enabled and gyro_look_enabled and gyro_available
+
+
+## 老配置的两个 bool → 模式。纯函数，冒烟直接验四种组合。
+static func mode_from_bools(steer: bool, look: bool) -> String:
+	if not steer and not look:
+		return GYRO_MODE_OFF
+	if steer and not look:
+		return GYRO_MODE_STEER
+	if not steer and look:
+		return GYRO_MODE_LOOK
+	return GYRO_MODE_BOTH
+
+
+func _mode_from_bools(steer: bool, look: bool) -> String:
+	return mode_from_bools(steer, look)
+
+
+## 由模式派生两个只读 bool——唯一写入口，别再各自 set。
+func _apply_gyro_mode() -> void:
+	gyro_steer_enabled = gyro_mode == GYRO_MODE_STEER or gyro_mode == GYRO_MODE_BOTH
+	gyro_look_enabled = gyro_mode == GYRO_MODE_LOOK or gyro_mode == GYRO_MODE_BOTH
+	if not gyro_look_enabled:
+		gyro_look_delta = Vector2.ZERO
+	if not gyro_steer_enabled:
+		_reset_tilt()
+
+
+## 体感模式的唯一入口。非法值退回"叠加"（老用户默认手感）。
+func set_gyro_mode(mode: String) -> void:
+	var resolved := mode if GYRO_MODES.has(mode) else GYRO_MODE_BOTH
+	gyro_mode = resolved
+	_apply_gyro_mode()
+	GameSettings.set_value("input", "gyro_mode", resolved)
 	gyro_changed.emit(gyro_available, gyro_enabled)
+
+
+func gyro_mode_value() -> String:
+	return gyro_mode
+
+
+## 兼容旧调用点；它们最终仍走 mode 单一入口，不会再出现两个 bool 自由组合。
+func set_gyro_steer_enabled(enabled: bool) -> void:
+	var look := gyro_look_enabled
+	set_gyro_mode(mode_from_bools(enabled, look))
 
 
 func set_gyro_look_enabled(enabled: bool) -> void:
-	gyro_look_enabled = enabled
-	if not enabled:
-		gyro_look_delta = Vector2.ZERO
-	GameSettings.set_value("input", "gyro_look_enabled", enabled)
-	gyro_changed.emit(gyro_available, gyro_enabled)
+	var steer := gyro_steer_enabled
+	set_gyro_mode(mode_from_bools(steer, enabled))
 
 
 # ------------------------------------------------- 倾斜转向手感参数（四项）

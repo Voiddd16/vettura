@@ -148,8 +148,12 @@ func _check_settings_ui() -> void:
 	var popup: Control = load("res://game/settings_popup.tscn").instantiate()
 	add_child(popup)
 	await get_tree().process_frame
-	if popup._gyro_rows.size() != 5:
-		_fail("陀螺仪滑杆数量不对：%d（期望 5）" % popup._gyro_rows.size())
+	if popup._gyro_rows.size() != 6:
+		_fail("陀螺仪滑杆数量不对：%d（期望 6）" % popup._gyro_rows.size())
+	if popup._gyro_mode_option == null or not is_instance_valid(popup._gyro_mode_option):
+		_fail("没有四选一体感模式控件")
+	elif popup._gyro_mode_option.item_count != GameInput.GYRO_MODES.size():
+		_fail("体感模式选项数不对：%d" % popup._gyro_mode_option.item_count)
 	if popup._gyro_preview == null or not is_instance_valid(popup._gyro_preview):
 		_fail("没有实时舵量预览控件")
 	# 弹窗打开时驾驶页是暂停的；预览要跟着 GameInput（PROCESS_MODE_ALWAYS）走。
@@ -180,10 +184,41 @@ func _check_disabled_zero() -> void:
 	# 设置默认值要能被 GameSettings 补齐（老配置文件没有这些键）。
 	_near(float(GameSettings.get_value("input", "gyro_steer_deadzone")), 0.08, "默认死区")
 	_near(float(GameSettings.get_value("input", "gyro_steer_saturation")), 1.0, "默认饱和度")
-	if not bool(GameSettings.get_value("input", "gyro_steer_enabled")):
-		_fail("倾斜转向默认应为开启")
-	if not bool(GameSettings.get_value("input", "gyro_look_enabled")):
-		_fail("体感视角默认应为开启")
+	# Phase 14：默认模式是"叠加"，与老配置两个 bool 都 true 的手感一致。
+	_expect(GameInput.GYRO_MODES.has(GameInput.gyro_mode_value()), "模式值合法")
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_BOTH,
+			"默认模式应为叠加（实际 %s）" % GameInput.gyro_mode_value())
+	_check_mode_migration()
+	_check_mutual_exclusion()
+
+
+## 老配置两个 bool → 四选一模式，四种组合都要对。
+func _check_mode_migration() -> void:
+	_expect(GameInput.mode_from_bools(false, false) == GameInput.GYRO_MODE_OFF,
+			"都关 → 关")
+	_expect(GameInput.mode_from_bools(true, false) == GameInput.GYRO_MODE_STEER,
+			"只转向 → 转向")
+	_expect(GameInput.mode_from_bools(false, true) == GameInput.GYRO_MODE_LOOK,
+			"只看 → 视角")
+	_expect(GameInput.mode_from_bools(true, true) == GameInput.GYRO_MODE_BOTH,
+			"都开 → 叠加")
+
+
+## 互斥保证：选"转向"时视角增量恒为零，选"视角"时舵量恒为零。
+func _check_mutual_exclusion() -> void:
+	var original := GameInput.gyro_mode_value()
+	GameInput.set_gyro_mode(GameInput.GYRO_MODE_STEER)
+	_expect(GameInput.gyro_steer_enabled and not GameInput.gyro_look_enabled,
+			"转向模式：只转向")
+	_expect(GameInput.gyro_look_delta == Vector2.ZERO, "转向模式：视角增量为零")
+	GameInput.set_gyro_mode(GameInput.GYRO_MODE_LOOK)
+	_expect(not GameInput.gyro_steer_enabled and GameInput.gyro_look_enabled,
+			"视角模式：只看")
+	_expect(GameInput.tilt == 0.0 and GameInput.tilt_raw == 0.0, "视角模式：舵量为零")
+	GameInput.set_gyro_mode(GameInput.GYRO_MODE_OFF)
+	_expect(not GameInput.gyro_steer_enabled and not GameInput.gyro_look_enabled,
+			"关模式：两项都关")
+	GameInput.set_gyro_mode(original)
 
 
 func _near(actual: float, expected: float, label: String) -> void:

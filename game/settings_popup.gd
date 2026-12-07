@@ -76,8 +76,7 @@ var _rebind_status: Label
 var _device_status: Label
 var _gyro_check: CheckBox
 var _gyro_hint: Label
-var _gyro_steer_check: CheckBox
-var _gyro_look_check: CheckBox
+var _gyro_mode_option: OptionButton
 var _gyro_sensitivity_hint_label: Label
 ## 倾斜转向滑杆行（key → {slider, label}），恢复默认后统一同步显示。
 var _gyro_rows: Dictionary = {}
@@ -919,23 +918,19 @@ func _gyro_section() -> void:
 	_gyro_hint = _text_label(_gyro_hint_text(), 16, Color(0.62, 0.70, 0.82))
 	_input_box.add_child(_gyro_hint)
 
-	# 总开关之下的两项分开：只想转向、不想镜头跟着晃的玩家可以关掉体感视角。
-	_gyro_steer_check = CheckBox.new()
-	_gyro_steer_check.text = "倾斜转向（重力感应）"
-	_gyro_steer_check.button_pressed = GameInput.gyro_steer_enabled
-	_gyro_steer_check.add_theme_font_size_override("font_size", 18)
-	_gyro_steer_check.toggled.connect(func(enabled: bool) -> void:
-		GameInput.set_gyro_steer_enabled(enabled)
-		_set_gyro_controls_enabled())
-	_input_box.add_child(_gyro_steer_check)
-
-	_gyro_look_check = CheckBox.new()
-	_gyro_look_check.text = "体感视角（转头看侧后方）"
-	_gyro_look_check.button_pressed = GameInput.gyro_look_enabled
-	_gyro_look_check.add_theme_font_size_override("font_size", 18)
-	_gyro_look_check.toggled.connect(func(enabled: bool) -> void:
-		GameInput.set_gyro_look_enabled(enabled))
-	_input_box.add_child(_gyro_look_check)
+	# 四选一模式（Phase 14）：互斥与叠加都是枚举取值，不再用两个 bool 自由组合。
+	# 顺序与 `GameInput.GYRO_MODES` 一致，选中项即模式下标。
+	_input_box.add_child(_text_label("体感模式", 18, Color(0.85, 0.90, 0.98)))
+	_gyro_mode_option = OptionButton.new()
+	for text in ["关", "转向（不转视角）", "视角（不转方向）", "叠加（转向 + 视角）"]:
+		_gyro_mode_option.add_item(I18n.t(String(text)))
+	_gyro_mode_option.selected = GameInput.GYRO_MODES.find(GameInput.gyro_mode_value())
+	_gyro_mode_option.add_theme_font_size_override("font_size", 18)
+	_gyro_mode_option.item_selected.connect(func(index: int) -> void:
+		if index >= 0 and index < GameInput.GYRO_MODES.size():
+			GameInput.set_gyro_mode(GameInput.GYRO_MODES[index])
+			_set_gyro_controls_enabled())
+	_input_box.add_child(_gyro_mode_option)
 
 	# 四项手感参数：响应速度 / 灵敏度 / 死区 / 饱和度；关掉总开关时置灰，
 	# 但值仍然保存，换一台带传感器的手机或接上体感手柄就照旧生效。
@@ -957,6 +952,12 @@ func _gyro_section() -> void:
 	_gyro_row("gyro_sensitivity", "视角灵敏度", "体感转头看侧后方（自由视角）的快慢。",
 			20.0, 300.0, 5.0, GameInput.gyro_sensitivity() * 100.0,
 			func(value: float) -> void: GameInput.set_gyro_sensitivity(value / 100.0))
+	# 转向联动视角（看弯心）：与传感器无关，触屏/手柄转向也生效，不做置灰。
+	_gyro_row("steer_view_strength", "转向联动视角", "满舵时相机偏向弯心（0=关）。",
+			0.0, 100.0, 5.0,
+			float(GameSettings.get_value("input", "steer_view_strength", 0.5)) * 100.0,
+			func(value: float) -> void:
+				GameSettings.set_value("input", "steer_view_strength", value / 100.0))
 
 	var invert := CheckBox.new()
 	invert.text = "反转倾斜转向"
@@ -1045,6 +1046,8 @@ func _sync_gyro_rows() -> void:
 		"gyro_steer_deadzone": GameInput.gyro_steer_deadzone() * 100.0,
 		"gyro_steer_saturation": GameInput.gyro_steer_saturation() * 100.0,
 		"gyro_sensitivity": GameInput.gyro_sensitivity() * 100.0,
+		"steer_view_strength": float(GameSettings.get_value(
+				"input", "steer_view_strength", 0.5)) * 100.0,
 	}
 	for key: String in _gyro_rows:
 		var row: Dictionary = _gyro_rows[key]
@@ -1064,13 +1067,11 @@ func _refresh_gyro_sensitivity_hint() -> void:
 		_gyro_sensitivity_hint_label.text = _gyro_sensitivity_hint()
 
 
-## 总开关关掉、或设备没有传感器时，子开关与滑杆都置灰（数值仍可见）。
+## 总开关关掉、或设备没有传感器时，模式选择与滑杆都置灰（数值仍可见）。
 func _set_gyro_controls_enabled() -> void:
 	var master: bool = GameInput.gyro_available and GameInput.gyro_enabled
-	if _gyro_steer_check != null and is_instance_valid(_gyro_steer_check):
-		_gyro_steer_check.disabled = not master
-	if _gyro_look_check != null and is_instance_valid(_gyro_look_check):
-		_gyro_look_check.disabled = not master
+	if _gyro_mode_option != null and is_instance_valid(_gyro_mode_option):
+		_gyro_mode_option.disabled = not master
 	# 手感参数属于转向，转向关掉就不必再调；视角灵敏度跟随体感视角开关。
 	var steer_on: bool = master and GameInput.gyro_steer_enabled
 	var look_on: bool = master and GameInput.gyro_look_enabled

@@ -16,6 +16,11 @@ const CAMERA_HOOD := 2
 
 const LOOK_YAW_LIMIT := 1.15
 const LOOK_PITCH_LIMIT := 0.55
+## 转向联动视角（Phase 14 的"看弯心"）：满舵时相机额外偏这么多弧度（约 22°），
+## 只对车后/驾驶位生效；强度可调，0 = 关。建立慢、回中快，避免打方向瞬间甩镜头。
+const STEER_VIEW_MAX_YAW := 0.38
+const STEER_VIEW_BUILD_RATE := 3.0
+const STEER_VIEW_RETURN_RATE := 6.0
 ## 设置弹窗独占的画布层。必须高于踏板层（3）与 HUD 层（2），否则设置页开着
 ## 时踏板仍可点——原先两者都是 3，同号层的顺序由树序决定，行为不确定。
 const SETTINGS_LAYER := 10
@@ -76,6 +81,14 @@ var _brake := 0.0
 var _steer := 0.0
 var _steer_target := 0.0
 var _look_offset := Vector2.ZERO
+## 转向联动视角的当前偏航（弧度），与 `_look_offset` 分开累计：前者跟随转向，
+## 后者是陀螺仪/鼠标的自由视角，两者相加后再作用到相机。
+var _steer_view_yaw := 0.0
+## 自由视角无输入多久（秒）后开始自动回中——陀螺仪是角速度，积分必然漂，
+## 不回中就会"晃完回不去"。切视角/重置由 `_camera_snap` 立即清零，这里管平时。
+var _look_idle := 0.0
+const LOOK_RECENTER_IDLE := 0.4
+const LOOK_RECENTER_RATE := 3.5
 
 var _camera_mode := CAMERA_CHASE
 var _camera_snap := true
@@ -542,11 +555,43 @@ func _update_input(delta: float) -> void:
 	_steer_target = clampf(steer, -1.0, 1.0)
 	_steer = lerpf(_steer, _steer_target, 1.0 - exp(-10.0 * delta))
 
+	var look_input := false
 	if not blocked:
 		var look: Vector2 = InputHub.look
 		if look.length() > 0.18:
 			_look_offset += look * delta * 1.8
-	_look_offset += InputHub.look_delta
+			look_input = true
+	if InputHub.look_delta.length_squared() > 1.0e-8:
+		_look_offset += InputHub.look_delta
+		look_input = true
+
+	# 自动回中：陀螺仪停了/鼠标松了之后，视角平滑回到正前方。
+	if look_input:
+		_look_idle = 0.0
+	else:
+		_look_idle += delta
+		if _look_idle >= LOOK_RECENTER_IDLE:
+			_look_offset = _look_offset.lerp(Vector2.ZERO,
+					1.0 - exp(-LOOK_RECENTER_RATE * delta))
+
+	# 转向联动视角：满舵时看向弯心。只对座舱/车后生效，前机盖与绕车不加
+	# （那里转向联动只会让人困惑）；强度 0 = 关。
+	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
+			0.0, 1.0)
+	var link_active := not blocked and steer_view > 0.0 \
+			and (_camera_mode == CAMERA_CHASE or _camera_mode == CAMERA_COCKPIT)
+	var target_yaw := 0.0
+	if link_active:
+		# `tilt` 是体感转向、`_steer` 是触屏/手柄/键盘，取绝对值大者：哪个在
+		# 主导转向就跟随哪个，避免两者同时存在时互相抵消。
+		var drive := _steer if absf(_steer) >= absf(GameInput.tilt) else GameInput.tilt
+		target_yaw = clampf(drive, -1.0, 1.0) * STEER_VIEW_MAX_YAW * steer_view
+	var rate := STEER_VIEW_BUILD_RATE if absf(target_yaw) > absf(_steer_view_yaw) \
+			else STEER_VIEW_RETURN_RATE
+	_steer_view_yaw = lerpf(_steer_view_yaw, target_yaw, 1.0 - exp(-rate * delta))
+	if absf(_steer_view_yaw) < 0.0002:
+		_steer_view_yaw = 0.0
+
 	_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 	_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 
@@ -652,6 +697,8 @@ func _update_camera(delta: float) -> void:
 	if _look_offset.length_squared() > 1.0e-6:
 		_camera.rotate_object_local(Vector3.UP, -_look_offset.x)
 		_camera.rotate_object_local(Vector3.RIGHT, -_look_offset.y)
+	if absf(_steer_view_yaw) > 1.0e-6:
+		_camera.rotate_object_local(Vector3.UP, -_steer_view_yaw)
 
 	var fov := 70.0
 	if _camera_mode == CAMERA_COCKPIT:
@@ -740,6 +787,8 @@ func _on_camera_pressed() -> void:
 	_camera_mode = (_camera_mode + 1) % CAMERA_TEXTS.size()
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_look_offset = Vector2.ZERO
+	_steer_view_yaw = 0.0
+	_look_idle = 0.0
 	_camera_snap = true
 	GameSettings.set_value("race", "camera", _camera_mode)
 	GameSettings.save()
@@ -772,6 +821,8 @@ func _on_reset_pressed() -> void:
 	_steer_target = 0.0
 	InputHub.clear_touch()
 	_look_offset = Vector2.ZERO
+	_steer_view_yaw = 0.0
+	_look_idle = 0.0
 	_camera_snap = true
 	_start_countdown(3.0)
 	_race_pending = true

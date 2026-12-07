@@ -64,6 +64,10 @@ const DEFAULTS := {
 		"gyro_steer_sensitivity": 1.0,
 		"gyro_steer_deadzone": 0.08,
 		"gyro_steer_saturation": 1.0,
+		## 体感模式：off / steer / look / both（默认 both = 老两个 bool 都 true 的手感）。
+		"gyro_mode": "both",
+		## 转向联动视角强度（0..1，0=关）：满舵时相机偏向弯心，看弯用。
+		"steer_view_strength": 0.5,
 		"vibration": true,
 		"touch_steering": true,
 		# 触屏踏板布局：`buttons`（左右下角两个圆按钮）或 `screens`（左右半屏）。
