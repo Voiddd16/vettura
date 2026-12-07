@@ -18,6 +18,7 @@ func _ready() -> void:
 	TranslationServer.set_locale("zh_CN")
 	await _check_styles()
 	await _check_geometry()
+	await _check_safe_area_geometry()
 	await _check_wiring()
 	_check_idempotent()
 
@@ -82,6 +83,40 @@ func _check_geometry() -> void:
 	_expect(t.position.x >= 0.0 and t.end.x <= view.x, "油门跑到屏幕外：%s" % t)
 	_expect(absf(b.end.y - t.end.y) < 1.0, "两个踏板底边要齐平")
 	_expect(view.y - b.end.y >= TouchPedals.MARGIN - 1.0, "踏板要离开底边，给手势条留位置")
+	root.queue_free()
+	await get_tree().process_frame
+
+
+## 几何断言：传入安全区边距（模拟 iOS 底部手势条 / 横屏刘海）后，
+## 按钮矩形必须整体落在安全区内——这是 Phase 16 漏测的那一条。
+func _check_safe_area_geometry() -> void:
+	var root := _root()
+	await get_tree().process_frame
+	var insets := {"left": 60.0, "right": 44.0, "top": 0.0, "bottom": 72.0}
+	var pedals := TouchPedals.build(root, TouchPedals.STYLE_BUTTONS, insets)
+	await get_tree().process_frame
+
+	var brake: Button = pedals["brake"]
+	var throttle: Button = pedals["throttle"]
+	var b := brake.get_global_rect()
+	var t := throttle.get_global_rect()
+	var expected_bottom := maxf(TouchPedals.MARGIN,
+			insets.bottom + TouchPedals.SAFE_GAP)
+	var expected_left := maxf(TouchPedals.MARGIN, insets.left + TouchPedals.SAFE_GAP)
+	var expected_right := maxf(TouchPedals.MARGIN, insets.right + TouchPedals.SAFE_GAP)
+
+	_expect(b.position.x >= expected_left - 1.0,
+			"刹车没让开左侧安全区：x=%f 应≥%f" % [b.position.x, expected_left])
+	_expect(t.end.x <= root.get_viewport_rect().size.x - expected_right + 1.0,
+			"油门没让开右侧安全区：end=%f" % t.end.x)
+	# 底边距要在传入 inset 之上，而不是写死的 28px。
+	var view := root.get_viewport_rect().size
+	_expect(view.y - b.end.y >= expected_bottom - 1.0,
+			"刹车没让开底部手势条：留白=%f 应≥%f"
+			% [view.y - b.end.y, expected_bottom])
+	_expect(view.y - t.end.y >= expected_bottom - 1.0, "油门没让开底部手势条")
+	# 两个按钮仍在屏内、不重叠。
+	_expect(b.end.x < t.position.x, "踏板左右重叠了")
 	root.queue_free()
 	await get_tree().process_frame
 

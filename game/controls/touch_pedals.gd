@@ -23,8 +23,12 @@ const NODE_NAME := "TouchPedals"
 const DIAMETER_RATIO := 0.22
 const DIAMETER_MIN := 96.0
 const DIAMETER_MAX := 160.0
-## 距屏幕边缘的距离（px）：给手势条 / 圆角留位置。
+## 距屏幕边缘的基础距离（px）：给圆角留位置。真正用的是它与安全区边距取大，
+## 见 `build()` 的 `safe_insets`——iOS 底部手势条 / Android 手势导航条的 inset
+## 比这大，贴底 28px 会被系统吞掉触摸（Phase 16 的头号问题）。
 const MARGIN := 28.0
+## 安全区边距之上再留的余量，别把按钮贴到手势条临界线上。
+const SAFE_GAP := 8.0
 
 const BRAKE_FILL := Color(0.95, 0.25, 0.25, 0.22)
 const THROTTLE_FILL := Color(0.25, 0.85, 0.4, 0.22)
@@ -46,7 +50,11 @@ static func uses_screen_halves(style: String = "") -> bool:
 
 ## 造（或清理）按钮。返回 `{brake: Button, throttle: Button}`；
 ## `screens` 风格返回空字典（并且保证按钮已被清掉）。
-static func build(root: Control, style: String = "") -> Dictionary:
+##
+## `safe_insets` 是 `SafeArea.insets()` 的结果（四边安全区边距，画布像素）。
+## 没传时退回基础 `MARGIN`——冒烟/CI 的无头视口拿不到安全区，这样也稳定。
+static func build(root: Control, style: String = "",
+		safe_insets: Dictionary = {}) -> Dictionary:
 	clear(root)
 	var resolved := style if not style.is_empty() else current_style()
 	if resolved == STYLE_SCREENS:
@@ -55,6 +63,11 @@ static func build(root: Control, style: String = "") -> Dictionary:
 	var viewport := root.get_viewport_rect().size
 	var diameter := clampf(minf(viewport.x, viewport.y) * DIAMETER_RATIO,
 			DIAMETER_MIN, DIAMETER_MAX)
+	# 安全区 + 余量，再和基础边距取大：手势条压底时按钮整体上移，
+	# 横向也让开刘海/圆角（横屏时左右也会吃安全区）。
+	var left := maxf(MARGIN, float(safe_insets.get("left", 0.0)) + SAFE_GAP)
+	var right := maxf(MARGIN, float(safe_insets.get("right", 0.0)) + SAFE_GAP)
+	var bottom := maxf(MARGIN, float(safe_insets.get("bottom", 0.0)) + SAFE_GAP)
 
 	var layer := Control.new()
 	layer.name = NODE_NAME
@@ -63,11 +76,11 @@ static func build(root: Control, style: String = "") -> Dictionary:
 	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(layer)
 
-	var brake := _pedal("BrakePedal", "刹车", true, diameter,
+	var brake := _pedal("BrakePedal", "刹车", true, diameter, left, bottom,
 			BRAKE_FILL, BRAKE_PRESSED,
 			func() -> void: InputHub.set_touch_brake(1.0),
 			func() -> void: InputHub.set_touch_brake(0.0))
-	var throttle := _pedal("ThrottlePedal", "油门", false, diameter,
+	var throttle := _pedal("ThrottlePedal", "油门", false, diameter, right, bottom,
 			THROTTLE_FILL, THROTTLE_PRESSED,
 			func() -> void: InputHub.set_touch_throttle(1.0),
 			func() -> void: InputHub.set_touch_throttle(0.0))
@@ -87,6 +100,7 @@ static func clear(root: Control) -> void:
 
 
 static func _pedal(node_name: String, label: String, left_side: bool, diameter: float,
+		side_margin: float, bottom_margin: float,
 		fill: Color, pressed: Color, on_down: Callable, on_up: Callable) -> Button:
 	var button := Button.new()
 	button.name = node_name
@@ -98,13 +112,13 @@ static func _pedal(node_name: String, label: String, left_side: bool, diameter: 
 	button.anchor_left = 0.0 if left_side else 1.0
 	button.anchor_right = button.anchor_left
 	if left_side:
-		button.offset_left = MARGIN
-		button.offset_right = MARGIN + diameter
+		button.offset_left = side_margin
+		button.offset_right = side_margin + diameter
 	else:
-		button.offset_left = -(MARGIN + diameter)
-		button.offset_right = -MARGIN
-	button.offset_top = -(MARGIN + diameter)
-	button.offset_bottom = -MARGIN
+		button.offset_left = -(side_margin + diameter)
+		button.offset_right = -side_margin
+	button.offset_top = -(bottom_margin + diameter)
+	button.offset_bottom = -bottom_margin
 
 	button.text = I18n.t(label)
 	button.add_theme_font_size_override("font_size", maxi(int(diameter * 0.2), 16))

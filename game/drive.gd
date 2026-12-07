@@ -16,7 +16,10 @@ const CAMERA_HOOD := 2
 
 const LOOK_YAW_LIMIT := 1.15
 const LOOK_PITCH_LIMIT := 0.55
-const SETTINGS_LAYER := 3
+## 设置弹窗独占的画布层。必须高于踏板层（3）与 HUD 层（2），否则设置页开着
+## 时踏板仍可点——原先两者都是 3，同号层的顺序由树序决定，行为不确定。
+const SETTINGS_LAYER := 10
+const PEDAL_LAYER := 3
 
 ## 玩家发车位（0 = 杆位），AI 占其余格位，保证排行榜两头都有人。
 const PLAYER_GRID_SLOT := 4
@@ -115,7 +118,7 @@ func _ready() -> void:
 	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
-	_touch_layer.visible = GameInput.is_touch_device()
+	_set_touch_visible(true)
 	_build_touch_pedals()
 	_build_touch_steering()
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
@@ -136,8 +139,26 @@ func _exit_tree() -> void:
 
 func _apply_safe_area() -> void:
 	SafeArea.apply(_safe)
-	# 转屏后按钮直径要按新的短边重算（锚点会跟着走，尺寸不会）。
+	# 转屏后按钮直径要按新的短边重算（锚点会跟着走，尺寸不会）；
+	# 滑杆的 inset 也跟着安全区一起同步，别只重建踏板。
 	_build_touch_pedals()
+	_build_touch_steering()
+
+
+## 当前画布的安全区边距（画布像素），供踏板避让系统手势条。
+func _touch_insets() -> Dictionary:
+	return SafeArea.insets(_safe)
+
+
+## 触屏控件（半屏踏板/滑杆 + 圆按钮）统一门控。加载中、设置页打开、非触屏设备
+## 三者任一成立就全部隐藏，避免"设置页开着还能踩油门"和加载中误触。
+func _set_touch_visible(visible: bool) -> void:
+	var enabled := visible and GameInput.is_touch_device()
+	_touch_layer.visible = enabled
+	if _pedal_layer != null:
+		_pedal_layer.visible = enabled
+	if not enabled:
+		InputHub.clear_touch()
 
 
 # ---------------------------------------------------------------- 会话加载
@@ -712,7 +733,7 @@ func _open_setup_popup() -> void:
 	popup.closed.connect(_close_settings)
 	if get_tree() != null:
 		get_tree().paused = true
-	_touch_layer.visible = false
+	_set_touch_visible(false)
 
 
 func _on_camera_pressed() -> void:
@@ -788,7 +809,7 @@ func _on_settings_pressed() -> void:
 	layer.add_child(popup)
 	add_child(layer)
 	_settings_layer = layer
-	_touch_layer.visible = false
+	_set_touch_visible(false)
 	get_tree().paused = true
 
 
@@ -798,7 +819,7 @@ func _close_settings() -> void:
 	if _settings_layer != null:
 		_settings_layer.queue_free()
 		_settings_layer = null
-	_touch_layer.visible = GameInput.is_touch_device() and _started
+	_set_touch_visible(_started)
 	_camera_snap = true
 	_update_hint()
 
@@ -838,7 +859,7 @@ func _apply_shadows() -> void:
 
 
 func _on_device_changed(_device: String) -> void:
-	_touch_layer.visible = GameInput.is_touch_device() and _settings_layer == null and _started
+	_set_touch_visible(_settings_layer == null and _started)
 	_update_hint()
 
 
@@ -873,14 +894,14 @@ func _build_touch_pedals() -> void:
 	if _pedal_layer == null:
 		_pedal_layer = CanvasLayer.new()
 		_pedal_layer.name = "TouchPedalsLayer"
-		_pedal_layer.layer = 3
+		_pedal_layer.layer = PEDAL_LAYER
 		add_child(_pedal_layer)
 		_pedal_root = Control.new()
 		_pedal_root.name = "PedalRoot"
 		_pedal_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_pedal_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_pedal_layer.add_child(_pedal_root)
-	_touch_pedals = TouchPedals.build(_pedal_root, style)
+	_touch_pedals = TouchPedals.build(_pedal_root, style, _touch_insets())
 
 func _build_touch_steering() -> void:
 	for child in _touch_root.get_children():
