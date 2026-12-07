@@ -55,6 +55,23 @@ fn default_start(kind: vettura_race_control::SessionKind) -> (StartMode, u32) {
     }
 }
 
+/// 输出赛道加载的四段耗时（毫秒）。成功与失败都打同一行，日志里搜
+/// `WorldBody.load_track timings` 就能回答"进赛道卡黑屏卡在哪一段"。
+/// 未走到的段记为 `-`，避免把"没执行"误读成 0ms。
+fn report_track_load_timings(timings: &[(&'static str, f64)], failed: bool) {
+    let at = |index: usize| -> String {
+        timings
+            .get(index)
+            .map_or_else(|| "-".to_string(), |(_, ms)| format!("{ms:.1}"))
+    };
+    let total: f64 = timings.iter().map(|(_, ms)| *ms).sum();
+    godot_print!(
+        "WorldBody.load_track timings{}: parse={}ms world={}ms ai={}ms visual={}ms total={:.1}ms",
+        if failed { " (failed)" } else { "" },
+        at(0), at(1), at(2), at(3), total
+    );
+}
+
 /// 发车格长度（米）。`TrackModule` 自己会做坡度、净空、路面检查，这里只是告诉它
 /// 想要几排。
 const GRID_SLOTS: usize = 16;
@@ -223,6 +240,11 @@ impl WorldBody {
     ) -> bool {
         self.unload();
 
+        // 四段计时：解析 / 建世界与碰撞网 / AI 线与赛车线 / 视觉 KN5 实例化。
+        // 这一轮只打点、不改加载流程——先量再拆，别把最贵的那段优化错。
+        let mut timings: Vec<(&'static str, f64)> = Vec::with_capacity(4);
+        let mut stage_start = std::time::Instant::now();
+
         let root = native_path(&path);
         let layout = layout.to_string();
         let track = if layout.trim().is_empty() {
@@ -230,9 +252,12 @@ impl WorldBody {
         } else {
             TrackModule::load_layout(&root, &layout)
         };
+        timings.push(("parse", stage_start.elapsed().as_secs_f64() * 1000.0));
+        stage_start = std::time::Instant::now();
         let track = match track {
             Ok(track) => track,
             Err(err) => {
+                report_track_load_timings(&timings, true);
                 godot_error!("WorldBody.load_track: {}", err);
                 return false;
             }
@@ -241,6 +266,7 @@ impl WorldBody {
         let world = match track.create_world() {
             Ok(world) => world,
             Err(err) => {
+                report_track_load_timings(&timings, true);
                 godot_error!(
                     "WorldBody.load_track: Jolt world rejected the track: {}",
                     err
@@ -248,6 +274,8 @@ impl WorldBody {
                 return false;
             }
         };
+        timings.push(("world", stage_start.elapsed().as_secs_f64() * 1000.0));
+        stage_start = std::time::Instant::now();
 
         let lap_timer = track.lap_timer().ok().flatten();
         // AI 线是可选的：赛道没有 `fast_lane.ai` 时只是没有 AI 输入源，
@@ -278,6 +306,10 @@ impl WorldBody {
                 None
             }
         };
+        // AI 线（含赛车线优化）算第三段，发车格/维修区也归这一段——都是解析后、
+        // 视觉前的纯数据准备。
+        timings.push(("ai", stage_start.elapsed().as_secs_f64() * 1000.0));
+        stage_start = std::time::Instant::now();
         let ai = ai_line.clone().map(AiDriver::new);
         let pit_line = match track.load_pit_lane() {
             Ok(line) => line,
@@ -310,6 +342,12 @@ impl WorldBody {
                 }
             }
         }
+        // 视觉实例化是第四段。build_visual_mesh=false 时这一段没做事，
+        // 日志显示 "-" 而不是 0ms，免得被误读成"视觉不贵"。
+        if build_visual_mesh {
+            timings.push(("visual", stage_start.elapsed().as_secs_f64() * 1000.0));
+        }
+        report_track_load_timings(&timings, false);
 
         self.world = Some(world);
         self.track = Some(track);
