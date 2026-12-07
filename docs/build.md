@@ -284,6 +284,73 @@ cargo build --release --manifest-path tools/acd-inspect/Cargo.toml
 | `--extract <DIR>` | 解包全部文件 |
 | `--quiet` | 不打印逐文件列表 |
 
+## 5.5 nightly 构建（GitHub Actions）
+
+`.github/workflows/nightly.yml`：每晚 UTC 19:00（北京 03:00）跑一次，也可在
+Actions 页面手动触发。目的只有一个——**每天都有一次「从干净 checkout 能编出来」
+的证据**，不含任何 mod 内容。
+
+| job | runner | 内容 |
+| --- | --- | --- |
+| `check` | ubuntu-latest | `build.py check` + `build.py test`（**不需要 Godot**，最先给结论） |
+| `desktop` | macos-latest / ubuntu / windows 矩阵 | macOS 与 Linux 导出包；**Windows 只编库**（导出验证在 dev-build） |
+| `android` | ubuntu-latest | `android+arm64` 编译并导出 APK |
+
+三条约定，改 workflow 前必须知道：
+
+1. **不带 mod 内容**。`mods/` 与 `bundled/` 都在 `.gitignore` 里，CI 上本来为空；
+   仍显式传 `--no-bundle`——它表达的是「这份产物可以公开分发」，而本地能玩的
+   内容不等于有分发权（见 `bundled/README.md` 的「分发边界」）。
+2. **`export_presets.cfg` 不入库**（每台机器的 SDK / 证书路径不同）。CI 每个 job
+   先 `cp export_presets.example.cfg export_presets.cfg`。新克隆仓库后也这么做。
+3. **Windows 有导出预设**（`export_presets.example.cfg` 的 `Windows Desktop`，
+   导出到 `build/windows/Vettura.exe`），但 nightly 只编库——Windows 的导出验证
+   放在 dev-build，nightly 保持「最快给出能不能编」的定位。
+
+CI 上没装 Godot，用 `scripts/fetch_godot.py` 拉一份：
+
+```bash
+python3 scripts/fetch_godot.py --version 4.7.2 --dest .cache/godot
+# 末行打印 "[godot] 可执行文件：<path>"，workflow 用 sed 取出来传给 --godot
+```
+
+它按 Godot 官方 release 的命名约定拼地址；官方改名时会 404 并把完整 URL 打出来，
+用 `--url <zip>` 覆盖即可，不用改代码。
+
+> `build.py` 的 `--godot` 默认值在找不到 Godot 时不再直接退出，只有真正导出才由
+> `require_godot()` 报错。所以 `check` / `test` / 只编库在没有 Godot 的机器上也能跑。
+
+## 5.6 dev-build（推 dev 分支出可下载的包）
+
+`.github/workflows/dev-build.yml`：**推到 `dev` / `dev/**` 就出四个平台的 dev 包**，
+Actions 页面也能手动触发。产物名带构建时间（北京时间，如
+`vettura-dev-macos-arm64-20261207-2253`），保留 **1 天**后自动清除。
+
+| job | runner | 产物 |
+| --- | --- | --- |
+| `meta` | ubuntu-latest | 统一时间戳（四个平台用同一个名字，下载时好归组） |
+| `desktop` | macos-latest / ubuntu / windows 矩阵 | macOS `Vettura-*.zip`、Linux 可执行目录、Windows `Vettura.exe` |
+| `android` | ubuntu-latest | `Vettura.apk` |
+
+四条约定：
+
+1. **失败静默重试 3 次**（首次 + 3 次重试，共 4 次）：构建步骤用
+   `nick-fields/retry`，`max_attempts` 一处可改；`warning_on_retry: false`
+   让中间失败不刷 annotation，只有最终仍失败才发通知。
+2. **连续 push 取消上一次未跑完的构建**（`concurrency.cancel-in-progress`），
+   不必排一串过期的构建。
+3. **公开仓库上标准 runner 免费、不限分钟**（含 macOS），产物只留 1 天。
+4. 依旧 `--no-bundle`、依旧从 `export_presets.example.cfg` 复制预设——
+   和 nightly 同一套纪律。
+
+**iOS / iPadOS 暂不产出**：`VARIANTS` 里没有 ios 目标、oxijolt 没登记
+`aarch64-apple-ios`、Godot 的 iOS 导出强制要 Team ID + 证书。三件事的解法都在
+`docs/plans/ios-port.md`（§13 是按文件的落地清单）。iPadOS 不需要单独目标：
+同一个 iOS 包同时装 iPhone 与 iPad。
+
+> 下载后的包没有签名：macOS 首次运行要 `xattr -dr com.apple.quarantine Vettura.app`，
+> Linux 要 `chmod +x Vettura.x86_64`。这是**未签名 dev 包**的固有代价，不是 CI 的错。
+
 ## 6. 测试、格式与静态检查
 
 ```bash

@@ -1,0 +1,247 @@
+# nightly —— 每晚一次的全平台构建
+#
+# 目的：**每天都有一次"从干净 checkout 能编出来"的证据**。
+#
+# 三条硬规则（改这个文件前先读）：
+#
+# 1. **不带任何 mod 内容。** `mods/` 与 `bundled/` 都不入库（见 .gitignore），
+#    CI 上本来就没有；仍然显式传 `--no-bundle`，因为它要表达的是"这份产物可以
+#    公开分发"——本地能玩的内容不等于有分发权（`bundled/README.md` 的「分发边界」）。
+# 2. **`export_presets.cfg` 不入库**，所以每个 job 先 `cp export_presets.example.cfg`。
+# 3. **Windows 只编库、不导出**：nightly 的定位只是「能不能编出来」的证据，
+#    导出的验证放在 dev-build（它有 `Windows Desktop` 预设，出 exe）。
+#
+# 失败时的排查顺序：先看 `check` job（它最快），再看对应平台的产物步骤。
+
+name: nightly
+
+on:
+  schedule:
+    # UTC 19:00 = 北京时间 03:00（次日）。GitHub 的 cron 只认 UTC。
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "构建风味"
+        type: choice
+        options: [dev, release]
+        default: dev
+
+concurrency:
+  # 正在跑就别再起一份；nightly 不赶时间，宁可排队。
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # 所有 job 共用一个 Godot 版本；改这里就够，fetch_godot.py 会拼下载地址。
+  GODOT_VERSION: "4.7.2"
+  FLAVOR: ${{ inputs.flavor || 'dev' }}
+
+jobs:
+  # ---------------------------------------------------------------- 静态检查与单元测试
+  # 不需要 Godot、不需要平台 SDK——所以它能最先给出结论。
+  check:
+    name: check + test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # 没有 workspace，各 crate 共用根 target/（.cargo/config.toml），
+      # 缓存命中一次就能省掉 godot / oxijolt 的重编。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 静态检查（cargo check + clippy，警告视为错误）
+        run: python3 scripts/build.py check
+
+      - name: 单元测试
+        run: python3 scripts/build.py test
+
+  # ---------------------------------------------------------------- 桌面平台
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            platform: macos+arm64
+            export: true            # 有 macOS 预设
+            artifact: build/macos
+          - name: Linux x86_64
+            os: ubuntu-latest
+            platform: linux+x86_64
+            export: true            # 有 Linux/X11 预设
+            artifact: build/linux
+          - name: Windows x86_64
+            os: windows-latest
+            platform: windows+x86_64
+            export: false           # nightly 只编库；导出验证在 dev-build
+            artifact: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # --target 产物在 target/<triple>/ 下，跟宿主分开缓存。
+          workspaces: ". -> target"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # export_presets.cfg 不入库：CI 上必须从模板复制一份。
+      - name: 准备导出预设
+        if: matrix.export
+        shell: bash
+        run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 下载 Godot
+        if: matrix.export
+        id: godot
+        shell: bash
+        run: |
+          python scripts/fetch_godot.py --version "$GODOT_VERSION" --dest .cache/godot | tee /tmp/godot.log
+          # 脚本最后一行是 "[godot] 可执行文件：<path>"，取出来给后续步骤用。
+          echo "path=$(sed -n 's/^\[godot\] 可执行文件：//p' /tmp/godot.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装导出模板
+        if: matrix.export
+        shell: bash
+        run: python scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
+
+      # 分成两个 step 而不是在命令行里拼 `${{ matrix.export && '--export' || '' }}`：
+      # 那个写法在 `run: |` 的续行里会留下一个**空参数**，argparse 直接报
+      # "unrecognized arguments"，而且报错位置跟真正原因差很远。
+      - name: 编译并导出（--no-bundle）
+        if: matrix.export
+        shell: bash
+        run: |
+          python scripts/build.py \
+            --platform "${{ matrix.platform }}" \
+            --flavor "$FLAVOR" \
+            --godot "${{ steps.godot.outputs.path }}" \
+            --no-bundle \
+            --export \
+            --yes
+
+      # 没有导出预设的平台（当前是 Windows）：只编库 + 跑测试。
+      # 给 --export 会报"没有导出预设"，这是预期而非故障。
+      - name: 编译库（该平台没有导出预设）
+        if: ${{ !matrix.export }}
+        shell: bash
+        run: |
+          python scripts/build.py \
+            --platform "${{ matrix.platform }}" \
+            --flavor "$FLAVOR" \
+            --yes
+
+      - name: 上传产物
+        if: matrix.export
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}-${{ env.FLAVOR }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- Android
+  # 只出 arm64：oxijolt 不支持 32 位（VARIANTS 里 armv7 已标 oxijolt 不可用）。
+  android:
+    name: Android arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # GitHub 的 ubuntu 镜像预装 Android SDK（$ANDROID_HOME）与 JDK 17。
+      - name: 检查 Android SDK / NDK
+        shell: bash
+        run: |
+          python3 scripts/build/android.py doctor || true
+          if [ ! -d "$ANDROID_HOME/ndk" ] || [ -z "$(ls -A "$ANDROID_HOME/ndk" 2>/dev/null)" ]; then
+            echo "预装镜像没有 NDK，用 sdkmanager 装一个"
+            python3 scripts/build/android.py sdk --ndk
+          fi
+
+      - name: 准备导出预设
+        shell: bash
+        run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 下载 Godot
+        id: godot
+        shell: bash
+        run: |
+          python3 scripts/fetch_godot.py --version "$GODOT_VERSION" --dest .cache/godot | tee /tmp/godot.log
+          echo "path=$(sed -n 's/^\[godot\] 可执行文件：//p' /tmp/godot.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装导出模板
+        shell: bash
+        run: python3 scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
+
+      - name: 编译并导出 APK（--no-bundle）
+        shell: bash
+        run: |
+          python3 scripts/build.py \
+            --platform android+arm64 \
+            --flavor "$FLAVOR" \
+            --godot "${{ steps.godot.outputs.path }}" \
+            --no-bundle \
+            --export \
+            --yes
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-Android-arm64-${{ env.FLAVOR }}
+          path: build/android
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- iOS（暂未启用）
+  # 为什么注释掉而不是写个会失败的 job：
+  #   - oxijolt 还没有 iOS 目标登记（见 docs/plans/ios-port.md §3.5），
+  #     `world` 编不出来，`ext/sim` 跟着挂；
+  #   - 还缺 Team ID / 签名证书，Godot 的 iOS 导出要求两者必填。
+  # Phase 11 落地后把这段接上，runs-on 用 macos-latest（arm64，带 Xcode）。
+  #
+  # ios:
+  #   name: iOS arm64
+  #   runs-on: macos-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: dtolnay/rust-toolchain@stable
+  #       with:
+  #         targets: aarch64-apple-ios
+  #     - run: cp export_presets.example.cfg export_presets.cfg
+  #     # 需要先在 export_presets.cfg 里补 iOS 预设（Team ID / Bundle ID 必填）
+  #     - run: python3 scripts/build.py -p ios+arm64 --no-bundle --export --yes
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: nightly-iOS-arm64
+  #         path: build/ios

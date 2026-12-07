@@ -60,7 +60,9 @@ python3 scripts/build.py -p android+arm64 --bundle --garage ltk_csr_garage --car
   `bundled/`（按 `garage/ cars/ tracks/ graphics/ audio/ config/` 分类）打进包。
   `auto` 压成 payload 由 EditorExportPlugin 注入、运行时自动解压；`none` 原样
   进包、导出后 APK 条目设为 STORED、运行时只拷贝不解压。`--garage/--car/--track`
-  给 `bundled/` 下的目录名或任意路径；有 `--bundle` 或 bundled/ 有内容时自动启用；
+  给 `bundled/` 下的目录名或任意路径；有 `--bundle` 或 bundled/ 有内容时自动启用。
+  **`--garage` 缺省不用写**：按 `bundled/default_garage.txt` → `bundled/garage/`
+  第一个目录 → `mods/` 里第一个非车目录的顺序自动挑（见 `bundle_resources.auto_garage`）；
 - `--hud auto|gt7|telemetry|broadcast|retro|endurance|irdashies|h2h|classic|all`：本次构建包含的 HUD 风格，写入
   `game/hud/build_manifest.cfg`，导出时未选中的风格目录会被临时排除；
 - `--split-arch`：Android 按 ABI 拆包，每个架构单独出一个 `Vettura-<abi>.apk`
@@ -139,7 +141,7 @@ class Variant:
 VARIANTS: list[Variant] = [
     Variant("macos", "arm64", "aarch64-apple-darwin", "macOS"),
     Variant("macos", "x86_64", "x86_64-apple-darwin", "macOS"),
-    Variant("windows", "x86_64", "x86_64-pc-windows-msvc", "",
+    Variant("windows", "x86_64", "x86_64-pc-windows-msvc", "Windows Desktop",
             note="需要 Windows 主机"),
     Variant("linux", "x86_64", "x86_64-unknown-linux-gnu",
             "Linux/X11", note="需要 Linux 主机"),
@@ -492,6 +494,7 @@ def export_variant(variant: Variant, plan: Plan) -> None:
     if not variant.preset:
         raise SystemExit(f"{variant.title} 还没有导出预设，只能编译库"
                          f"（export_presets.cfg 里只有：{', '.join(preset_paths())}）")
+    android_script.require_godot(plan.godot)
     templates = android_script.templates_dir(plan.godot)
     if not templates.exists():
         raise SystemExit(f"缺少导出模板：{templates}\n"
@@ -858,7 +861,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--split-arch", action="store_true",
                         help="Android 按 ABI 拆包：每个架构一个 APK（Vettura-<abi>.apk）")
     parser.add_argument("--garage", metavar="名称或目录",
-                        help="默认车库：bundled/garage/ 下的目录名，也可给任意目录让脚本拷进来")
+                        help="默认车库：不给时自动挑（default_garage.txt → bundled/garage/ 首个 "
+                             "→ mods/ 里首个非车目录）；也可给 bundled/garage/ 下的目录名或任意目录")
     parser.add_argument("--car", action="append", metavar="名称或目录",
                         help="内置车辆，可重复")
     parser.add_argument("--track", action="append", metavar="名称或目录",

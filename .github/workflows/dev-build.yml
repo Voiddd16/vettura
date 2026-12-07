@@ -1,0 +1,288 @@
+# dev-build —— 推送到 dev 分支就出全平台 dev 包
+#
+# 与 nightly.yml 的分工：
+#   nightly   = 每晩一次「干净 checkout 能编出来」的证据，产物留 90 天，给人看趋势；
+#   dev-build = 每次提交都出可下载的 dev 包，产物只留 1 天（消费型，过期即弃）。
+#
+# 四条硬规则（改这个文件前先读）：
+#
+# 1. **不带任何 mod 内容。** `mods/` 与 `bundled/` 都不入库，CI 上本来就没有；
+#    仍然显式传 `--no-bundle`，因为它表达的是「这份产物可以公开分发」——
+#    本地能玩的内容不等于有分发权（`bundled/README.md` 的「分发边界」）。
+# 2. **`export_presets.cfg` 不入库**，每个 job 先 `cp export_presets.example.cfg`。
+# 3. **产物名带构建时间**（`needs.meta.outputs.stamp`，北京时间），保留 1 天。
+# 4. **失败会静默重试**：构建步骤最多跑 1 + 3 次，全部失败才让 job 红。
+#    重试不写 annotation（`warning_on_retry: false`），只有最终失败才发通知。
+#
+# 为什么不产出 iOS / iPadOS：见文件末尾的说明。
+
+name: dev-build
+
+on:
+  push:
+    # 同时匹配 `dev` 与 `dev/xxx`（当前开发分支是 dev/void1666）。
+    branches:
+      - dev
+      - "dev/**"
+  workflow_dispatch:
+
+# 同一分支只留最新一次：连续 push 时，旧的那次自动取消，别排队烧时间。
+concurrency:
+  group: dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GODOT_VERSION: "4.7.2"
+  # 产物保留天数。1 天是 GitHub 允许的最小值（范围 1–90）。
+  RETENTION_DAYS: "1"
+
+jobs:
+  # ---------------------------------------------------------------- 统一构建时间戳
+  # 单独一个 job 是为了让四个平台的产物名用**同一个**时间，下载时能一眼归组。
+  meta:
+    name: 构建时间戳
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      stamp: ${{ steps.clock.outputs.stamp }}
+      sha: ${{ steps.clock.outputs.sha }}
+    steps:
+      - id: clock
+        shell: bash
+        run: |
+          # 北京时间，形如 20261207-2253；UTC 会和人的直觉差 8 小时。
+          echo "stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------- 桌面平台
+  # 一个矩阵跑三种宿主：Rust 交叉编译需要对应平台的 C++ 工具链（Jolt 从源码编），
+  # 所以 Windows / Linux 必须在自己的 runner 上编，不能在 macOS 上「顺便交叉」。
+  desktop:
+    name: ${{ matrix.name }}
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            slug: macos-arm64
+            os: macos-latest       # M1 标准 runner（公开仓库免费）
+            platform: macos+arm64
+            artifact: build/macos/*.zip
+            py: python3
+          - name: Linux x86_64
+            slug: linux-x86_64
+            os: ubuntu-latest
+            platform: linux+x86_64
+            artifact: build/linux
+            py: python3
+          - name: Windows x86_64
+            slug: windows-x86_64
+            os: windows-latest
+            platform: windows+x86_64
+            artifact: build/windows
+            py: python             # Windows runner 上 python3 不一定存在
+    env:
+      STAMP: ${{ needs.meta.outputs.stamp }}
+      FLAVOR: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # 没有 cargo workspace，根目录没有 Cargo.toml，所以不用 Swatinem/rust-cache
+      # （它按 workspace 找锁文件，这里会找不到）。直接缓存 registry + target。
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.slug }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.slug }}-
+            ${{ runner.os }}-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Godot 编辑器 headless 导出要这几个系统库；缺了是 dlopen 失败，
+      # 报错信息很难往「少装了个 so」上联想。
+      - name: 安装 Linux 运行库
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1 libgl1 libxcursor1 libxinerama1 libxi6 libxrandr2 libpulse0
+          # 24.04 叫 libasound2t64，22.04 叫 libasound2；装不上就算了，不阻塞。
+          sudo apt-get install -y --no-install-recommends libasound2t64 \
+            || sudo apt-get install -y --no-install-recommends libasound2 \
+            || true
+
+      - name: 准备导出预设
+        shell: bash
+        run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 下载 Godot
+        id: godot
+        shell: bash
+        run: |
+          "${{ matrix.py }}" scripts/fetch_godot.py \
+            --version "$GODOT_VERSION" --dest .cache/godot | tee godot.log
+          # 脚本末行是 "[godot] 可执行文件：<path>"，取出来给后续步骤用。
+          echo "path=$(sed -n 's/^\[godot\] 可执行文件：//p' godot.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装导出模板
+        uses: nick-fields/retry@v3
+        with:
+          # 模板包 ~1GB，GitHub release 偶尔抽风；这里也重试 3 次。
+          timeout_minutes: 20
+          max_attempts: 4
+          retry_on: error
+          warning_on_retry: false
+          shell: bash
+          command: ${{ matrix.py }} scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
+
+      # 真正的构建 + 打包。重试放在这里：失败多半是网络（cargo 拉 crate）或
+      # 编译器被 OOM 杀掉，重跑一次就能过；代码本身错的话会在 4 次后如实地红。
+      - name: 编译并导出（flavor=dev · --no-bundle）
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 40      # 单次上限；4 次 × 40 < job 的 180
+          max_attempts: 4          # 首次 + 3 次重试
+          retry_on: error
+          warning_on_retry: false  # 静默重试，不刷 annotation
+          shell: bash
+          command: ${{ matrix.py }} scripts/build.py --platform "${{ matrix.platform }}" --flavor dev --godot "${{ steps.godot.outputs.path }}" --no-bundle --export --yes
+
+      # .app 里有符号链接和执行位，直接上传目录会被 artifact 的 zip 抹掉；
+      # 先用 ditto 打成保真 zip，下载解压后仍是能双击的 app。
+      - name: 打包 macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/macos/Vettura.app "build/macos/Vettura-${STAMP}-macos-arm64.zip"
+
+      - name: 上传产物（保留 ${{ env.RETENTION_DAYS }} 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: vettura-dev-${{ matrix.slug }}-${{ needs.meta.outputs.stamp }}
+          path: ${{ matrix.artifact }}
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- Android
+  # 只出 arm64：oxijolt 不支持 32 位（VARIANTS 里 armv7 已标不可用）。
+  android:
+    name: Android arm64
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      STAMP: ${{ needs.meta.outputs.stamp }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-android-arm64-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-android-arm64-
+            ${{ runner.os }}-
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # GitHub 的 ubuntu 镜像预装 Android SDK（$ANDROID_HOME）与 JDK 17，但常常没有 NDK。
+      - name: 检查 Android SDK / NDK
+        shell: bash
+        run: |
+          python3 scripts/build/android.py doctor || true
+          if [ ! -d "$ANDROID_HOME/ndk" ] || [ -z "$(ls -A "$ANDROID_HOME/ndk" 2>/dev/null)" ]; then
+            echo "预装镜像没有 NDK，用 sdkmanager 装一个"
+            python3 scripts/build/android.py sdk --ndk
+          fi
+
+      - name: 准备导出预设
+        shell: bash
+        run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 下载 Godot
+        id: godot
+        shell: bash
+        run: |
+          python3 scripts/fetch_godot.py \
+            --version "$GODOT_VERSION" --dest .cache/godot | tee godot.log
+          echo "path=$(sed -n 's/^\[godot\] 可执行文件：//p' godot.log | tail -1)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装导出模板
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 20
+          max_attempts: 4
+          retry_on: error
+          warning_on_retry: false
+          shell: bash
+          command: python3 scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
+
+      - name: 编译并导出 APK（flavor=dev · --no-bundle）
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 40
+          max_attempts: 4
+          retry_on: error
+          warning_on_retry: false
+          shell: bash
+          command: python3 scripts/build.py --platform android+arm64 --flavor dev --godot "${{ steps.godot.outputs.path }}" --no-bundle --export --yes
+
+      - name: 上传产物（保留 ${{ env.RETENTION_DAYS }} 天）
+        uses: actions/upload-artifact@v4
+        with:
+          name: vettura-dev-android-arm64-${{ needs.meta.outputs.stamp }}
+          path: build/android
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: error
+
+# ---------------------------------------------------------------- 为什么没有 iOS / iPadOS
+#
+# 不是「懒得写」，是现在**编不出来**，写上去只会每天红：
+#
+#   1. `scripts/build/build.py` 的 VARIANTS 里没有 ios 目标（也没有 ios.py），
+#      `ext/*/vettura_*.gdextension` 没有 ios 条目；
+#   2. 物理内核 oxijolt 的 `build/targets.rs` 没登记 `aarch64-apple-ios`，
+#      `world` 直接编不过 → `ext/sim` 跟着挂（实测见 docs/plans/ios-port.md §3.1）；
+#   3. Godot 的 iOS 导出强制要求 Team ID + 签名证书，没有 Apple Developer 账号
+#      （$99/年）连 .ipa 都出不来；出了也装不上真机。
+#
+# iPadOS 不需要单独目标：同一个 iOS universal 包同时装 iPhone / iPad。
+# 三条都解决后（见 docs/plans/ios-port.md §13 的落地清单），把下面这段接上即可：
+#
+#  ios:
+#    name: iOS arm64
+#    runs-on: macos-latest
+#    steps:
+#      - uses: actions/checkout@v4
+#      - uses: dtolnay/rust-toolchain@stable
+#        with:
+#          targets: aarch64-apple-ios
+#      - run: cp export_presets.example.cfg export_presets.cfg
+#      # 需要先在 export_presets.example.cfg 里补 iOS preset（Team ID 必填）
+#      - run: python3 scripts/build.py -p ios+arm64 --flavor dev --no-bundle --export --yes

@@ -115,7 +115,23 @@ def default_godot() -> Path:
     for candidate in candidates:
         if candidate.exists():
             return candidate
-    raise SystemExit("找不到 Godot 可执行文件，请用 --godot 指定")
+    # 找不到**不在这里炸**：check / test / 只编库都不需要 Godot，只有导出要。
+    # 以前这里直接 SystemExit，于是 CI 上跑 `build.py check` 会因为"没装 Godot"
+    # 失败——而它压根不导出。返回占位路径，由 `require_godot()` 在导出前给出
+    # 清晰错误。
+    return Path("godot")
+
+
+def require_godot(godot: Path | str) -> Path:
+    """导出前校验 Godot 真的存在，报错要说清怎么补。"""
+    path = Path(godot)
+    if path.exists():
+        return path
+    raise SystemExit(
+        f"找不到 Godot：{godot}\n"
+        "  本地：装 Godot 4.7（或用 --godot 指定路径）\n"
+        "  CI / 无 Godot 的机器：python3 scripts/fetch_godot.py "
+        "（会下载到 .cache/godot 并打印可执行文件路径）")
 
 
 def macos_godot_app(godot: Path) -> Path:
@@ -265,7 +281,7 @@ def step_doctor(args: argparse.Namespace) -> None:
 
 
 def step_templates(args: argparse.Namespace) -> None:
-    godot = Path(args.godot)
+    godot = require_godot(args.godot)
     destination = templates_dir(godot)
     marker = destination / "android_source.zip"
     if marker.exists() and not args.force:
@@ -565,7 +581,7 @@ def step_export(args: argparse.Namespace) -> None:
     import hud_build  # 同目录模块；选择由 build.py 传入或读 build_manifest.cfg
     import pack_fmod   # FMOD 运行期库注入 APK（--fmod 时才用）
 
-    godot = Path(args.godot)
+    godot = require_godot(args.godot)
     # 只导出选中的 ABI（`build.py --platform android+arm64` 会传一个）。
     abis = getattr(args, "abis", None) or list(ABIS)
     if not (ROOT / "export_presets.cfg").exists():
