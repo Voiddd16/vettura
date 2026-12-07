@@ -735,16 +735,11 @@ func _init_gyro() -> void:
 			float(GameSettings.get_value("input", "gyro_steer_saturation", 1.0)),
 			GYRO_STEER_SATURATION_RANGE.x, GYRO_STEER_SATURATION_RANGE.y)
 	gyro_enabled = bool(GameSettings.get_value("input", "gyro_enabled", true)) and gyro_available
-	# 老配置迁移：两个 bool → 四选一。都假=关、只转=转向、只看=视角、都真=叠加。
-	# 老用户（两个 bool 默认都 true）升级后落在"叠加"，手感不变。
-	var steer_was := bool(GameSettings.get_value("input", "gyro_steer_enabled", true))
-	var look_was := bool(GameSettings.get_value("input", "gyro_look_enabled", true))
-	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", ""))
-	if GYRO_MODES.has(saved_mode):
-		gyro_mode = saved_mode
-	else:
-		gyro_mode = _mode_from_bools(steer_was, look_was)
-		GameSettings.set_value("input", "gyro_mode", gyro_mode)
+	# 老配置（两个 bool）→ 四选一的迁移在 `GameSettings._load()` 里做：那里能
+	# 区分"配置里真没有 gyro_mode"与"默认值回落"，放在这里会被默认值骗过去。
+	# 这里只负责读取已经合法的模式。
+	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", GYRO_MODE_BOTH))
+	gyro_mode = saved_mode if GYRO_MODES.has(saved_mode) else GYRO_MODE_BOTH
 	_apply_gyro_mode()
 	calibrate_gyro()
 	_gyro_calibrated = false
@@ -893,10 +888,6 @@ static func mode_from_bools(steer: bool, look: bool) -> String:
 	if not steer and look:
 		return GYRO_MODE_LOOK
 	return GYRO_MODE_BOTH
-
-
-func _mode_from_bools(steer: bool, look: bool) -> String:
-	return mode_from_bools(steer, look)
 
 
 ## 由模式派生两个只读 bool——唯一写入口，别再各自 set。

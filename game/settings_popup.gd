@@ -1080,7 +1080,13 @@ func _set_gyro_controls_enabled() -> void:
 		var slider: HSlider = row["slider"]
 		if not is_instance_valid(slider):
 			continue
-		slider.editable = look_on if key == "gyro_sensitivity" else steer_on
+		if key == "steer_view_strength":
+			# 转向联动视角跟传感器无关（键鼠/触屏转向也生效），不能被陀螺仪门控置灰。
+			slider.editable = true
+		elif key == "gyro_sensitivity":
+			slider.editable = look_on
+		else:
+			slider.editable = steer_on
 
 
 func _gyro_preview_text() -> String:

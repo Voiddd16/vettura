@@ -238,6 +238,22 @@ func _load() -> void:
 			and not config.has_section_key("video", "window_mode"):
 		_values["video"]["window_mode"] = WINDOW_FULLSCREEN \
 			if bool(config.get_value("video", "fullscreen")) else WINDOW_WINDOWED
+	# 体感模式（Phase 14）：老配置只有 gyro_steer_enabled / gyro_look_enabled 两个
+	# bool，没有 gyro_mode。**必须在 `_load` 里迁移**——`get_value()` 缺省会回落到
+	# DEFAULTS 的 "both"，放到调用点判断就永远拿不到"未写过"这个信息了。
+	# 都假=关、只转=转向、只看=视角、都真=叠加（默认落叠加，老用户手感不变）。
+	if not config.has_section_key("input", "gyro_mode"):
+		var steer_on := bool(_values["input"].get("gyro_steer_enabled", true))
+		var look_on := bool(_values["input"].get("gyro_look_enabled", true))
+		if steer_on and look_on:
+			_values["input"]["gyro_mode"] = "both"
+		elif steer_on:
+			_values["input"]["gyro_mode"] = "steer"
+		elif look_on:
+			_values["input"]["gyro_mode"] = "look"
+		else:
+			_values["input"]["gyro_mode"] = "off"
+		_dirty = true
 	# 修一下被全屏切换写坏/超大的窗口尺寸：窗口不应接近整块屏幕，
 	# 否则 canvas_items 会按接近全屏的尺寸渲染，帧率会莫名暴跌。
 	var screen := DisplayServer.screen_get_size()
