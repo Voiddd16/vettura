@@ -200,7 +200,8 @@ impl FmodSystem {
 
     /// 推入本帧车辆状态；每帧调用一次即可，混音在 `update` 里统一执行。
     ///
-    /// `slip` 传四个轮子里最大的侧偏角（弧度）。
+    /// `slip` 传四个轮子里最大的侧偏角（弧度）；`turbo_bar` 传真实涡轮压力
+    /// （bar），无涡轮车传 0，引擎会退回"油门 × 转速"近似。
     #[allow(clippy::too_many_arguments)]
     #[func]
     pub fn set_vehicle_state(
@@ -211,6 +212,7 @@ impl FmodSystem {
         speed: f32,
         gear: i64,
         slip: f32,
+        turbo_bar: f32,
     ) -> bool {
         let Some(engine) = self.engine.as_mut() else {
             return self.fail("FMOD runtime is not ready");
@@ -222,6 +224,7 @@ impl FmodSystem {
             speed,
             gear: gear as i32,
             slip,
+            turbo_bar,
         });
         true
     }

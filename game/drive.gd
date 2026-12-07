@@ -655,7 +655,7 @@ func _update_audio() -> void:
 	var load := clampf(_throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))),
 			0.0, 1.0)
 	_audio.set_vehicle_state(rpm, _throttle, load, _car.speed_kmh(),
-			_car.gear(), _car.max_wheel_slip_angle())
+			_car.gear(), _car.max_wheel_slip_angle(), _car.turbo_bar())
 	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
 		_audio.step_audio()
 

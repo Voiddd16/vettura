@@ -50,7 +50,7 @@ func _ready() -> void:
 		_fail("no FSB layers")
 	if not _audio.set_view(false):
 		_fail("set_view failed: " + _audio.last_error())
-	if not _audio.set_vehicle_state(6000.0, 0.5, 0.25, 120.0, 3, 0.0):
+	if not _audio.set_vehicle_state(6000.0, 0.5, 0.25, 120.0, 3, 0.0, 0.0):
 		_fail("set_vehicle_state failed: " + _audio.last_error())
 
 	# 让混音跑几帧，确认每帧 update 不报错。

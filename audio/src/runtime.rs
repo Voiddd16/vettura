@@ -39,6 +39,9 @@ pub struct VehicleParams {
     pub gear: i32,
     /// 四个轮子里最大的侧偏角，弧度。
     pub slip: f32,
+    /// 涡轮增压压力，bar。有真值时涡轮声跟随真实增压（含迟滞），
+    /// `0` 时退回"油门 × 转速"近似——无涡轮车与老调用点都传 0。
+    pub turbo_bar: f32,
 }
 
 impl Default for VehicleParams {
@@ -50,6 +53,7 @@ impl Default for VehicleParams {
             speed: 0.0,
             gear: 0,
             slip: 0.0,
+            turbo_bar: 0.0,
         }
     }
 }

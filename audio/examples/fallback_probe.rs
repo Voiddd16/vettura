@@ -56,6 +56,7 @@ fn main() {
                 speed: 120.0,
                 gear: 3,
                 slip: 0.0,
+                turbo_bar: 0.0,
             });
             engine.update().expect("update");
             std::thread::sleep(Duration::from_millis(16));

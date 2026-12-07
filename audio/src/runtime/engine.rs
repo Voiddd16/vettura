@@ -608,7 +608,14 @@ impl FallbackAudio {
             apply(skid.channel, None, GAIN_SKID * slip_norm);
         }
         if let Some(turbo) = &self.turbo {
-            apply(turbo.channel, None, GAIN_TURBO * throttle * rpm_norm);
+            // 有真实增压压力时直接跟它（含涡轮迟滞）；0 时退回原来的
+            // "油门 × 转速"近似，兼容无涡轮车与老调用点。
+            let turbo_drive = if params.turbo_bar > 0.0 {
+                (params.turbo_bar / 1.5).clamp(0.0, 1.0)
+            } else {
+                throttle * rpm_norm
+            };
+            apply(turbo.channel, None, GAIN_TURBO * turbo_drive);
         }
         if let Some(traction) = &self.traction {
             let slip_norm = ((slip - 0.20) / 0.35).clamp(0.0, 1.0);
