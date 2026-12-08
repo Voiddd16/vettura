@@ -45,9 +45,11 @@
   （`turbo_bar`）；路面湿度目前仍靠 speed/slip 驱动胎噪，未单列。
 - ✅ **体感输入模式化**（§14，已实现）：四选一模式 + 老配置迁移 + 转向联动视角（看弯心）
   + 自由视角自动回中；`gyro_smoke` 补迁移/互斥断言。
-- **仪表盘整组**（§12，5 项）：节点名识别 + 三类可动件（指针 / LED / 数码屏）+
+- ✅ **仪表盘整组**（§12，5 项，已实现）：节点名识别 + 三类可动件（指针 / LED / 数码屏）+
   数据源唯一 + 无元数据降级 + 驾驶位相机近裁剪。**不依赖 RTT**，桌面就能验；
   手机玩家绝大多数时间看座舱，这项在移动端的收益比外观视角更大。
+  真车实测（Porsche 992 GT3R）：8 颗换挡灯 + 6 块数码屏，指针因车模无
+  `RPM_NEEDLE` 而安静降级——见 §12 的验收说明
 - **iOS 条件编译收敛**（§11 条件编译，6 项）：里程碑 P2 的前置——平台判定单一来源、
   5 个 `.gdextension` 的 `ios.*` 条目、构建矩阵、无文件对话框降级、权限面板隐藏。
 - **GDScript 条件编译**（§15）：机制**已落地**——`platform/<tag>/` 约定 + 预设
@@ -305,23 +307,34 @@ Jolt 的目标登记。
 
 ### 仪表盘：让三维仪表动起来
 
-- [ ] **节点名驱动，不跑 CSP Lua**：`godot/kn5/src/mesh.rs` 已把 KN5 节点名原样
+- [x] **节点名驱动，不跑 CSP Lua**：`godot/kn5/src/mesh.rs` 已把 KN5 节点名原样
       `set_name`，`RPM_NEEDLE` / `LIGHT_1` 这类名字可以直接 `find_child` 寻址；
       而 `ext/render` 的口径是「不执行任意 Lua」，所以
       `mods/imitate/acc-lua-examples/cars/dash_display_8100.lua` 那类脚本只当
       **规则来源**（读它的布局/映射语义），不引入 Lua 运行时
-- [ ] **先做三类可动件**：指针 = 节点 `rotation`（按 rpm 归一化 + 峰值偏移，参考
+      （落地：`game/cockpit/dash_instruments.gd` 按节点名约定识别）
+- [x] **先做三类可动件**：指针 = 节点 `rotation`（按 rpm 归一化 + 峰值偏移，参考
       该脚本的 `rpmNeedleOffsetRPM` / `rpmNeedleLimitRPM` 概念）；LED = 材质自发光
       强度/颜色（`kn5/src/model/material.rs` 已解析 shader 属性）；
       数码屏 = `ksDigitalScreen` / `smDigitalScreen` 家族材质的贴图换帧
-- [ ] **数据源唯一**：仪表读数走与 HUD 相同的遥测，不另开一套接口——Rust 侧出
+      （落地：指针绕局部 Z 转、满量程 = 断油 × 1.05；LED 排按 `shift_light` 逐颗
+      点亮并**独占材质**——KN5 里它们共享一个材质，不复制会把胎压灯一起点亮；
+      数码屏用 CPU 端七段数码管画进小贴图，**不开 `SubViewport`**，
+      见 `game/cockpit/dash_segments.gd`）
+- [x] **数据源唯一**：仪表读数走与 HUD 相同的遥测，不另开一套接口——Rust 侧出
       每帧快照（`rpm / rpm_max / gear / speed / 灯位`），GDScript 只做绑定，
       沿用「Rust 算、GDScript 画」的既有分工
-- [ ] **无元数据时按约定降级**：本地车模里**没找到** `digital_instruments.ini`
+      （落地：读 `VehicleBody.telemetry()`；`shift_light` / `shift_light_blink`
+      两个键由 `ext/sim` 一次算好，仪表与 HUD 共用同一份）
+- [x] **无元数据时按约定降级**：本地车模里**没找到** `digital_instruments.ini`
       一类声明文件，所以不能依赖数据文件——按节点名/材质名约定识别，识别不到就
       安静退回 HUD，不报错、不黑屏
-- [ ] **驾驶位相机与近裁剪**：当前是单相机一套参数，进 cockpit 时要改 near/far 与
+      （落地：没有可动件时 `enabled = false`、`update()` 直接返回；
+      `DISPLAY_ABS` 这类没有读数语义的锚点不生成屏幕）
+- [x] **驾驶位相机与近裁剪**：当前是单相机一套参数，进 cockpit 时要改 near/far 与
       FOV，否则仪表被近裁剪面切掉或被广角拉变形
+      （落地：`drive.gd` 的 `COCKPIT_NEAR = 0.03` / `COCKPIT_FOV = 62`，
+      相机与数码屏朝向共用同一个 `COCKPIT_EYE`）
 
 ### 电子后视镜
 
@@ -349,6 +362,11 @@ Jolt 的目标登记。
 验收：驾驶位视角下，转速/档位/车速能从车内仪表读到（指针与数码屏至少各一），
 车内后视镜能看到后方来车；手机横屏开「后视镜=低」时不跌破目标帧率，
 且关掉后视镜后画面与外观视角一致。
+
+> **指针这条在部分车模上拿不到**：本地唯一的真车（Porsche 992 GT3R）里没有
+> `RPM_NEEDLE` 节点，仪表盘是「8 颗换挡灯 + 6 块数码屏」的组合，转速由换挡灯排
+> 与数码屏承担。这正是「无元数据时按约定降级」要的结果——不是缺项。
+> 指针的驱动逻辑由 `game/cockpit_smoke.gd` 用合成节点覆盖（36 条断言）。
 
 > 范围外：整车内饰的物理可动件（方向盘转角 / 挡杆 / 踏板动画）不在本阶段，
 > 见文末「非目标」。

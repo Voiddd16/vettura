@@ -31,6 +31,16 @@ const PLAYER_GRID_SLOT := 4
 const MAX_OPPONENTS := 5
 
 const SafeArea := preload("res://game/safe_area.gd")
+const DashInstruments := preload("res://game/cockpit/dash_instruments.gd")
+
+## 驾驶位相机在车体坐标系里的位置。仪表的数码屏靠它决定朝向（锚点 dummy
+## 只有变换、没有法线信息），所以相机与仪表必须共用这一个值。
+const COCKPIT_EYE := Vector3(0.0, 1.02, 0.05)
+## 驾驶位视角的近裁剪面（米）。仪表台上沿与方向盘离眼睛很近，默认的 0.05
+## 会把它们切掉；再小会吃掉深度精度（远平面是赛道级的几千米）。
+const COCKPIT_NEAR := 0.03
+## 驾驶位视角的 FOV。比车外视角窄：广角会把仪表拉变形，读数反而更难认。
+const COCKPIT_FOV := 62.0
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _touch_layer: CanvasLayer = $TouchLayer
@@ -105,6 +115,10 @@ var _started := false
 
 var _audio: FmodSystem
 var _audio_ready := false
+
+## 座舱仪表（Phase 12）。挂在车身节点下跟着车一起动；识别不到可动件时
+## `enabled = false`，`update()` 直接返回——没有仪表的车模安静退回 HUD。
+var _dash: Node3D
 
 
 func _ready() -> void:
@@ -222,6 +236,7 @@ func _start_session() -> void:
 	_car_name = ac.display_name()
 	if _car_name.is_empty():
 		_car_name = car_path.get_file()
+	_setup_dash()
 	_world.warm_up_vehicle(0)
 	_set_progress(0.62)
 
@@ -296,6 +311,20 @@ func _spawn_hud(restart_countdown: bool) -> void:
 		_start_countdown(3.0)
 		_race_pending = true
 	print("[drive] HUD style=%s" % HudManager.current_id())
+
+
+## 座舱仪表：识别车模里的可动件（指针 / LED 排 / 数码屏锚点）并挂到车身节点下。
+##
+## 识别完全按节点名约定，车模里没有就什么都不做——不报错、不黑屏。
+func _setup_dash() -> void:
+	if _car == null or not is_instance_valid(_car):
+		return
+	_dash = DashInstruments.new()
+	_dash.name = "DashInstruments"
+	_car.add_child(_dash)
+	_dash.setup(_car, _car, COCKPIT_EYE)
+	Log.info("[drive] dash needles=%d leds=%d screens=%d"
+			% [_dash.needle_count, _dash.led_count, _dash.screen_count], "race")
 
 
 ## 绿灯那一刻拉起本地赛会：倒计时期间车是停的，提前起会立刻判「停在赛道上」。
@@ -532,6 +561,8 @@ func _process(delta: float) -> void:
 		return
 	_update_audio()
 	_update_camera(delta)
+	if _dash != null and is_instance_valid(_dash):
+		_dash.update(delta)
 	if _hud != null:
 		_hud.set_drive_input(_throttle, _brake, _steer)
 
@@ -676,7 +707,7 @@ func _update_camera(delta: float) -> void:
 
 	match _camera_mode:
 		CAMERA_COCKPIT:
-			target_position = t * Vector3(0.0, 1.02, 0.05)
+			target_position = t * COCKPIT_EYE
 			look_target = t * Vector3(0.0, 0.95, -20.0)
 			_camera_snap = true
 		CAMERA_HOOD:
@@ -701,11 +732,14 @@ func _update_camera(delta: float) -> void:
 		_camera.rotate_object_local(Vector3.UP, -_steer_view_yaw)
 
 	var fov := 70.0
+	var near := 0.05
 	if _camera_mode == CAMERA_COCKPIT:
-		fov = 72.0
+		fov = COCKPIT_FOV
+		near = COCKPIT_NEAR
 	elif _camera_mode == CAMERA_HOOD:
 		fov = 78.0
 	_camera.fov = fov
+	_camera.near = near
 
 
 func _auto_hide_hint() -> void:

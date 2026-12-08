@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturacockpit"]
+
+[ext_resource type="Script" path="res://game/cockpit_smoke.gd" id="1_cockpit_smoke"]
+
+[node name="CockpitSmoke" type="Node"]
+script = ExtResource("1_cockpit_smoke")
