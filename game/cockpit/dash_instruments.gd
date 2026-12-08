@@ -30,6 +30,11 @@ const LED_BLINK_PERIOD := 0.16
 ## 灯位读数的平滑速率（1/s）：滤掉换挡点附近的转速抖动，避免相邻两颗乱跳。
 const LED_SMOOTH_RATE := 10.0
 
+## 方向盘转角 = 前轮转角 × 转向比。赛车约 12:1（前轮 ±30° ↔ 方向盘 ±360°）。
+## 用 `steer`（物理侧的实际前轮角，弧度）而不是 `steering` 输入值：输入是
+## 转到底的意图，实际前轮角有速率限制，直接跟输入会转得比车快。
+const STEERING_RATIO := 12.0
+
 ## 是否启用（识别不到任何可动件时为 `false`，`update()` 直接返回）。
 var enabled := false
 ## 识别到的三类可动件数量，供冒烟与调试日志使用。
@@ -40,6 +45,7 @@ var screen_count := 0
 var _car: Node3D
 var _needles: Array = []
 var _leds: Array = []
+var _steering: Array = []
 ## 原生 LCD 贴图改写（数字画在车模自己的屏幕上，不造独立 Quad）。
 var _lcd: DashLcd
 var _blink_clock := 0.0
@@ -55,6 +61,7 @@ func setup(car: Node3D, model_root: Node3D, eye_local: Vector3) -> void:
 	_car = car
 	_needles.clear()
 	_leds.clear()
+	_steering.clear()
 	_lcd = null
 	if car == null or model_root == null:
 		enabled = false
@@ -79,6 +86,7 @@ func update(delta: float) -> void:
 		return
 	var telemetry: Dictionary = _car.call("telemetry")
 	_update_needles(delta, telemetry)
+	_update_steering(telemetry)
 	_update_leds(delta, telemetry)
 	if _lcd != null and _lcd.enabled:
 		_lcd.update(telemetry)
@@ -96,9 +104,20 @@ func _scan(root: Node3D, eye: Vector3) -> void:
 			_add_needle(node, name)
 		elif _is_shift_led(name):
 			_add_led(node)
+		elif _is_steering_wheel(name):
+			_add_steering_wheel(node)
 		# 数码屏不再按 `DISPLAY_*` 锚点造 Quad：直接改写 `cockpit_LCD`
 		# 原生贴图（见 setup 里的 `_lcd`）。锚点信息仍保留在 KN5 里，
 		# 但 AC 原生并没有给这些锚点配字体贴图，造 Quad 只会显得假。
+
+
+## 方向盘节点：AC 车模常用 `STEER_HR`（高清）/ `STEER_LR`（低模），也有直接
+## 叫 `STEER` / `STEERING_WHEEL` 的。**必须精确匹配**：`STEER_HR_SUB0..4`
+## 是方向盘上的网格零件，名字也含 STEER，但它们跟着父节点转就行。
+func _is_steering_wheel(name: String) -> bool:
+	var upper := name.to_upper()
+	return upper == "STEER_HR" or upper == "STEER_LR" \
+			or upper == "STEER" or upper == "STEERING_WHEEL"
 
 
 ## 换挡提示灯排的命名约定：`TAG_<n>` / `SHIFT_LIGHT*` / `LIGHT_<n>` / `LED_<n>`。
@@ -129,6 +148,14 @@ func _add_needle(node: Node3D, name: String) -> void:
 		"rest": node.transform,
 		"kind": kind,
 		"angle": 0.0,
+	})
+
+
+## 方向盘：记录静止变换，之后按前轮转角 × 转向比绕方向柱转。
+func _add_steering_wheel(node: Node3D) -> void:
+	_steering.append({
+		"node": node,
+		"rest": node.transform,
 	})
 
 
@@ -184,6 +211,24 @@ func _update_needles(delta: float, telemetry: Dictionary) -> void:
 				1.0 - exp(-NEEDLE_RATE * delta))
 		entry["angle"] = angle
 		# 约定绕节点局部 Z 轴转（dash_display_8100.lua 的 `rpmNeedleRotationAxis`）。
+		var rest: Transform3D = entry["rest"]
+		node.transform = Transform3D(
+				rest.basis * Basis(Vector3.BACK, angle), rest.origin)
+
+
+## 方向盘：绕方向柱转。轴用局部 Z（`Vector3.BACK`），与 AC 方向盘节点约定一致
+## （`STEER_HR` 的局部 -Z 朝车头，绕它转就是打方向）。
+func _update_steering(telemetry: Dictionary) -> void:
+	if _steering.is_empty():
+		return
+	var steer := float(telemetry.get("steer", 0.0))
+	if not is_finite(steer):
+		return
+	var angle := steer * STEERING_RATIO
+	for entry in _steering:
+		var node: Node3D = entry["node"]
+		if not is_instance_valid(node):
+			continue
 		var rest: Transform3D = entry["rest"]
 		node.transform = Transform3D(
 				rest.basis * Basis(Vector3.BACK, angle), rest.origin)

@@ -35,6 +35,7 @@ func _ready() -> void:
 	_check_leds()
 	_check_screens()
 	_check_lcd_via_instruments()
+	_check_steering()
 	_check_fallback()
 	_expect(_checks >= 30, "断言执行数不足（%d）：脚本可能没编译过" % _checks)
 
@@ -87,6 +88,16 @@ func _make_car() -> FakeCar:
 		node.position = Vector3(0.0, 0.85, -0.5)
 		cockpit.add_child(node)
 
+	# 方向盘：只有 `STEER_HR` 该被识别，`STEER_HR_SUB0` 是盘面零件、不该单独接管。
+	var wheel := Node3D.new()
+	wheel.name = "STEER_HR"
+	wheel.position = Vector3(0.0, 0.7, -0.2)
+	cockpit.add_child(wheel)
+	var wheel_part := MeshInstance3D.new()
+	wheel_part.name = "STEER_HR_SUB0"
+	wheel_part.mesh = BoxMesh.new()
+	wheel.add_child(wheel_part)
+
 	add_child(car)
 	return car
 
@@ -97,6 +108,7 @@ func _base_telemetry() -> Dictionary:
 		"redline_rpm": 8000.0,
 		"gear": 1,
 		"speed_kmh": 0.0,
+		"steer": 0.0,
 		"shift_light": 0.0,
 		"shift_light_blink": false,
 		"fuel_fraction": 0.5,
@@ -297,6 +309,34 @@ func _check_lcd_via_instruments() -> void:
 	car.data["speed_kmh"] = 201.0
 	dash.update(0.016)
 	_expect(true, "整链路 update 不应报错")
+	car.queue_free()
+
+
+## 方向盘：随 `steer`（实际前轮角）转，盘面零件不单独接管。
+func _check_steering() -> void:
+	var car := _make_car()
+	var dash := DashInstruments.new()
+	car.add_child(dash)
+	dash.setup(car, car, Vector3(0.0, 0.93, 0.05))
+	var wheel := car.get_node("COCKPIT_HR/STEER_HR") as Node3D
+	var rest_x := wheel.transform.basis.x
+	var data := _base_telemetry()
+	car.data = data
+
+	data["steer"] = 0.3
+	dash.update(0.016)
+	_expect(not wheel.transform.basis.x.is_equal_approx(rest_x),
+			"方向盘应随 steer 转动")
+	# 盘面零件不该被当成独立方向盘（只接管 STEER_HR 一个）。
+	var parts: int = 0
+	for entry in dash.get("_steering"):
+		if (entry["node"] as Node3D).name.begins_with("STEER_HR_SUB"):
+			parts += 1
+	_expect(parts == 0, "盘面零件不该被单独接管")
+
+	data["steer"] = 0.0
+	dash.update(0.016)
+	_expect(wheel.transform.basis.x.is_equal_approx(rest_x), "回正后应回到静止变换")
 	car.queue_free()
 
 
