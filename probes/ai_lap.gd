@@ -471,7 +471,7 @@ func _setup_visual() -> void:
 					_dash = dash_script.new()
 					_dash.name = "DashInstruments"
 					_car.add_child(_dash)
-					_dash.setup(_car, _car, _eye_offset)
+					_dash.setup(_car, _car)
 					print("[ai-lap] dash needles=%d leds=%d screens=%d"
 							% [_dash.needle_count, _dash.led_count, _dash.screen_count])
 			"hood":

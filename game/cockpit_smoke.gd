@@ -135,14 +135,14 @@ func _expect(condition: bool, what: String) -> void:
 func _check_segments() -> void:
 	var segments := DashLcd.new()
 	_expect(not segments.enabled, "没有 cockpit_LCD 网格时应禁用")
-	_expect(segments.update({}) == false, "禁用时 update 应返回 false")
+	_expect(segments.update(0.016, {}) == false, "禁用时 update 应返回 false")
 
 
 func _check_recognition() -> void:
 	var car := _make_car()
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash.setup(car, car)
 	_expect(dash.enabled, "有可动件时应启用")
 	_expect(dash.needle_count == 1, "应识别 1 根指针，实际 %d" % dash.needle_count)
 	_expect(dash.led_count == 4, "应识别 4 颗换挡灯（LED_LOCK 不算），实际 %d" % dash.led_count)
@@ -158,7 +158,7 @@ func _check_needle() -> void:
 	var car := _make_car()
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash.setup(car, car)
 	var needle := car.get_node("COCKPIT_HR/RPM_NEEDLE") as Node3D
 	var rest := needle.transform
 
@@ -186,7 +186,7 @@ func _check_leds() -> void:
 	var car := _make_car()
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash.setup(car, car)
 	var data := _base_telemetry()
 	car.data = data
 
@@ -237,8 +237,7 @@ func _check_leds() -> void:
 
 	# 状态灯不该被接管。
 	var lock := car.get_node("COCKPIT_HR/LED_LOCK_LF") as MeshInstance3D
-	_expect(not lock.visible or lock.get_surface_override_material(0) == null,
-			"状态灯不该被接管")
+	_expect(lock.get_surface_override_material(0) == null, "状态灯不该被接管")
 	dash.queue_free()
 	car.queue_free()
 
@@ -275,25 +274,25 @@ func _check_screens() -> void:
 
 	# 水温 79 → 88：区域应被重画（黑底 + 白字），像素和初始灰底不同。
 	data["coolant_c"] = 88.0
-	_expect(lcd.update(data), "读数变化应触发贴图更新")
+	_expect(lcd.update(0.2, data), "读数变化应触发贴图更新")
 	var field: Dictionary = DashLcd.FIELDS[0]
 	var rect: Array = field["rect"]
 	var px := lcd.pixel_at(int(rect[0]), int(rect[1]))
 	_expect(not px.is_equal_approx(Color(0.1, 0.1, 0.1, 1)), "数字区应被改写（不再是初始灰底）")
 
 	# 读数不变时不重画。
-	_expect(not lcd.update(data), "读数不变不该更新贴图")
+	_expect(not lcd.update(0.2, data), "读数不变不该更新贴图")
 
 	# 无数据：整块区域清空，不画误导性的 0。
 	data.erase("coolant_c")
-	_expect(lcd.update(data), "读数消失也应更新贴图")
+	_expect(lcd.update(0.2, data), "读数消失也应更新贴图")
 
 	# 挡位字母与车速三位数的格式化。
 	data["gear"] = -1
 	data["speed_kmh"] = 123.4
-	_expect(lcd.update(data), "挡位/车速变化应更新")
+	_expect(lcd.update(0.2, data), "挡位/车速变化应更新")
 	data["gear"] = 0
-	_expect(lcd.update(data), "空挡 N 应更新")
+	_expect(lcd.update(0.2, data), "空挡 N 应更新")
 	car.queue_free()
 
 
@@ -302,7 +301,7 @@ func _check_lcd_via_instruments() -> void:
 	var car := _make_lcd_car()
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash.setup(car, car)
 	_expect(dash.screen_count == DashLcd.FIELDS.size(),
 			"整链路应报 %d 个数码区，实际 %d" % [DashLcd.FIELDS.size(), dash.screen_count])
 	car.data = _base_telemetry()
@@ -317,7 +316,7 @@ func _check_steering() -> void:
 	var car := _make_car()
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 0.93, 0.05))
+	dash.setup(car, car)
 	var wheel := car.get_node("COCKPIT_HR/STEER_HR") as Node3D
 	var rest_x := wheel.transform.basis.x
 	var data := _base_telemetry()
@@ -349,7 +348,7 @@ func _check_fallback() -> void:
 	add_child(car)
 	var dash := DashInstruments.new()
 	car.add_child(dash)
-	dash.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash.setup(car, car)
 	_expect(not dash.enabled, "没有可动件时应禁用")
 	_expect(dash.needle_count == 0 and dash.led_count == 0 and dash.screen_count == 0,
 			"空车模的计数应全为 0")
@@ -363,7 +362,7 @@ func _check_fallback() -> void:
 	car.add_child(odd)
 	var dash2 := DashInstruments.new()
 	car.add_child(dash2)
-	dash2.setup(car, car, Vector3(0.0, 1.02, 0.05))
+	dash2.setup(car, car)
 	_expect(dash2.screen_count == 0, "没有读数语义的锚点不该生成屏幕")
 	dash.queue_free()
 	dash2.queue_free()

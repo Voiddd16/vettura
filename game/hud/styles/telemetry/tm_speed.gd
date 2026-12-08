@@ -25,7 +25,13 @@ func _paint() -> void:
 	var rpm := clampf(car.rpm(), 0.0, redline * 1.05)
 	var fraction := rpm / redline
 
-	_draw_shift_lights(fraction)
+	# 换挡闪灯阈值按**升挡转速**（AC 的 `AUTO_SHIFTER UP`），不是红线：
+	# AI 在 7400 就换挡，等 fraction >= 0.985 永远不会发生。
+	var shift_up := float(telemetry.get("shift_up_rpm", 0.0))
+	if shift_up <= 1.0:
+		shift_up = redline * 0.94
+	var limiter := rpm >= shift_up * 0.97
+	_draw_shift_lights(fraction, limiter)
 
 	# 挡位
 	var gear := car.gear()
@@ -79,13 +85,12 @@ func _paint() -> void:
 		_bar_row(174.0, "FUEL", float(telemetry.get("fuel_fraction", 0.0)), T.CYAN, mono, sans)
 
 
-func _draw_shift_lights(fraction: float) -> void:
+func _draw_shift_lights(fraction: float, limiter: bool) -> void:
 	self.draw_rect(Rect2(12, 8, 616, 13), Color(1, 1, 1, 0.04), true)
 	var margin := 14.0
 	var width := (640.0 - margin * 2.0) / float(LEDS) - 2.0
 	var lit := int(floor((fraction - LED_START) / (1.0 - LED_START) * float(LEDS))) + 1
 	lit = clampi(lit, 0, LEDS) if fraction >= LED_START else 0
-	var limiter := fraction >= 0.985
 	var blink := fmod(state.session_time, 0.16) > 0.08
 	for index in LEDS:
 		var colour := T.CYAN

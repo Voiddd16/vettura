@@ -327,7 +327,7 @@ func _setup_dash() -> void:
 	_dash = DashInstruments.new()
 	_dash.name = "DashInstruments"
 	_car.add_child(_dash)
-	_dash.setup(_car, _car, COCKPIT_EYE)
+	_dash.setup(_car, _car)
 	Log.info("[drive] dash needles=%d leds=%d screens=%d"
 			% [_dash.needle_count, _dash.led_count, _dash.screen_count], "race")
 

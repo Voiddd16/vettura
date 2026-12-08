@@ -8,7 +8,8 @@ extends RefCounted
 ## 用同一套无衬线白字。
 ##
 ## 贴图是 1024×1024 DXT5 压缩的，运行时 `decompress()` 成可写 Image，
-## 只在读数变化时对几个数字小矩形重画，最后 `ImageTexture.update()`。
+## 只在读数变化时对几个数字小矩形重画，再**重建** `ImageTexture` 并重新挂
+## override 材质（`update()` 对 DDS 解出的图不刷新 GPU 侧，实测无效）。
 ## 一台车一份材质/贴图副本（多车共用车模缓存，不能改共享资源）。
 
 ## 贴图像素坐标。屏幕数字是三块**居中的白字格**（原生 `0.00` / `79` / `0.4`
@@ -21,6 +22,10 @@ const FIELDS := [
 	{"key": "coolant_c", "rect": [240, 223, 54, 28], "digits": 3},     # 原 0.4（Water press 行）
 ]
 
+## 贴图最短重画间隔（秒）。车速是整数、跑动时每秒变 10 多次，逐帧重建
+## 1024² RGBA8（4 MB）+ 重挂 3 个网格材质会明显拖帧，还会漏 Texture RID。
+const REDRAW_INTERVAL := 0.1
+
 ## 字形图集：12 格（0-9 + R/N），每格 18×26，**不透明黑底白字**。
 ## 注意不能用透明底：`Image.blit_rect` 会把透明像素的 alpha 一起贴上去，
 ## 那块区域在 opaque 材质里变成透明/黑掉，数字就"消失"了。
@@ -28,9 +33,7 @@ const GLYPH_PATH := "res://game/cockpit/lcd_glyphs.png"
 const GLYPH_CHARS := "0123456789RN"
 const GLYPH_W := 18
 const GLYPH_H := 26
-## 数字高度（像素）与颜色。原生 `79` 约 26 px 高、纯白。
-const FONT_HEIGHT := 26
-const INK := Color(1, 1, 1, 1)
+## 数字格的底色（原生是纯黑）。
 const BACKGROUND := Color(0, 0, 0, 1)
 
 var enabled := false
@@ -44,6 +47,9 @@ var _glyphs: Image
 var _screen_meshes: Array[MeshInstance3D] = []
 var _materials: Array[StandardMaterial3D] = []
 var _last_values: Dictionary = {}
+## 上次重画贴图以来的累计时间：读数每帧都可能变，但 1024² 贴图重建+重挂
+## 材质很贵，限制到 `REDRAW_INTERVAL` 一次。
+var _redraw_clock := 0.0
 
 
 ## 在 `model_root` 下找 `cockpit_LCD` 网格，复制它的材质与贴图以便安全改写。
@@ -109,14 +115,20 @@ func setup(model_root: Node3D) -> void:
 
 
 ## 根据遥测重画数字。`changed` 为真时贴图已更新。
-func update(telemetry: Dictionary) -> bool:
+func update(delta: float, telemetry: Dictionary) -> bool:
 	if not enabled:
 		return false
+	_redraw_clock += delta
 	var values := {}
 	for field in FIELDS:
 		values[String(field["key"])] = _format(String(field["key"]), telemetry)
 	if values == _last_values:
 		return false
+	# 读数变了，但还没到重画间隔：留着下一帧再画（`_last_values` 先不更新，
+	# 否则这次变化会被永久丢掉）。
+	if _redraw_clock < REDRAW_INTERVAL:
+		return false
+	_redraw_clock = 0.0
 	_last_values = values
 	_work.copy_from(_image)
 	for field in FIELDS:
@@ -159,12 +171,15 @@ func _stamp(text: String, rect: Array, digits: int) -> void:
 	_work.fill_rect(Rect2i(x, y, w, h), BACKGROUND)
 	if text.is_empty() or _glyphs == null:
 		return
-	# 只保留能画的字符（数字 / R / N）；超长截断到 `digits` 位。
+	# 只保留能画的字符（数字 / R / N）。
 	var shown := ""
 	for index in text.length():
 		var ch := text[index]
-		if GLYPH_CHARS.contains(ch) and shown.length() < digits:
+		if GLYPH_CHARS.contains(ch):
 			shown += ch
+	# 超长保留**末** N 位：车速 1234 显示 "234" 比 "123" 更接近真实值。
+	if shown.length() > digits:
+		shown = shown.substr(shown.length() - digits)
 	if shown.is_empty():
 		return
 	# 居中：原生三个数字格都是居中对齐。

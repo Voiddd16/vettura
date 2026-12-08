@@ -1878,6 +1878,8 @@ impl WorldBody {
         let car_path = car.bind().car_root();
         let spec = car.bind().vehicle_spec()?;
         let redline_rpm = spec.engine.redline_rpm;
+        // `spec` 之后会被 move 进 `add_vehicle`，先把升挡转速取出来。
+        let shift_up_rpm = spec.gearbox.auto_shift_up_rpm;
         let ideal_pressure_psi = spec.tyres.ideal_pressure_psi;
         let optimal_tyre_c = spec.tyres.thermal.optimal_c;
         // 车身半宽：赛会的并排/接触判定按真实车宽，而不是写死 1 m。
@@ -1923,6 +1925,7 @@ impl WorldBody {
             bound.set_initial_pose(pose);
             bound.set_car_path(car_path);
             bound.set_redline_rpm(redline_rpm);
+            bound.set_shift_up_rpm(shift_up_rpm);
             bound.set_tyre_reference(ideal_pressure_psi, optimal_tyre_c);
             bound.set_body_half_width(body_half_width);
         }

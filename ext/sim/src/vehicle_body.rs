@@ -34,9 +34,11 @@ const WHEEL_NODES: [&str; 4] = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"];
 /// 座舱灯排和 HUD 才不会一个早点亮一个晚点亮。
 const SHIFT_LIGHT_START_FRACTION: f32 = 0.70;
 
-/// 到这个比例就开始整排闪（提示升挡）。与 HUD 的 limiter 阈值一致。
-/// 用 0.985 而不是 1.0：真车在断油之前就该已经闪着催升挡了。
-const SHIFT_LIGHT_BLINK_FRACTION: f32 = 0.985;
+/// 到"升挡转速"的百分之多少就开始整排闪。
+///
+/// 0.97：7400 × 0.97 ≈ 7180，比换挡点早约 220 rpm 提示，真车量级。
+/// 不能按红线算（0.985 × 8000 = 7880 > AI 实际最高 7453，永远不触发）。
+const SHIFT_LIGHT_BLINK_FRACTION: f32 = 0.97;
 
 /// 一个车轮的渲染绑定：节点 + 绑定时的静止变换。
 ///
@@ -167,6 +169,12 @@ pub struct VehicleBody {
     /// 断油转速（来自车辆 spec），HUD 转速条的红线位置。
     #[init(val = 8000.0)]
     redline_rpm: f32,
+    /// 自动升挡转速（AC 的 `[AUTO_SHIFTER] UP`，952 GT3 R 是 7400）。
+    ///
+    /// 换挡提示灯的"该升挡了"闪烁按它算：等 `rpm >= redline` 已经太晚——
+    /// AI 在这之前就换挡了，红灯永远不会亮。`0` 表示没设过，回退到红线×0.94。
+    #[init(val = 0.0)]
+    shift_up_rpm: f32,
     /// 胎压的最优值（psi）与胎温工作窗口中心（°C），HUD 用它们给读数上色。
     #[init(val = 26.0)]
     ideal_pressure_psi: f32,
@@ -449,14 +457,13 @@ impl VehicleBody {
 
     /// 转速已经到"该升挡了"：提示灯整排闪（而不是停在"全亮"）。
     ///
-    /// 阈值与 HUD 的 limiter 一致（`LED_START`/0.985），不是等到断油才闪——
-    /// 断油点只是最后一刻，真车在那之前就该提示升挡了。
+    /// 阈值取**升挡转速**的 97%，而不是红线：AI 在 7400 就换挡，等
+    /// `rpm >= redline × 0.985`（7880）永远不会发生，红灯等于不工作。
+    /// 97% 让灯在换挡点前约 220 rpm 开始闪，和真车一致。
     #[func]
     pub fn shift_light_blink(&self) -> bool {
         let rpm = self.engine_rpm();
-        rpm.is_finite()
-            && self.redline_rpm > 1.0
-            && rpm >= self.redline_rpm * SHIFT_LIGHT_BLINK_FRACTION
+        rpm.is_finite() && rpm >= self.shift_up_target_rpm() * SHIFT_LIGHT_BLINK_FRACTION
     }
 
     /// 第 `index` 个轮子是否接地。index 顺序为 `FL, FR, RL, RR`。
@@ -513,6 +520,7 @@ impl VehicleBody {
         dict.set("rpm", self.engine_rpm());
         dict.set("gear", self.gear());
         dict.set("redline_rpm", self.redline_rpm);
+        dict.set("shift_up_rpm", self.shift_up_target_rpm());
         // 座舱仪表（`game/cockpit/dash_instruments.gd`）与 HUD 的换挡提示读同一份。
         dict.set("shift_light", self.shift_light());
         dict.set("shift_light_blink", self.shift_light_blink());
@@ -708,6 +716,22 @@ impl VehicleBody {
     pub(crate) fn set_redline_rpm(&mut self, rpm: f32) {
         if rpm.is_finite() && rpm > 0.0 {
             self.redline_rpm = rpm;
+        }
+    }
+
+    /// 自动升挡转速（AC 的 `[AUTO_SHIFTER] UP`）。无效值忽略，保持 0 走回退。
+    pub(crate) fn set_shift_up_rpm(&mut self, rpm: f32) {
+        if rpm.is_finite() && rpm > 500.0 {
+            self.shift_up_rpm = rpm;
+        }
+    }
+
+    /// 换挡提示灯的"该升挡"转速。没配置时按红线 94% 估（Jolt 的默认升挡点）。
+    fn shift_up_target_rpm(&self) -> f32 {
+        if self.shift_up_rpm > 1.0 && self.shift_up_rpm < self.redline_rpm {
+            self.shift_up_rpm
+        } else {
+            self.redline_rpm * 0.94
         }
     }
 

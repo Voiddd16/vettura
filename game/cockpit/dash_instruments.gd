@@ -62,9 +62,9 @@ var _level := 0.0
 
 ## 在 `model_root`（车模根节点）下识别可动件。
 ##
-## `eye_local` 是驾驶位视点在**车体坐标系**里的位置：数码屏靠它决定朝向
-## （锚点 dummy 只有变换、没有法线信息，朝向只能反推）。
-func setup(car: Node3D, model_root: Node3D, eye_local: Vector3) -> void:
+## 数码屏曾经靠驾驶位视点反推朝向，现在改成直接改写车模自己的 LCD 贴图，
+## 不再需要视点，所以没有 `eye_local` 参数了。
+func setup(car: Node3D, model_root: Node3D) -> void:
 	_car = car
 	_needles.clear()
 	_leds.clear()
@@ -73,9 +73,8 @@ func setup(car: Node3D, model_root: Node3D, eye_local: Vector3) -> void:
 	if car == null or model_root == null:
 		enabled = false
 		return
-	var eye := car.to_global(eye_local)
-	_scan(model_root, eye)
-	_sort_leds(car)
+	_scan(model_root)
+	_sort_leds()
 	# 原生屏幕：改写 `cockpit_LCD` 的贴图，不生成独立屏幕。
 	_lcd = DashLcd.new()
 	_lcd.setup(model_root)
@@ -96,12 +95,12 @@ func update(delta: float) -> void:
 	_update_steering(delta, telemetry)
 	_update_leds(delta, telemetry)
 	if _lcd != null and _lcd.enabled:
-		_lcd.update(telemetry)
+		_lcd.update(delta, telemetry)
 
 
 # ---------------------------------------------------------------- 识别
 
-func _scan(root: Node3D, eye: Vector3) -> void:
+func _scan(root: Node3D) -> void:
 	for child in root.find_children("*", "Node3D", true, false):
 		var node := child as Node3D
 		if node == null:
@@ -188,7 +187,7 @@ func _add_led(node: Node3D) -> void:
 	})
 
 
-func _sort_leds(_car: Node3D) -> void:
+func _sort_leds() -> void:
 	if _leds.size() < 2:
 		return
 	_leds.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
