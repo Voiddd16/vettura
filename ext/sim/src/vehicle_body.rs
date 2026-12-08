@@ -24,6 +24,13 @@ use crate::ac_car::AcCar;
 /// KN5 车轮挂点名，与 `vettura_physics::Wheel` 的顺序一一对应。
 const WHEEL_NODES: [&str; 4] = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"];
 
+/// 换挡提示灯从断油转速的百分之多少开始逐个点亮。
+///
+/// 座舱里的 LED 排（`TAG_0..6` / `SHIFT_LIGHT*`）需要知道"从哪开始亮"，
+/// 而这条信息只和这台车的断油转速有关，所以放在 Rust 侧一次算好，
+/// GDScript 只负责把 `shift_light` 映射到第几颗灯。
+const SHIFT_LIGHT_START_FRACTION: f32 = 0.82;
+
 /// 一个车轮的渲染绑定：节点 + 绑定时的静止变换。
 ///
 /// 变换写成 `rest * local_rotation`：`rest` 保留 KN5 作者给的对轮子定位用的
@@ -410,6 +417,36 @@ impl VehicleBody {
         }
     }
 
+    /// 换挡提示灯的归一化位置 `0..1`（座舱仪表与 HUD 共用）。
+    ///
+    /// 从 `SHIFT_LIGHT_START_FRACTION × redline` 线性涨到 `redline`；到 1 之后
+    /// 由 [`shift_light_blink`](Self::shift_light_blink) 负责闪。放在 Rust 侧算
+    /// 是为了让座舱 LED 排和 HUD 的换挡提示读同一个数，不会各写一套阈值。
+    #[func]
+    pub fn shift_light(&self) -> f32 {
+        let redline = self.redline_rpm;
+        if !redline.is_finite() || redline <= 1.0 {
+            return 0.0;
+        }
+        let start = redline * SHIFT_LIGHT_START_FRACTION;
+        let span = redline - start;
+        if span <= 1.0 {
+            return 0.0;
+        }
+        let rpm = self.engine_rpm();
+        if !rpm.is_finite() {
+            return 0.0;
+        }
+        ((rpm - start) / span).clamp(0.0, 1.0)
+    }
+
+    /// 转速已经顶到断油点：提示灯整排闪（而不是停在"全亮"）。
+    #[func]
+    pub fn shift_light_blink(&self) -> bool {
+        let rpm = self.engine_rpm();
+        rpm.is_finite() && self.redline_rpm > 1.0 && rpm >= self.redline_rpm
+    }
+
     /// 第 `index` 个轮子是否接地。index 顺序为 `FL, FR, RL, RR`。
     #[func]
     pub fn wheel_contact(&self, index: i64) -> bool {
@@ -464,6 +501,9 @@ impl VehicleBody {
         dict.set("rpm", self.engine_rpm());
         dict.set("gear", self.gear());
         dict.set("redline_rpm", self.redline_rpm);
+        // 座舱仪表（`game/cockpit/dash_instruments.gd`）与 HUD 的换挡提示读同一份。
+        dict.set("shift_light", self.shift_light());
+        dict.set("shift_light_blink", self.shift_light_blink());
         dict.set("tyre_ideal_pressure", self.ideal_pressure_psi);
         dict.set("tyre_optimal_temp", self.optimal_tyre_c);
         dict.set("steer", self.last_steer);
