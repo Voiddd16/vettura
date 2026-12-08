@@ -324,7 +324,9 @@ func _check_steering() -> void:
 	car.data = data
 
 	data["steer"] = 0.3
-	dash.update(0.016)
+	# 盘面有显示层平滑，单帧只走一点点；跑几十帧让它到位。
+	for i in 60:
+		dash.update(0.016)
 	_expect(not wheel.transform.basis.x.is_equal_approx(rest_x),
 			"方向盘应随 steer 转动")
 	# 盘面零件不该被当成独立方向盘（只接管 STEER_HR 一个）。
@@ -335,7 +337,8 @@ func _check_steering() -> void:
 	_expect(parts == 0, "盘面零件不该被单独接管")
 
 	data["steer"] = 0.0
-	dash.update(0.016)
+	for i in 60:
+		dash.update(0.016)
 	_expect(wheel.transform.basis.x.is_equal_approx(rest_x), "回正后应回到静止变换")
 	car.queue_free()
 

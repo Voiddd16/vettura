@@ -30,6 +30,11 @@ const LED_BLINK_PERIOD := 0.16
 ## 灯位读数的平滑速率（1/s）：滤掉换挡点附近的转速抖动，避免相邻两颗乱跳。
 const LED_SMOOTH_RATE := 10.0
 
+## 方向盘跟随前轮转角的速率（1/s）。纯追踪 AI 的 `steer` 每帧都有几十转
+## 量级的抖动，车有惯性感觉不到，但盘面 ×12 放大后就是持续的高频颤。
+## 18 的时间常数约 55 ms：能滤掉这种抖，转向响应又不明显迟滞。
+const STEERING_SMOOTH_RATE := 18.0
+
 ## 方向盘转角 = 前轮转角 × 转向比。赛车约 12:1（前轮 ±30° ↔ 方向盘 ±360°）。
 ## 用 `steer`（物理侧的实际前轮角，弧度）而不是 `steering` 输入值：输入是
 ## 转到底的意图，实际前轮角有速率限制，直接跟输入会转得比车快。
@@ -49,6 +54,8 @@ var _steering: Array = []
 ## 原生 LCD 贴图改写（数字画在车模自己的屏幕上，不造独立 Quad）。
 var _lcd: DashLcd
 var _blink_clock := 0.0
+## 方向盘显示角（弧度，已平滑）；只在视觉层用，不影响物理转向。
+var _steer_angle := 0.0
 ## 灯位读数的平滑状态（见 LED_SMOOTH_RATE）。
 var _level := 0.0
 
@@ -86,7 +93,7 @@ func update(delta: float) -> void:
 		return
 	var telemetry: Dictionary = _car.call("telemetry")
 	_update_needles(delta, telemetry)
-	_update_steering(telemetry)
+	_update_steering(delta, telemetry)
 	_update_leds(delta, telemetry)
 	if _lcd != null and _lcd.enabled:
 		_lcd.update(telemetry)
@@ -218,20 +225,22 @@ func _update_needles(delta: float, telemetry: Dictionary) -> void:
 
 ## 方向盘：绕方向柱转。轴用局部 Z（`Vector3.BACK`），与 AC 方向盘节点约定一致
 ## （`STEER_HR` 的局部 -Z 朝车头，绕它转就是打方向）。
-func _update_steering(telemetry: Dictionary) -> void:
+func _update_steering(delta: float, telemetry: Dictionary) -> void:
 	if _steering.is_empty():
 		return
 	var steer := float(telemetry.get("steer", 0.0))
 	if not is_finite(steer):
 		return
-	var angle := steer * STEERING_RATIO
+	# 先平滑再转：AI 的前轮角有高频抖动，直接 ×12 会让盘面一直颤。
+	var target := steer * STEERING_RATIO
+	_steer_angle = lerpf(_steer_angle, target, 1.0 - exp(-STEERING_SMOOTH_RATE * delta))
 	for entry in _steering:
 		var node: Node3D = entry["node"]
 		if not is_instance_valid(node):
 			continue
 		var rest: Transform3D = entry["rest"]
 		node.transform = Transform3D(
-				rest.basis * Basis(Vector3.BACK, angle), rest.origin)
+				rest.basis * Basis(Vector3.BACK, _steer_angle), rest.origin)
 
 
 func _update_leds(delta: float, telemetry: Dictionary) -> void:
