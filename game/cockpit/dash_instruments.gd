@@ -25,8 +25,10 @@ const NEEDLE_REDLINE_MARGIN := 1.05
 ## 车速指针的默认满量程（km/h）。
 const NEEDLE_SPEED_MAX := 320.0
 
-## 顶到断油点时整排闪烁的频率（Hz）。
-const LED_BLINK_HZ := 8.0
+## 换挡灯整排闪烁的周期（秒）。与 HUD 的 limiter 同相位（`tm_speed.gd` 0.16 s）。
+const LED_BLINK_PERIOD := 0.16
+## 灯位读数的平滑速率（1/s）：滤掉换挡点附近的转速抖动，避免相邻两颗乱跳。
+const LED_SMOOTH_RATE := 10.0
 
 ## 是否启用（识别不到任何可动件时为 `false`，`update()` 直接返回）。
 var enabled := false
@@ -41,6 +43,8 @@ var _leds: Array = []
 ## 原生 LCD 贴图改写（数字画在车模自己的屏幕上，不造独立 Quad）。
 var _lcd: DashLcd
 var _blink_clock := 0.0
+## 灯位读数的平滑状态（见 LED_SMOOTH_RATE）。
+var _level := 0.0
 
 
 ## 在 `model_root`（车模根节点）下识别可动件。
@@ -189,11 +193,17 @@ func _update_leds(delta: float, telemetry: Dictionary) -> void:
 	if _leds.is_empty():
 		return
 	var level := clampf(float(telemetry.get("shift_light", 0.0)), 0.0, 1.0)
+	# 低通滤一下再量化：`shift_light` 是连续的，在换挡点附近 rpm 有几十转的
+	# 抖动，直接 `ceil` 会让相邻两颗来回跳，看起来像"自己在闪"。
+	# 平滑后只有真正的转速变化才会点亮下一颗。
+	_level = lerpf(_level, level, 1.0 - exp(-LED_SMOOTH_RATE * delta))
 	var blink := bool(telemetry.get("shift_light_blink", false))
 	_blink_clock += delta
+	# 与 HUD 的 limiter 同相位（`tm_speed.gd` 用 0.16 s 方波）。
+	var blink_on := fmod(_blink_clock, LED_BLINK_PERIOD) > LED_BLINK_PERIOD * 0.5
 	# `lit` = 应点亮几颗（0..N）；每个网格代表"亮 N 颗"的图案，长度递增。
-	var lit := int(ceilf(level * float(_leds.size())))
-	if blink and fmod(_blink_clock * LED_BLINK_HZ, 1.0) > 0.5:
+	var lit := int(ceilf(_level * float(_leds.size())))
+	if blink and not blink_on:
 		lit = 0
 	for index in _leds.size():
 		var entry: Dictionary = _leds[index]

@@ -193,7 +193,9 @@ func _check_leds() -> void:
 	_expect(not any_visible, "初始应全隐藏")
 
 	data["shift_light"] = 0.5
-	dash.update(0.016)
+	# 灯位有低通平滑，单帧到不了位；跑几十帧让它收敛。
+	for i in 40:
+		dash.update(0.016)
 	var visible_count := 0
 	for led in leds:
 		if (led as MeshInstance3D).visible:
@@ -203,7 +205,8 @@ func _check_leds() -> void:
 			"shift_light=0.5 应显示代表 2 颗的 TAG_2")
 
 	data["shift_light"] = 1.0
-	dash.update(0.016)
+	for i in 40:
+		dash.update(0.016)
 	_expect((car.get_node("COCKPIT_HR/TAG_0") as MeshInstance3D).visible,
 			"shift_light=1 应显示最长的 TAG_0（亮 8 颗）")
 

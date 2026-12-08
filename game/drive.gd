@@ -35,12 +35,17 @@ const DashInstruments := preload("res://game/cockpit/dash_instruments.gd")
 
 ## 驾驶位相机在车体坐标系里的位置。仪表的数码屏靠它决定朝向（锚点 dummy
 ## 只有变换、没有法线信息），所以相机与仪表必须共用这一个值。
-const COCKPIT_EYE := Vector3(0.0, 1.02, 0.05)
+##
+## 高度 0.93：保时捷 992 GT3 R 的真实眼位约 1.23 m，但那是相对车体原点、
+## 且原来配 62° 广角时车顶内衬和防滚架会占掉画面上半部、仪表挤在角落。
+## 降低视点 + 收窄 FOV（见 `COCKPIT_FOV`）后构图才像正常坐在车里往前看。
+const COCKPIT_EYE := Vector3(0.0, 0.93, 0.05)
 ## 驾驶位视角的近裁剪面（米）。仪表台上沿与方向盘离眼睛很近，默认的 0.05
 ## 会把它们切掉；再小会吃掉深度精度（远平面是赛道级的几千米）。
 const COCKPIT_NEAR := 0.03
-## 驾驶位视角的 FOV。比车外视角窄：广角会把仪表拉变形，读数反而更难认。
-const COCKPIT_FOV := 62.0
+## 驾驶位视角的 FOV。比车外视角窄：广角会把仪表拉变形，读数反而更难认，
+## 也会把车顶/防滚架一起框进画面。58° 接近真车驾驶视野。
+const COCKPIT_FOV := 58.0
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _touch_layer: CanvasLayer = $TouchLayer

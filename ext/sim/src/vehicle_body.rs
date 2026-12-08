@@ -30,9 +30,13 @@ const WHEEL_NODES: [&str; 4] = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"];
 /// 而这条信息只和这台车的断油转速有关，所以放在 Rust 侧一次算好，
 /// GDScript 只负责把 `shift_light` 映射到第几颗灯。
 ///
-/// 0.72：真车 shift light 一般从断油的 70% 左右开始；0.82 太高，AI 整圈
-/// 最高 6900/8000 也只在最后那一下才亮，看不到效果。
-const SHIFT_LIGHT_START_FRACTION: f32 = 0.72;
+/// 0.70：与 HUD 换挡提示的起点（`tm_speed.gd` 的 `LED_START`）保持同一个值，
+/// 座舱灯排和 HUD 才不会一个早点亮一个晚点亮。
+const SHIFT_LIGHT_START_FRACTION: f32 = 0.70;
+
+/// 到这个比例就开始整排闪（提示升挡）。与 HUD 的 limiter 阈值一致。
+/// 用 0.985 而不是 1.0：真车在断油之前就该已经闪着催升挡了。
+const SHIFT_LIGHT_BLINK_FRACTION: f32 = 0.985;
 
 /// 一个车轮的渲染绑定：节点 + 绑定时的静止变换。
 ///
@@ -443,11 +447,16 @@ impl VehicleBody {
         ((rpm - start) / span).clamp(0.0, 1.0)
     }
 
-    /// 转速已经顶到断油点：提示灯整排闪（而不是停在"全亮"）。
+    /// 转速已经到"该升挡了"：提示灯整排闪（而不是停在"全亮"）。
+    ///
+    /// 阈值与 HUD 的 limiter 一致（`LED_START`/0.985），不是等到断油才闪——
+    /// 断油点只是最后一刻，真车在那之前就该提示升挡了。
     #[func]
     pub fn shift_light_blink(&self) -> bool {
         let rpm = self.engine_rpm();
-        rpm.is_finite() && self.redline_rpm > 1.0 && rpm >= self.redline_rpm
+        rpm.is_finite()
+            && self.redline_rpm > 1.0
+            && rpm >= self.redline_rpm * SHIFT_LIGHT_BLINK_FRACTION
     }
 
     /// 第 `index` 个轮子是否接地。index 顺序为 `FL, FR, RL, RR`。

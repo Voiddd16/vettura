@@ -80,11 +80,12 @@ const TRACK_LAYOUT := "roadcourse"
 
 ## 驾驶位相机的默认眼睛位置。AC 的 `DRIVEREYES` 相对车辆 CG、+X 为左、+Z 为前；
 ## 物理帧 X/Z 取反、Y 要加 CG 高度。默认按 Porsche 992 GT3 R：
-## DRIVEREYES=(0.367, 0.910, -0.157)，CG=0.320（前轮半径 0.340 + BASEY -0.020）。
-## Y 在 DRIVEREYES+CG（1.23）之上再抬 0.22 m 越过车头。换车时可用
-## AI_LAP_EYE_X/Y/Z 覆盖。
+## DRIVEREYES=(0.367, 0.910, -0.157)，CG=0.320（前轮半径 0.340 + BASEY -0.020），
+## 即真实眼位约 1.23 m。曾经取 1.000 再配 70° FOV，看出去车顶内衬和防滚架
+## 占了画面上半部、仪表挤在角落——眼位太低 + 视角太广。降到 0.93 收窄到
+## 58°，构图才像坐在车里往前看。换车时可用 AI_LAP_EYE_X/Y/Z 覆盖。
 const EYE_X_DEFAULT := -0.367
-const EYE_Y_DEFAULT := 1.000
+const EYE_Y_DEFAULT := 0.93
 const EYE_Z_DEFAULT := 0.157
 
 ## 前机盖 / 保险杠镜头的后备局部锚点（车体坐标系：+X 右、+Y 上、-Z 前）。
@@ -184,7 +185,7 @@ var _chase_distance := 4.5
 var _chase_height := 2.0
 var _chase_lookahead := 14.0
 var _chase_fov := 72.0
-var _cockpit_fov := 70.0
+var _cockpit_fov := 58.0
 var _hood_fov := 78.0
 var _bumper_fov := 84.0
 var _wheel_fov := 62.0
@@ -453,7 +454,7 @@ func _setup_visual() -> void:
 		match _view:
 			"cockpit":
 				_cam.position = _eye_offset
-				_cam.rotation_degrees = Vector3(-2.0, 0.0, 0.0)
+				_cam.rotation_degrees = Vector3(-3.5, 0.0, 0.0)
 				# 座舱里日光被车顶挡住，仪表/方向盘全黑。给车节点挂一盏短程点光源，
 				# 只照亮驾驶位附近的内饰（范围 3 m），窗外路面不受影响。
 				var cabin := OmniLight3D.new()
