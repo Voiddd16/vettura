@@ -473,13 +473,6 @@ func _setup_visual() -> void:
 					_dash.setup(_car, _car, _eye_offset)
 					print("[ai-lap] dash needles=%d leds=%d screens=%d"
 							% [_dash.needle_count, _dash.led_count, _dash.screen_count])
-					var eye_world: Vector3 = _car.to_global(_eye_offset)
-					for entry in _dash.get("_screens"):
-						var screen: MeshInstance3D = entry["holder"]
-						var d: float = screen.global_position.distance_to(eye_world)
-						print("[ai-lap] dash screen %s pos=%s dist=%.3f m text=%s"
-								% [str(entry["kind"]), str(screen.global_position), d,
-									str(_dash.screen_text(str(entry["kind"])))])
 			"hood":
 				_cam.position = _hood_local
 				_cam.rotation_degrees = Vector3(-1.5, 0.0, 0.0)

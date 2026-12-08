@@ -26,10 +26,13 @@ const WHEEL_NODES: [&str; 4] = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"];
 
 /// 换挡提示灯从断油转速的百分之多少开始逐个点亮。
 ///
-/// 座舱里的 LED 排（`TAG_0..6` / `SHIFT_LIGHT*`）需要知道"从哪开始亮"，
+/// 座舱里的 LED 排（`TAG_0..7` / `SHIFT_LIGHT*`）需要知道"从哪开始亮"，
 /// 而这条信息只和这台车的断油转速有关，所以放在 Rust 侧一次算好，
 /// GDScript 只负责把 `shift_light` 映射到第几颗灯。
-const SHIFT_LIGHT_START_FRACTION: f32 = 0.82;
+///
+/// 0.72：真车 shift light 一般从断油的 70% 左右开始；0.82 太高，AI 整圈
+/// 最高 6900/8000 也只在最后那一下才亮，看不到效果。
+const SHIFT_LIGHT_START_FRACTION: f32 = 0.72;
 
 /// 一个车轮的渲染绑定：节点 + 绑定时的静止变换。
 ///

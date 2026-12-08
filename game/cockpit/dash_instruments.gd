@@ -14,7 +14,7 @@ extends Node3D
 ## 文件，所以不依赖数据文件，全靠节点名约定。**识别不到就安静不动**——不报错、
 ## 不黑屏，座舱退回「只有 HUD 可读」的状态。
 
-const DashSegments := preload("res://game/cockpit/dash_segments.gd")
+const DashLcd := preload("res://game/cockpit/dash_lcd.gd")
 
 ## 指针满量程角（弧度）。约 230°，典型赛车仪表的扫角。
 const NEEDLE_SWEEP := 4.0
@@ -25,27 +25,8 @@ const NEEDLE_REDLINE_MARGIN := 1.05
 ## 车速指针的默认满量程（km/h）。
 const NEEDLE_SPEED_MAX := 320.0
 
-## LED 排从绿到黄的进度分界、后段转红的分界（按排内位置 0..1）。
-const LED_AMBER_FROM := 0.6
-const LED_RED_FROM := 0.85
 ## 顶到断油点时整排闪烁的频率（Hz）。
 const LED_BLINK_HZ := 8.0
-
-## 数码屏默认尺寸（米）与贴图分辨率。
-## 真车锚点贴在车模自带屏幕的表面上，太小会被原屏幕的亮蓝底盖住。
-const SCREEN_HEIGHT := 0.030
-## 从锚点朝驾驶位挪出的距离（米）。2 mm 不够：锚点往往在车模屏幕网格后面
-## 一两厘米，不挪出来就被原屏幕遮住，数字完全看不见。
-const SCREEN_LIFT := 0.025
-const SCREEN_CELL := Vector2i(14, 22)
-## 数码屏重画的最短间隔（秒）。读数变化才重画，这里只是兜底上限。
-const SCREEN_MIN_INTERVAL := 0.05
-
-## 读数文字颜色（数码屏与 LED 用同一套语义色）。
-const COLOR_SPEED := Color(0.95, 0.97, 1.0)
-const COLOR_GEAR := Color(1.0, 0.82, 0.25)
-const COLOR_RPM := Color(1.0, 0.45, 0.3)
-const COLOR_INFO := Color(0.6, 0.95, 0.7)
 
 ## 是否启用（识别不到任何可动件时为 `false`，`update()` 直接返回）。
 var enabled := false
@@ -57,9 +38,9 @@ var screen_count := 0
 var _car: Node3D
 var _needles: Array = []
 var _leds: Array = []
-var _screens: Array = []
+## 原生 LCD 贴图改写（数字画在车模自己的屏幕上，不造独立 Quad）。
+var _lcd: DashLcd
 var _blink_clock := 0.0
-var _screen_clock := 0.0
 
 
 ## 在 `model_root`（车模根节点）下识别可动件。
@@ -70,16 +51,19 @@ func setup(car: Node3D, model_root: Node3D, eye_local: Vector3) -> void:
 	_car = car
 	_needles.clear()
 	_leds.clear()
-	_screens.clear()
+	_lcd = null
 	if car == null or model_root == null:
 		enabled = false
 		return
 	var eye := car.to_global(eye_local)
 	_scan(model_root, eye)
 	_sort_leds(car)
+	# 原生屏幕：改写 `cockpit_LCD` 的贴图，不生成独立屏幕。
+	_lcd = DashLcd.new()
+	_lcd.setup(model_root)
 	needle_count = _needles.size()
 	led_count = _leds.size()
-	screen_count = _screens.size()
+	screen_count = 0 if _lcd == null or not _lcd.enabled else DashLcd.FIELDS.size()
 	enabled = needle_count + led_count + screen_count > 0
 
 
@@ -92,7 +76,8 @@ func update(delta: float) -> void:
 	var telemetry: Dictionary = _car.call("telemetry")
 	_update_needles(delta, telemetry)
 	_update_leds(delta, telemetry)
-	_update_screens(delta, telemetry)
+	if _lcd != null and _lcd.enabled:
+		_lcd.update(telemetry)
 
 
 # ---------------------------------------------------------------- 识别
@@ -107,8 +92,9 @@ func _scan(root: Node3D, eye: Vector3) -> void:
 			_add_needle(node, name)
 		elif _is_shift_led(name):
 			_add_led(node)
-		else:
-			_add_screen(node, name, eye)
+		# 数码屏不再按 `DISPLAY_*` 锚点造 Quad：直接改写 `cockpit_LCD`
+		# 原生贴图（见 setup 里的 `_lcd`）。锚点信息仍保留在 KN5 里，
+		# 但 AC 原生并没有给这些锚点配字体贴图，造 Quad 只会显得假。
 
 
 ## 换挡提示灯排的命名约定：`TAG_<n>` / `SHIFT_LIGHT*` / `LIGHT_<n>` / `LED_<n>`。
@@ -146,112 +132,33 @@ func _add_led(node: Node3D) -> void:
 	var mesh := node as MeshInstance3D
 	if mesh == null or mesh.mesh == null:
 		return
-	# LED 节点在 KN5 里**共享同一个材质**（保时捷的 `TAG_*` 与 `LED_LOCK_*`
-	# 都是材质 23）。直接改共享材质会把胎压灯一起点亮，所以先复制一份独占。
+	# 换挡灯排的经典做法：**N 个完全重合的网格，长度递增**，每个网格就是
+	# "点亮 1..N 颗"的现成图案（保时捷 `TAG_7` 最短 = 1 段，`TAG_0` 最长 = 8 段）。
+	# 驱动是**可见性切换**，不是材质自发光——改 emission 会让长短网格叠着亮。
+	# 但暗座舱里白点本身不亮，所以给材质加一层自发光：只有可见的那个会显示。
 	var source := mesh.get_active_material(0)
-	if source == null:
-		return
-	var material := source.duplicate() as StandardMaterial3D
-	if material == null:
-		return
-	material.emission_enabled = true
-	material.emission = Color.BLACK
-	material.emission_energy_multiplier = 0.0
-	mesh.set_surface_override_material(0, material)
+	if source is StandardMaterial3D:
+		var material := (source as StandardMaterial3D).duplicate() as StandardMaterial3D
+		material.emission_enabled = true
+		material.emission = Color(1.0, 0.92, 0.75)
+		material.emission_energy_multiplier = 2.5
+		mesh.set_surface_override_material(0, material)
 	_leds.append({
 		"node": mesh,
-		"material": material,
-		"color": Color.WHITE,
-		"on": false,
+		"length": mesh.get_aabb().size.length(),
+		"shown": mesh.visible,
 	})
 
 
-## 数码屏锚点：按名字决定显示什么读数。
-##
-## 认识的才生成——`DISPLAY_ABS` / `DISPLAY_TC` / `DISPLAY_TYRE_*` 这类没有
-## 直接读数的锚点不动（ABS/TC 状态在 HUD 上已有，座舱里画一块空屏只是噪声）。
-func _add_screen(node: Node3D, name: String, eye: Vector3) -> void:
-	var spec := _screen_spec(name)
-	if spec.is_empty():
-		return
-	var segments := DashSegments.new()
-	segments.setup(int(spec["cells"]), SCREEN_CELL.x, SCREEN_CELL.y, Color(0, 0, 0, 0))
-	var aspect := float(segments.width) / float(segments.height)
-	var holder := MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(SCREEN_HEIGHT * aspect, SCREEN_HEIGHT)
-	holder.mesh = quad
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.albedo_texture = segments.texture
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	# 座舱里车顶挡住日光，单靠 albedo 数字会暗到看不见（ai_lap 的座舱探针
-	# 实测：接上了数码屏却几乎看不出数字）。让数字自己发光，像真车的屏幕。
-	material.emission_enabled = true
-	material.emission_texture = segments.texture
-	material.emission_energy_multiplier = 3.0
-	holder.material_override = material
-	holder.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	holder.name = "VetturaDash_" + name
-	node.add_child(holder)
-	# 锚点 dummy 只有变换、没有尺寸与法线信息：让屏幕**面向驾驶位视点**，
-	# 沿法线朝视点挪 2 mm 避免和仪表台共面 z-fighting。相对车体恒定，算一次即可。
-	var to_eye := eye - node.global_position
-	if to_eye.length_squared() > 1.0e-8:
-		var local := node.global_transform.affine_inverse() * eye
-		var direction := local.normalized()
-		var up := Vector3.UP if absf(direction.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
-		# `looking_at` 让 -Z 指向目标；QuadMesh 的正面是 +Z，所以取反方向。
-		holder.basis = Basis.looking_at(-direction, up)
-		holder.position = direction * SCREEN_LIFT
-	_screens.append({
-		"kind": String(spec["kind"]),
-		"segments": segments,
-		"material": material,
-		"holder": holder,
-		"color": spec["color"],
-		"cells": int(spec["cells"]),
-	})
-
-
-## 名字 → 显示什么读数。空字典 = 不认识，跳过。
-func _screen_spec(name: String) -> Dictionary:
-	if name == "DISPLAY_SPEED":
-		return {"kind": "speed", "cells": 3, "color": COLOR_SPEED}
-	if name == "DISPLAY_GEAR":
-		return {"kind": "gear", "cells": 1, "color": COLOR_GEAR}
-	if name == "DISPLAY_RPM":
-		return {"kind": "rpm", "cells": 4, "color": COLOR_RPM}
-	if name == "CURRENT_LAP" or name == "DISPLAY_LAP":
-		return {"kind": "lap", "cells": 2, "color": COLOR_INFO}
-	if name == "DISPLAY_FUEL":
-		return {"kind": "fuel", "cells": 3, "color": COLOR_INFO}
-	if name == "DISPLAY_WATERTEMP" or name == "DISPLAY_WATERTEMP1":
-		return {"kind": "coolant", "cells": 3, "color": COLOR_INFO}
-	return {}
-
-
-## LED 排按**空间位置**排序，不按名字：节点名里的序号和实际左右顺序没有保证
-## （`TAG_0..6` 恰好有序，但 `LIGHT_*` / `LED_*` 未必）。
-func _sort_leds(car: Node3D) -> void:
+func _sort_leds(_car: Node3D) -> void:
 	if _leds.size() < 2:
 		return
 	_leds.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var node_a := a["node"] as Node3D
-		var node_b := b["node"] as Node3D
-		var pa: Vector3 = car.to_local(node_a.global_position)
-		var pb: Vector3 = car.to_local(node_b.global_position)
-		return pa.x < pb.x)
-	var total := _leds.size()
-	for index in total:
-		var position := float(index) / float(maxi(total - 1, 1))
-		var color := Color(0.1, 1.0, 0.25)
-		if position >= LED_RED_FROM:
-			color = Color(1.0, 0.15, 0.1)
-		elif position >= LED_AMBER_FROM:
-			color = Color(1.0, 0.75, 0.1)
-		_leds[index]["color"] = color
+		return float(a["length"]) < float(b["length"]))
+	for entry in _leds:
+		var node: MeshInstance3D = entry["node"]
+		node.visible = false
+		entry["shown"] = false
 
 
 # ---------------------------------------------------------------- 驱动
@@ -284,6 +191,7 @@ func _update_leds(delta: float, telemetry: Dictionary) -> void:
 	var level := clampf(float(telemetry.get("shift_light", 0.0)), 0.0, 1.0)
 	var blink := bool(telemetry.get("shift_light_blink", false))
 	_blink_clock += delta
+	# `lit` = 应点亮几颗（0..N）；每个网格代表"亮 N 颗"的图案，长度递增。
 	var lit := int(ceilf(level * float(_leds.size())))
 	if blink and fmod(_blink_clock * LED_BLINK_HZ, 1.0) > 0.5:
 		lit = 0
@@ -292,74 +200,15 @@ func _update_leds(delta: float, telemetry: Dictionary) -> void:
 		var node: MeshInstance3D = entry["node"]
 		if not is_instance_valid(node):
 			continue
-		var on := index < lit
-		if on == bool(entry["on"]):
+		# 索引 0 = 最短 = "亮 1 颗"，索引 N-1 = 最长 = "亮 N 颗"。
+		var represent := index + 1
+		var show := represent == lit
+		if show == bool(entry["shown"]):
 			continue
-		entry["on"] = on
-		var material: StandardMaterial3D = entry["material"]
-		material.emission = entry["color"] if on else Color.BLACK
-		material.emission_energy_multiplier = 4.0 if on else 0.0
+		entry["shown"] = show
+		node.visible = show
 
 
-func _update_screens(delta: float, telemetry: Dictionary) -> void:
-	if _screens.is_empty():
-		return
-	_screen_clock += delta
-	var due := _screen_clock >= SCREEN_MIN_INTERVAL
-	if due:
-		_screen_clock = 0.0
-	for entry in _screens:
-		var segments: DashSegments = entry["segments"]
-		var text := _screen_text(String(entry["kind"]), telemetry)
-		if due or text != segments.current_text():
-			segments.draw(text, entry["color"])
-
-
-## 读数 → 屏幕文本。空串表示这一格不显示（无数据时留空而不是画 0）。
-func _screen_text(kind: String, telemetry: Dictionary) -> String:
-	match kind:
-		"speed":
-			return str(int(round(absf(float(telemetry.get("speed_kmh", 0.0))))))
-		"gear":
-			var gear := int(telemetry.get("gear", 0))
-			if gear < 0:
-				return "R"
-			if gear == 0:
-				return "N"
-			return str(gear)
-		"rpm":
-			return str(int(round(float(telemetry.get("rpm", 0.0)) / 10.0)) * 10)
-		"fuel":
-			var fuel := float(telemetry.get("fuel_fraction", -1.0))
-			if fuel < 0.0:
-				return ""
-			return "%3d" % int(round(fuel * 100.0))
-		"coolant":
-			var coolant := float(telemetry.get("coolant_c", 0.0))
-			if coolant <= 0.0:
-				return ""
-			return str(int(round(coolant)))
-	return ""
-
-
-## 圈数由赛会数据提供，不在 `VehicleBody.telemetry()` 里；由调用方写入。
-func set_lap(lap: int) -> void:
-	for entry in _screens:
-		if entry["kind"] == "lap":
-			var segments: DashSegments = entry["segments"]
-			segments.draw(str(maxi(lap, 0)), entry["color"])
-
-
-## 某类数码屏当前显示的文本（调试与冒烟用）；没有该类屏幕时返回空串。
-func screen_text(kind: String) -> String:
-	for entry in _screens:
-		if entry["kind"] == kind:
-			var segments: DashSegments = entry["segments"]
-			return segments.current_text().get_slice("|", 0)
-	return ""
-
-
-## 换挡灯排的节点名顺序（调试与冒烟用）：验证是按空间位置而不是按名字排的。
 func led_order() -> PackedStringArray:
 	var names := PackedStringArray()
 	for entry in _leds:
