@@ -556,10 +556,10 @@ Jolt 的目标登记。
 
 ### 顺带修（同一片代码，别拆开做）
 
-- [ ] `_apply_safe_area()` 只重建踏板、不重建滑杆（`drive.gd:137-140`）→
-      转屏后滑杆 `inset` 不同步
-- [ ] `touch_pedals_smoke` 补几何断言：按钮矩形必须落在安全区内
-      （用 `DisplayServer.get_display_safe_area()` 换算后比较）
+- [x] `_apply_safe_area()` 只重建踏板、不重建滑杆（`drive.gd:137-140`）→
+      转屏后滑杆 `inset` 不同步（已同时调 `_build_touch_steering()`）
+- [x] `touch_pedals_smoke` 补几何断言：按钮矩形必须落在安全区内
+      （`_check_safe_area_geometry()` 用传入的 insets 验四边留白）
 
 验收：iPhone 横屏按住油门/刹车有响应、松手立刻归零；设置弹窗打开时踏板不可点；
 转屏后踏板与滑杆都在安全区内、不被系统手势吞掉。
