@@ -164,6 +164,9 @@ var _last_reset_s := -10.0
 
 ## 窗口模式视觉：AI_LAP_CAM=1 且非 headless 时加追逐相机 + 日光 + 天空环境。
 var _cam: Camera3D
+## 驾驶位视角下的座舱仪表（Phase 12）：与主游戏 `drive.gd` 同一套实现。
+## 探针里的相机位姿用 `_eye_offset`（每辆车不同），仪表朝向也必须用同一个值。
+var _dash: Node3D
 var _require_lap := true
 ## AI_LAP_VIEW 折叠后的视角名（见 VIEWS），默认 "chase"。
 var _view := "chase"
@@ -459,6 +462,24 @@ func _setup_visual() -> void:
 				cabin.shadow_enabled = false
 				cabin.position = _eye_offset + Vector3(0.0, 0.35, -0.15)
 				_car.add_child(cabin)
+				# 与主游戏同一套座舱仪表：按节点名识别指针 / LED 排 / 数码屏，
+				# 读同一份 `VehicleBody.telemetry()`。相机在车体坐标系里的位置是
+				# `_eye_offset`，数码屏朝向必须共用它（锚点 dummy 没有法线）。
+				var dash_script := load("res://game/cockpit/dash_instruments.gd")
+				if dash_script != null:
+					_dash = dash_script.new()
+					_dash.name = "DashInstruments"
+					_car.add_child(_dash)
+					_dash.setup(_car, _car, _eye_offset)
+					print("[ai-lap] dash needles=%d leds=%d screens=%d"
+							% [_dash.needle_count, _dash.led_count, _dash.screen_count])
+					var eye_world: Vector3 = _car.to_global(_eye_offset)
+					for entry in _dash.get("_screens"):
+						var screen: MeshInstance3D = entry["holder"]
+						var d: float = screen.global_position.distance_to(eye_world)
+						print("[ai-lap] dash screen %s pos=%s dist=%.3f m text=%s"
+								% [str(entry["kind"]), str(screen.global_position), d,
+									str(_dash.screen_text(str(entry["kind"])))])
 			"hood":
 				_cam.position = _hood_local
 				_cam.rotation_degrees = Vector3(-1.5, 0.0, 0.0)
@@ -781,6 +802,8 @@ func _physics_process(delta: float) -> void:
 
 	# 驾驶位/机盖/保险杠/轮胎相机是车身子对象，局部变换固定；其余视角每帧求位姿。
 	_update_camera(delta)
+	if _dash != null and is_instance_valid(_dash):
+		_dash.update(delta)
 
 	if _world.laps() >= _target_laps or _elapsed >= _max_lap_s:
 		_finish()

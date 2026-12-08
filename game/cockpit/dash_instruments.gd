@@ -32,7 +32,11 @@ const LED_RED_FROM := 0.85
 const LED_BLINK_HZ := 8.0
 
 ## 数码屏默认尺寸（米）与贴图分辨率。
-const SCREEN_HEIGHT := 0.022
+## 真车锚点贴在车模自带屏幕的表面上，太小会被原屏幕的亮蓝底盖住。
+const SCREEN_HEIGHT := 0.030
+## 从锚点朝驾驶位挪出的距离（米）。2 mm 不够：锚点往往在车模屏幕网格后面
+## 一两厘米，不挪出来就被原屏幕遮住，数字完全看不见。
+const SCREEN_LIFT := 0.025
 const SCREEN_CELL := Vector2i(14, 22)
 ## 数码屏重画的最短间隔（秒）。读数变化才重画，这里只是兜底上限。
 const SCREEN_MIN_INTERVAL := 0.05
@@ -182,6 +186,11 @@ func _add_screen(node: Node3D, name: String, eye: Vector3) -> void:
 	material.albedo_texture = segments.texture
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# 座舱里车顶挡住日光，单靠 albedo 数字会暗到看不见（ai_lap 的座舱探针
+	# 实测：接上了数码屏却几乎看不出数字）。让数字自己发光，像真车的屏幕。
+	material.emission_enabled = true
+	material.emission_texture = segments.texture
+	material.emission_energy_multiplier = 3.0
 	holder.material_override = material
 	holder.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	holder.name = "VetturaDash_" + name
@@ -195,11 +204,12 @@ func _add_screen(node: Node3D, name: String, eye: Vector3) -> void:
 		var up := Vector3.UP if absf(direction.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
 		# `looking_at` 让 -Z 指向目标；QuadMesh 的正面是 +Z，所以取反方向。
 		holder.basis = Basis.looking_at(-direction, up)
-		holder.position = direction * 0.002
+		holder.position = direction * SCREEN_LIFT
 	_screens.append({
 		"kind": String(spec["kind"]),
 		"segments": segments,
 		"material": material,
+		"holder": holder,
 		"color": spec["color"],
 		"cells": int(spec["cells"]),
 	})
