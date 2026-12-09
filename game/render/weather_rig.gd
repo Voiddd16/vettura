@@ -57,7 +57,10 @@ const DRY := {
 }
 
 const STORM := {
-	"tonemap_exposure": 1.30,
+	# 1.18 而不是 1.30：1.30 会把座舱深色塑料一起提亮，仪表面板发白、
+	# 白字对比度掉下来。雨天的暗应该靠天空/雾和低 sun_energy 表现，
+	# 不该靠把整体曝光拉高。
+	"tonemap_exposure": 1.18,
 	"tonemap_agx_white": 8.0,
 	"tonemap_agx_contrast": 1.0,
 	"ambient_color": Color(0.52, 0.57, 0.64),
