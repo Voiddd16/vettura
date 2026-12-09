@@ -24,7 +24,7 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 | `game_settings.gd` | autoload `GameSettings`：读写 `user://settings.cfg`，应用音量/窗口模式（窗口/全屏/无边框）/VSync/3D 分辨率/上采样/VRS/动态目标帧率，发 `changed` 信号 |
 | `render/display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测、动态分辨率、VRS/XR；设置「画面」页的显示选项都走它 |
 | `i18n/i18n.gd` | autoload `I18n`：zh_CN / en 双语，中文原文作为 key；静态 `.tscn` 靠 `auto_translate`，动态文本用 `I18n.t()` |
-| `input/game_input.gd` | autoload `GameInput`：菜单导航与键位绑定（运行时注册 `game_*` 动作、可重绑 `user://controls.cfg`、返回栈 `push_nav_handler()`）＋陀螺仪传感器采样 |
+| `input/game_input.gd` | autoload `GameInput`：菜单导航与键位绑定（运行时注册 `game_*` 动作、可重绑 `user://controls.cfg`（v3：按动作记「玩家改过没有」，没改过的跟随当前默认）、返回栈 `push_nav_handler()`）＋陀螺仪传感器采样 |
 | `controls/input_hub.gd` | autoload `InputHub`：**驾驶输入/反馈的唯一出口**。把键盘/手柄/触屏/体感的原始值塞进 `ControlHub`（`vettura-controls`），场景只读 `throttle/brake/steer/look` 与 `frame`；反馈经 `compose_feedback()` 合成后统一下发 |
 | `mod_roots.gd` | autoload `ModRoots`：玩家自选的模组根目录（Android 共享存储）校验/创建/持久化、共享存储权限探测与系统设置跳转 |
 | `mod_library.gd` | autoload `ModLibrary`：递归扫描 mods 目录（含 `ModRoots.mods_dir()`），自动分类为车辆 / 赛道 / 车库，提供列表、计数与预览图 |

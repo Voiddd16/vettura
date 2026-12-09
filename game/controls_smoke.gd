@@ -61,6 +61,7 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 
+	_check_input_hub_profiles()
 	_check_profile_errors()
 	_check_frame_contract()
 	_check_shift_edge()
@@ -72,6 +73,22 @@ func _ready() -> void:
 	else:
 		push_error("[controls-smoke] FAIL")
 		get_tree().quit(1)
+
+
+## `InputHub` 的内置 profile 是否真的随包到了。
+##
+## 这一条专门盯「编辑器里一切正常、发行包里车完全不动」：`.toml` 不是 Godot 资源，
+## `export_filter="all_resources"` 不带走它，preset 的 `include_filter` 漏写时
+## 目录在 PCK 里根本不存在。后果不是报错，而是两台虚拟设备拿到空 profile、
+## 所有轴恒为 0 —— 菜单里手柄还能导航（引擎自带 ui_* 映射），进比赛却毫无反应。
+## 所以导出的 `.app` 也值得跑一遍这个场景：
+##   Vettura.app/Contents/MacOS/Vettura --headless res://game/controls_smoke.tscn
+func _check_input_hub_profiles() -> void:
+	_expect(int(InputHub.builtin_profile_count) >= 2,
+			"InputHub 内置 profile 应有 2 份（actions + phone），实际 %d" % int(InputHub.builtin_profile_count))
+	_expect(not bool(InputHub.fallback_active),
+			"InputHub 退到了兜底 profile：res://game/controls/profiles/*.toml 没读到"
+			+ "（发行包里通常是 export_presets 的 include_filter 漏了 *.toml）")
 
 
 func _check_profile_errors() -> void:

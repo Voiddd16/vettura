@@ -412,6 +412,45 @@ python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() �
 规则写在 `export_presets.example.cfg`（真 `export_presets.cfg` 不入库），
 改了模板记得 `cp export_presets.example.cfg export_presets.cfg`。
 
+## 5.8 运行时读的非资源文件（`include_filter`）
+
+`export_filter="all_resources"` 只带走 **Godot 认得的资源**（`.tscn` / `.tres` /
+`.gdc` / 贴图 / 字体…）。`.toml` / `.txt` / `.json` / `.cfg` 这些**没有资源类型**
+的文件默认**不进 PCK**——`FileAccess.file_exists()` 与 `DirAccess.open()` 在发行包
+里直接返回空，而且不会在导出时报任何错。
+
+本项目当前依赖它们的地方：
+
+| 文件 | 谁在运行时读 | 缺了会怎样 |
+| --- | --- | --- |
+| `game/controls/profiles/*.toml` | `game/controls/input_hub.gd` → `ControlHub.load_profiles()` | 两台虚拟设备拿到空 profile，**所有轴恒为 0**：菜单里手柄还能导航（引擎自带 `ui_*` 映射），一进比赛油门/刹车/转向全无响应 |
+
+所以三个预设与 `export_presets.example.cfg` 都写了：
+
+```
+include_filter="game/controls/profiles/*.toml"
+```
+
+新增任何"运行时用 `FileAccess`/`DirAccess` 读的普通文件"都必须补进这一行，
+**并在导出的包里验一次**（编辑器里永远是对的，这类 bug 只在发行包复现）：
+
+```bash
+# 1) PCK 里有没有这些文件
+strings -a build/macos/Vettura.app/Contents/Resources/Vettura.pck | grep controls/profiles
+
+# 2) 运行时有没有报"没读到任何内置 profile"
+./build/macos/Vettura.app/Contents/MacOS/Vettura --headless --quit-after 600 2>&1 \
+  | grep '\[controls\]'
+
+# 3) 每帧流的端到端契约（含 profile 是否随包可用）
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://game/controls_smoke.tscn
+```
+
+`input_hub.gd` 在"一个 profile 都没读到"时会**报错并退到内置兜底**
+（`FALLBACK_PROFILES`），保证包缺文件也不至于整车不可控；`controls_smoke`
+会因为 `InputHub.fallback_active` 为真而红，别把这条检查删掉——它就是为这次
+「编辑器正常、发行包车不动」留的探针。
+
 ## 6. 测试、格式与静态检查
 
 ```bash

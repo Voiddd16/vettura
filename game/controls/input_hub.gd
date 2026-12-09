@@ -28,6 +28,66 @@ const ORIGIN_USER := 2
 const DEVICE_ACTIONS := 0
 const DEVICE_PHONE := 1
 
+## 内置 profile 一个都没读到时用的兜底（见 `FALLBACK_PROFILES`）。
+## 轴布局必须与 `_read_actions()` / `_read_phone()` 的写入顺序严格一致，
+## 所以它和 `profiles/*.toml` 是同一份契约的两处表达——**改一处必须同步另一处**，
+## `game/controls_smoke.gd` 会核对两边都还在。
+const FALLBACK_PROFILES := """
+[[profile]]
+id = "virtual-actions"
+
+[profile.device]
+name_contains = "actions"
+
+[profile.axes.steering]
+axis = 0
+
+[profile.axes.throttle]
+axis = 1
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.brake]
+axis = 2
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.clutch]
+axis = 3
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.look_x]
+axis = 4
+
+[profile.axes.look_y]
+axis = 5
+
+[[profile]]
+id = "virtual-phone"
+
+[profile.device]
+name_contains = "phone"
+
+[profile.axes.steering]
+axis = 0
+
+[profile.axes.throttle]
+axis = 1
+min = 0.0
+center = 0.0
+max = 1.0
+
+[profile.axes.brake]
+axis = 2
+min = 0.0
+center = 0.0
+max = 1.0
+"""
+
 ## `ControlHub.step()` 返回的换挡编码（与 `ext/controls/src/hub.rs` 一致）。
 const SHIFT_NONE := 0
 const SHIFT_UP := 1
@@ -42,6 +102,11 @@ signal primary_changed(device: int)
 var available := false
 ## 本帧的完整语义帧（调试/HUD 用）。
 var frame: Dictionary = {}
+## 从 `res://game/controls/profiles/` 载入的 profile 份数（正常应为 2：actions + phone）。
+var builtin_profile_count := 0
+## 是否退到了 `FALLBACK_PROFILES`。为 true 说明 profile 文件没读到——包缺了
+## `.toml`（最常见的成因），或者目录/文件被改坏。`controls_smoke` 会因此报红。
+var fallback_active := false
 
 var throttle := 0.0
 var brake := 0.0
@@ -219,7 +284,11 @@ func vibrate(duration_s := 0.18, weak := 0.35, strong := 0.55) -> void:
 # ---------------------------------------------------------------- 内部
 
 func _read_actions() -> void:
-	_actions_axes[0] = Input.get_axis("game_steer_left", "game_steer_right")
+	# 语义层约定 `steering` **正值 = 左**（controls/README、`physics::Controls`、
+	# Jolt 那边 `right: -input.steering`，三处一致）。而 `get_axis(负, 正)` 算的是
+	# "正动作强度 − 负动作强度"，所以**负动作必须传「右」**：按下左键才得到 +1。
+	# 反过来写（left, right）就是玩家看到的"左右反了"。
+	_actions_axes[0] = Input.get_axis("game_steer_right", "game_steer_left")
 	_actions_axes[1] = Input.get_action_strength("game_throttle")
 	_actions_axes[2] = Input.get_action_strength("game_brake")
 	_actions_axes[3] = 0.0
@@ -236,10 +305,23 @@ func _read_actions() -> void:
 
 
 func _read_phone() -> void:
-	# 触屏滑杆与体感倾斜是同一台设备的两个来源，叠加后再进合并层。
-	_phone_axes[0] = clampf(_touch.x + GameInput.tilt, -1.0, 1.0)
+	# 触屏滑杆（HSlider 右端 = +1）与体感倾斜（`GameInput.tilt` 正值 = 右倾）
+	# 都是"右为正"，进语义层前统一取反，和 `actions` 一样保持**正值 = 左**。
+	# 三个来源符号不一致，是"键盘反了、触屏却对"这类 bug 的来源。
+	_phone_axes[0] = clampf(-(_touch.x + GameInput.tilt), -1.0, 1.0)
 	_phone_axes[1] = _touch.y
 	_phone_axes[2] = _touch.z
+
+
+## 转向此刻是不是**模拟量**来源（摇杆 / 滑杆 / 体感）。
+##
+## `drive.gd` 只给数字输入（键盘、十字键）加斜坡：模拟量本身已经是连续的，
+## 再套一层低通就成了玩家嘴里的"转向有延迟"。
+func steer_is_analog() -> bool:
+	if _primary == DEVICE_PHONE:
+		return true
+	var device := GameInput.active_device()
+	return device == "gamepad" or device == "touch"
 
 
 func _apply_feedback(delta: float) -> void:
@@ -271,21 +353,47 @@ func _push_rumble(low: float, high: float) -> void:
 		Input.vibrate_handheld(120, clampf(maxf(next.x, next.y), 0.0, 1.0))
 
 
+## 载入内置 profile；一个都没读到就退到 `FALLBACK_PROFILES` 并**报错**。
+##
+## 这条路径以前是"目录打不开就 return"：不崩、不报错、也不说车为什么不动。
+## 而缺文件的典型成因是导出（`.toml` 不是资源，preset 的 `include_filter` 漏写），
+## 只在发行包里复现，编辑器里永远看不出来——正是最难查的那一类。
+## 现在改成：硬错误进日志 + 兜底保证可玩，`controls_smoke` 再把人叫醒。
 func _load_builtin_profiles() -> void:
+	builtin_profile_count = 0
+	fallback_active = false
+
 	var dir := DirAccess.open(PROFILE_DIR)
 	if dir == null:
-		_warn_once("内置 profile 目录打不开：%s" % PROFILE_DIR)
+		Log.ui_error("[controls] 内置 profile 目录打不开：%s" % PROFILE_DIR)
+	else:
+		for name in dir.get_files():
+			if not name.ends_with(".toml"):
+				continue
+			var text := FileAccess.get_file_as_string(PROFILE_DIR.path_join(name))
+			if text.is_empty():
+				Log.ui_error("[controls] profile 读取失败：%s" % name)
+				continue
+			var loaded := int(_hub.load_profiles(text, ORIGIN_BUILTIN))
+			if loaded == 0:
+				Log.ui_error("[controls] profile 无效 %s：%s" % [name, String(_hub.last_error())])
+				continue
+			builtin_profile_count += loaded
+
+	if builtin_profile_count > 0:
+		# 一条正向证据：这类失效此前只能靠"应该有的警告没出现"来判断，
+		# 排查时太弱。载入成功也说一句，出问题时一眼能对比。
+		Log.info("[controls] 内置 profile 载入 %d 份（%s）" % [builtin_profile_count, PROFILE_DIR])
 		return
-	for name in dir.get_files():
-		if not name.ends_with(".toml"):
-			continue
-		var text := FileAccess.get_file_as_string(PROFILE_DIR.path_join(name))
-		if text.is_empty():
-			Log.ui_warn("[controls] profile 读取失败：%s" % name)
-			continue
-		var loaded := int(_hub.load_profiles(text, ORIGIN_BUILTIN))
-		if loaded == 0:
-			Log.ui_warn("[controls] profile 无效 %s：%s" % [name, String(_hub.last_error())])
+
+	# 一份都没有 = 两台虚拟设备都会拿到空 profile = 所有轴恒为 0。
+	# 菜单里手柄还能用（引擎自带的 ui_* 映射），一进比赛却完全不动，
+	# 玩家只会以为"这个游戏不支持我的手柄"。
+	Log.ui_error("[controls] 没读到任何内置 profile（%s）。改用兜底：导出包里可能缺 .toml，检查 export_presets 的 include_filter" % PROFILE_DIR)
+	fallback_active = true
+	builtin_profile_count = int(_hub.load_profiles(FALLBACK_PROFILES, ORIGIN_BUILTIN))
+	if builtin_profile_count == 0:
+		Log.ui_error("[controls] 兜底 profile 也载入失败（%s）：输入将完全不可用" % String(_hub.last_error()))
 
 
 func _warn_once(message: String) -> void:

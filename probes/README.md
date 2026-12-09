@@ -26,5 +26,6 @@ Rust 扩展已经拆到 `ext/`（每个 crate 一个独立 `.gdextension`）：
 | `track_shots.tscn` | 赛道渲染诊断：只加载赛道（不带车/FX），按 `SHOTS` 机位截图、`PICK` 射线拾取网格材质、`FLOAT_SCAN` 量化悬空缝隙、`HIDE_MATS`/`HIDE_NAMES` 做 A/B、`PERF` 测帧时间与 draw call |
 | `livery_probe.tscn` | 涂装（`skins/`）验证：原厂/两套涂装各截一张图对照，打印可用涂装列表与覆盖文件数 |
 | `weather_visuals.tscn` | 天气视觉：天空/雾/雨/湿层与物理天气双向同步 |
+| `input_map_probe.tscn` | 输入链路：打印四个驾驶动作的 InputMap 事件，再**用合成事件**走一遍「键盘 / RT / LT / 左摇杆 → `InputHub`」。没有手柄也能验轴映射与 profile 是否生效（手柄真机另说） |
 
 > 主游戏场景（大厅/车库/触摸/多视角）在 `game/`，**不要**加到本目录。

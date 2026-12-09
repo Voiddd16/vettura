@@ -15,9 +15,15 @@ signal device_changed(device: String)
 signal gyro_changed(available: bool, enabled: bool)
 
 const BINDINGS_PATH := "user://controls.cfg"
-## 新增动作（如 `game_reset_car`）不升级版本：旧配置缺失的 action 会保留
-## `_defaults()` 里的绑定，不会把用户已经改过的键位全部重置。
-const BINDINGS_VERSION := 2
+## 存档格式版本：只有"进档的字段"变了才升。
+##
+## v3 起按**动作**记"玩家改过没有"：没改过的动作不写进档、加载时直接用当前
+## `_defaults()`。这是为了修 v2 的老毛病——v2 是一整套快照覆盖，某一版默认键位
+## 里少了手柄 A/十字键/LB，那个按钮就永远回不到老用户手上（新加的默认绑定同理）。
+## 顺带的好处：新增动作、调整默认键位都不用再升版本号。
+const BINDINGS_VERSION := 3
+## 认得的旧版本：按内容逐动作判断"玩家改的"还是"旧版默认快照"，然后升到 v3。
+const LEGACY_BINDINGS_VERSION := 2
 
 ## 可显示、可重绑的动作。`category` 只用于分组显示。
 const ACTIONS := {
@@ -54,6 +60,19 @@ const JOY_AXIS_LABELS := {
 	JOY_AXIS_TRIGGER_LEFT: "左扳机", JOY_AXIS_TRIGGER_RIGHT: "右扳机",
 }
 
+## 每个动作的输入死区。
+##
+## 驾驶动作必须小：`0.18`（菜单动作的默认值）套在摇杆上等于"前 18% 行程不响应"，
+## 玩家感觉是"转向不线性、有延迟"。引擎会把死区之外重新铺满行程，所以死区越大，
+## 中位附近越"空"，而满舵区越陡。
+const ACTION_DEADZONES := {
+	"game_throttle": 0.02,
+	"game_brake": 0.02,
+	"game_steer_left": 0.03,
+	"game_steer_right": 0.03,
+}
+const DEFAULT_ACTION_DEADZONE := 0.18
+
 const MOUSE_LABELS := {
 	MOUSE_BUTTON_LEFT: "鼠标左键", MOUSE_BUTTON_RIGHT: "鼠标右键",
 	MOUSE_BUTTON_MIDDLE: "鼠标中键", MOUSE_BUTTON_WHEEL_UP: "滚轮上",
@@ -61,6 +80,9 @@ const MOUSE_LABELS := {
 }
 
 var _bindings: Dictionary = {}
+## 被玩家改过的动作（action → true）。没进这个集合的动作**不读档里的值**，
+## 始终跟随当前 `_defaults()`——这样新增/修正默认键位能自动生效。
+var _custom: Dictionary = {}
 ## 返回处理器：后进先出，签名 `func(kind: String) -> bool`；返回 true 表示已消费。
 var _nav_handlers: Array[Callable] = []
 ## 重绑按键时临时屏蔽返回/全屏快捷键，避免“点一下鼠标左键就绑成返回”。
@@ -431,6 +453,8 @@ func rebind(action: String, event: InputEvent) -> String:
 			target.append(existing)
 	target.append(data)
 	_bindings[action] = target
+	# 从这一刻起这个动作归玩家：以后调默认键位不再覆盖它。
+	_custom[action] = true
 	_apply_bindings()
 	_save_bindings()
 	return conflict
@@ -439,12 +463,15 @@ func rebind(action: String, event: InputEvent) -> String:
 func reset_action(action: String) -> void:
 	var defaults := _defaults()
 	_bindings[action] = defaults.get(action, [])
+	# 回到默认 = 不再是自定义，后续默认键位调整会重新跟随。
+	_custom.erase(action)
 	_apply_bindings()
 	_save_bindings()
 
 
 func reset_all_bindings() -> void:
 	_bindings = _defaults()
+	_custom.clear()
 	_apply_bindings()
 	_save_bindings()
 
@@ -623,7 +650,8 @@ func _apply_bindings() -> void:
 		if not InputMap.has_action(action):
 			InputMap.add_action(action)
 		InputMap.action_erase_events(action)
-		InputMap.action_set_deadzone(action, 0.18)
+		InputMap.action_set_deadzone(action,
+				float(ACTION_DEADZONES.get(action, DEFAULT_ACTION_DEADZONE)))
 		for data in _bindings.get(action, []):
 			var event := _data_to_event(data)
 			if event != null:
@@ -634,24 +662,120 @@ func _load_bindings() -> void:
 	var config := ConfigFile.new()
 	if config.load(BINDINGS_PATH) != OK:
 		return
-	if int(config.get_value("meta", "version", 0)) != BINDINGS_VERSION:
-		return
+	match int(config.get_value("meta", "version", 0)):
+		BINDINGS_VERSION:
+			_load_current(config)
+		LEGACY_BINDINGS_VERSION:
+			# 旧档没有"改过没有"的标记，只能按内容推断；迁完立刻按 v3 落盘，
+			# 下一轮就不用再猜了（见 `_looks_like_legacy_default`）。
+			_load_legacy(config)
+			_save_bindings()
+		_:
+			# 更老的版本 schema 不同，不猜：整份回到默认键位（首次运行同路径）。
+			pass
+
+
+## v3：只认 `custom` 为真的动作，其余保持 `_defaults()`。
+func _load_current(config: ConfigFile) -> void:
 	for action in ACTIONS:
-		var raw = config.get_value("bindings", action, null)
-		if raw is Array and not raw.is_empty():
-			var cleaned: Array = []
-			for item in raw:
-				if item is Dictionary:
-					cleaned.append(item)
-			if not cleaned.is_empty():
-				_bindings[action] = cleaned
+		if not bool(config.get_value("custom", action, false)):
+			continue
+		var saved := _saved_bindings(config, action)
+		if saved.is_empty():
+			continue
+		_bindings[action] = saved
+		_custom[action] = true
+
+
+## v2 → v3：一个动作都没被改过的旧档，等价于"用当前的默认键位"。
+func _load_legacy(config: ConfigFile) -> void:
+	var defaults := _defaults()
+	for action in ACTIONS:
+		var saved := _saved_bindings(config, action)
+		if saved.is_empty():
+			continue
+		if _looks_like_legacy_default(saved, defaults.get(action, [])):
+			# 旧版的默认快照：丢掉，让当前 `_defaults()` 生效——这就是把
+			# 「某一版少的那个手柄按钮」补回来的地方。
+			continue
+		_bindings[action] = saved
+		_custom[action] = true
+	# 旧默认被挪给别的动作的情况要单独收尾（见函数注释），否则会出现
+	# "一个按钮干两件事"。
+	_drop_moved_defaults(defaults)
+
+
+## 旧档里"这个按钮当时是 A 动作的默认，现在成了 B 动作的默认"——当前默认赢。
+##
+## 实例：`LB` 以前是「切换视角」，现在是「车辆库」。迁移后两边都拿着 LB，
+## 一按同时切视角 + 开车辆库。规则：只保留"在本动作当前默认里"的那一份；
+## 被挪走的那条丢掉，动作随之退回当前默认（所以视角键会补回 Y，而不是只剩 C）。
+## 运行期不会有这种重复——`rebind()` 会主动把冲突从对方身上摘掉。
+func _drop_moved_defaults(defaults: Dictionary) -> void:
+	for action in ACTIONS:
+		var own: Array = defaults.get(action, [])
+		var kept: Array = []
+		for item in _bindings.get(action, []):
+			if _is_default_of(item, own):
+				kept.append(item)
+				continue
+			var moved_to := ""
+			for other in ACTIONS:
+				if other != action and _is_default_of(item, defaults.get(other, [])):
+					moved_to = other
+					break
+			if moved_to.is_empty():
+				kept.append(item)
+			else:
+				Log.ui_warn("[game-input] 旧键位里「%s」的 %s 现在属于「%s」，按当前默认处理"
+						% [action_label(action), data_label(item), action_label(moved_to)])
+		if kept.size() == _bindings.get(action, []).size():
+			continue
+		_bindings[action] = kept
+		# 丢掉之后如果只剩当前默认里的东西，就不再算"玩家自定义"。
+		if _looks_like_legacy_default(kept, own):
+			_bindings[action] = own
+			_custom.erase(action)
+
+
+func _is_default_of(item: Dictionary, defaults: Array) -> bool:
+	for candidate in defaults:
+		if _same_binding(item, candidate):
+			return true
+	return false
+
+
+func _saved_bindings(config: ConfigFile, action: String) -> Array:
+	var raw: Variant = config.get_value("bindings", action, null)
+	if not (raw is Array):
+		return []
+	var cleaned: Array = []
+	for item in raw:
+		if item is Dictionary:
+			cleaned.append(item)
+	return cleaned
+
+
+## 每一条都能在当前默认里找到 → 判为"旧版默认值快照"，不是玩家自定义。
+##
+## 反方向不成立（少几条不算自定义）：这正是要修的 bug —— v2 存下来的默认快照
+## 会比当前默认少（新增了手柄按钮），少的那几条必须补回来。玩家真正改成默认
+## 里没有的键时，这里返回 false，原样保留。
+func _looks_like_legacy_default(saved: Array, defaults: Array) -> bool:
+	for item in saved:
+		if not _is_default_of(item, defaults):
+			return false
+	return true
 
 
 func _save_bindings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("meta", "version", BINDINGS_VERSION)
 	for action in ACTIONS:
+		# 绑定整份存下来便于排查，但**只有 `custom` 为真的动作会被读回**：
+		# 没改过的动作下次启动照样用当时的 `_defaults()`。
 		config.set_value("bindings", action, _bindings.get(action, []))
+		config.set_value("custom", action, _custom.has(action))
 	var error := config.save(BINDINGS_PATH)
 	if error != OK:
 		Log.ui_warn("[game-input] 无法写入 %s（错误码 %d）" % [BINDINGS_PATH, error])
