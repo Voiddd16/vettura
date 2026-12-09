@@ -952,8 +952,9 @@ func _gyro_section() -> void:
 	_gyro_row("gyro_sensitivity", "视角灵敏度", "体感转头看侧后方（自由视角）的快慢。",
 			20.0, 300.0, 5.0, GameInput.gyro_sensitivity() * 100.0,
 			func(value: float) -> void: GameInput.set_gyro_sensitivity(value / 100.0))
-	# 转向联动视角（看弯心）：与传感器无关，触屏/手柄转向也生效，不做置灰。
-	_gyro_row("steer_view_strength", "转向联动视角", "满舵时相机偏向弯心（0=关）。",
+	# 转向联动视角（看弯心）：只作用于座舱视角——车后视角的机位绕车画圆、镜头
+	# 不自转，再偏航就成了"打方向镜头跟着甩"。与传感器无关，触屏/手柄转向也生效。
+	_gyro_row("steer_view_strength", "转向联动视角", "仅座舱视角：满舵时视线偏向弯心（0=关）。",
 			0.0, 100.0, 5.0,
 			float(GameSettings.get_value("input", "steer_view_strength", 0.5)) * 100.0,
 			func(value: float) -> void:

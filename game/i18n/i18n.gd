@@ -277,6 +277,9 @@ const EN := {
 	"双按钮（左右下角）": "Two buttons (bottom corners)",
 	"半屏（左右半区）": "Screen halves (left / right)",
 	"陀螺仪 / 体感": "Gyroscope / Motion",
+	"转向联动视角": "Steering-linked View",
+	"仅座舱视角：满舵时视线偏向弯心（0=关）。":
+			"Cockpit only: look into the corner at full lock (0 = off).",
 	"启用倾斜转向与体感视角": "Enable Tilt Steering and Motion View",
 	"灵敏度": "Sensitivity",
 	"反转倾斜方向": "Invert Tilt",
