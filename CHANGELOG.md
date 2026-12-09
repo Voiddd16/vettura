@@ -5,6 +5,123 @@
 
 ## 未发布
 
+### 修复：车后视角在转向时镜头跟着自转
+
+车后机位的**位置**本来是滞后的（`lerp`，τ≈110 ms），**朝向**却是刚性的：
+注视点取的是 `t * (0, 0.75, -10)`——车头正前方 10 m。车一打方向，这个点立刻甩到
+新方向，`look_at` 当场把镜头转过去。位置滞后 + 朝向刚性，看起来就是"转向时机位
+和镜头一起转"，非常晕。再叠上「转向联动视角」的偏航（最多 22°）更明显。
+
+改成机位绕车画圆、镜头不自转：
+
+- 注视点改由**机位 → 车**这条世界空间的线决定，再越过车 10 m
+  （`_chase_look_target()`）。镜头朝向因此只跟"绕车画圆的机位"有关，
+  车转时机位沿圆弧跟过去，镜头只是在"把车保持在画面里"这个意义上转；
+- 「转向联动视角」**只给座舱**（`link_active` 收紧到 `CAMERA_COCKPIT`），
+  车后视角不再吃这层偏航；
+- 取景保持不变：越过车 10 m 是为了让车仍偏画面下方、前方留出路面。
+
+验证（临时探针，已删）：车原地瞬间转 30°，镜头朝向变化 **0.000 rad**
+（旧实现约 0.52 rad = 直接跟转）；打方向 1.5 s 时镜头相对车最多偏 0.063 rad，
+说明是"追"而不是"刚绑"。
+
+
+### 修复：转向左右反了 / 中位死区过大 / 模拟量被低通（"转向有延迟"）
+
+输入能用了之后暴露的三个手感问题，根因各不相同：
+
+1. **左右反**：`InputHub._read_actions()` 写的是
+   `Input.get_axis("game_steer_left", "game_steer_right")`。`get_axis(负, 正)`
+   算的是"正动作 − 负动作"，所以按右键得到 `+1`；而语义层定的是**正值 = 左**
+   （`controls/README`、`physics::Controls`、Jolt 的 `right: -steering` 三处一致），
+   于是按右就变成左。改成 `get_axis("game_steer_right", "game_steer_left")`。
+   触屏滑杆（右端 +1）与体感倾斜（`tilt` 正值 = 右倾）同样是"右为正"，在
+   `_read_phone()` 里统一取反，三个来源一个符号。
+2. **中位死区 18%**：所有动作共用 `InputMap.action_set_deadzone(action, 0.18)`，
+   套在摇杆上等于"前 18% 行程不响应"，引擎又把死区外重新铺满，中位附近发空、
+   满舵区变陡——玩家说的"不线性"。现在按动作给死区（`ACTION_DEADZONES`）：
+   油门/刹车 0.02、转向 0.03，菜单动作仍 0.18。
+3. **模拟量被低通**：`drive.gd` 对**所有**转向输入套 `lerpf(..., exp(-10·dt))`
+   （时间常数 100 ms），鼠标/摇杆这类连续量再滤一遍就是"延迟"。现在只给数字
+   输入（键盘、十字键）留 45 ms 斜坡（`STEER_DIGITAL_RATE`），模拟量直接跟手
+   （`InputHub.steer_is_analog()` 判断来源）。
+
+顺带修了转向联动视角在体感模式下的符号（`tilt` 正值 = 右，`_steer` 正值 = 左，
+不取反会把镜头甩反）。
+
+### 修复：内置资源重复打包（赛道出现两份）＋ 涂装被 Godot 侧车文件顶掉
+
+两个都是"只在打包产物里出现"的问题：
+
+- **赛道重复**：`bundle_resources._resolve()` 遇到同名目录会走 `_unique_dir()`，
+  于是第二次 `--track mods/daytona_2017` 建出 `bundled/tracks/daytona_2017-2`。
+  PCK 里两条同名赛道 → 游戏里赛道列表出现两份。改成"同名再打 = 刷新已有副本"。
+- **涂装不生效**：`bundled/` 在 `res://` 下，Godot 编辑器给里面的文件生成了
+  `.uid` / `.import` 侧车文件，一起进了 payload。`Livery::scan()` 按
+  "完整文件名 + 去扩展名"建索引，`RIM.dds.uid` 的 stem 正好是 `rim.dds`，
+  覆盖掉真贴图（顺序取决于 readdir）→ 解不出 DDS → 静默退回**内嵌**贴图。
+  实测 #80 Rexy 有 4 张覆盖贴图全被顶掉（`car_chassis`/`car_windows`/`lcovers`/`RIM`）。
+  三处收口：`Livery::scan()` 跳过 `.uid`/`.import`（带回归测试）、
+  `bundle_resources._is_junk()` 打包时滤掉、`bundled/` 里既有的侧车文件清掉。
+  修后同一个涂装从"47 个覆盖（含 15 个侧车）"变成"32 个真实贴图，零解码失败"。
+
+
+### 修复：按键存档 v3——每个动作单独记「玩家改过没有」
+
+旧格式（v2）是**整套快照覆盖**：只要玩家存过一次档（包括点过「恢复默认键位」），
+之后所有默认键位的改动都到不了他手上。表现很隐蔽——某一版默认值里油门还没有
+手柄 A/十字键、车辆库还没有 LB，这些按钮就永远缺失；而设置页照常显示"已绑定"。
+
+改成 v3：档里多一个 `[custom]` 段，只有玩家真正 `rebind()` 过的动作才读回档里的
+值，其余动作每次启动都用当前 `_defaults()`。`reset_action` / `reset_all_bindings`
+会把标记清掉，回到"跟随默认"。
+
+v2 旧档的迁移按内容判断：某个动作的每条绑定都能在当前默认里找到 → 认定为"旧版
+默认快照"，丢弃、改跟随当前默认（少掉的手柄按钮就这么补回来）；有任何一条不在
+默认里 → 当成玩家自定义，原样保留。另加一条收尾规则：**旧默认被挪给别的动作时
+当前默认赢**（`LB` 以前是「切换视角」，现在是「车辆库」；迁移后不能一键干两件事，
+视角键会按当前默认补回 `Y`，日志里留一条 warn 说明原因）。
+
+### 修复：桌面导出不再漏摘 godot_mcp 探针
+
+`MCPRuntimeProbe` autoload 指向 `addons/godot_mcp` 里的 UID，而 `addons/*` 被四个
+预设的 `exclude_filter` 排除，导出包启动第一行就是
+`ERROR: Unrecognized UID: "uid://bsg12huaf1u5i"` + autoload 加载失败。
+Android 的 `step_export()` 早就处理了（`strip_mcp_autoload()` + 导完恢复），
+桌面导出一直漏。现在把这一步提到 `build.py::_export_all()`，用新增的
+`android.clean_project_for_export()` 包住整个导出窗口，所有平台一致；
+Android 内层那份已摘过时会识别为空操作，不会提前恢复。
+
+
+### 修复：发行包里油门/刹车/转向全部无响应（macOS 包最先暴露）
+
+症状：导出后的 `Vettura.app` 里，菜单能用手柄导航（打开设置、翻列表都正常），
+一进比赛油门/刹车/转向完全没反应——键盘也一样，但没有任何报错。看起来像
+「macOS 手柄支持不全」「自定义键位不生效」。
+
+根因不在输入映射，而在**导出**：设备 profile 是 `game/controls/profiles/*.toml`，
+`.toml` 不是 Godot 资源，`export_filter="all_resources"` 不会把它打进 PCK。
+于是运行时 `DirAccess.open("res://game/controls/profiles")` 返回 null，
+`ControlHub` 给两台虚拟设备（`actions` / `phone`）派了空 profile，
+`read_channels()` 恒返回 0 —— 所有轴被"整形"成 0，车自然是死的。
+编辑器/headless 直跑时文件在磁盘上，所以永远复现不出来。
+
+改动：
+
+- 三个预设 + `export_presets.example.cfg` 的 `include_filter` 补
+  `game/controls/profiles/*.toml`（`export_presets.cfg` 不入库，本机已同步）；
+- `input_hub.gd`：profile 一个都没读到时**报错**（`Log.ui_error`）并退到内置
+  `FALLBACK_PROFILES`，不再"安静地全零"——包缺文件也不会整车不可控，日志里
+  还留着成因提示；载入成功打一行 `内置 profile 载入 N 份`；
+- `controls_smoke`：新增 `_check_input_hub_profiles()`，`InputHub.builtin_profile_count < 2`
+  或 `fallback_active` 直接红。**导出的 `.app` 也值得跑一遍**（见 docs/build.md §5.8）；
+- 新增 `probes/input_map_probe.tscn`：没有手柄也能用合成事件验「InputMap →
+  InputHub」这条链（打印每个动作的绑定 + RT/LT/左摇杆的最终轴值）。
+
+验证：同一份预设重新导出后 `strings Vettura.pck | grep controls/profiles` 能搜到两份
+toml；导出的 `.app` 启动日志不再出现「内置 profile 目录打不开」；
+`input_map_probe` 里 RT 拉满 → `InputHub.throttle = 1.0`。
+
 ### 新增：手机端 HUD 简化布局（遥测家族）
 
 手机上（移动端 + 物理短边 ≤ 4.2 英寸，平板不算）遥测家族 14 个风格统一切到紧凑
