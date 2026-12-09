@@ -215,7 +215,8 @@ def clang_path(ndk: Path, abi: str) -> Path:
 
 def fmod_enabled(args: argparse.Namespace) -> bool:
     """本次构建是否要带 FMOD（编译期 feature + 导出后注入运行期库）。"""
-    return bool(getattr(args, "fmod", False))
+    # 默认开启：FMOD 关掉就等于没有声音，只有在显式 `--no-fmod` 时才不接。
+    return bool(getattr(args, "fmod", True))
 
 
 def fmod_abi_dir(abi: str) -> Path:

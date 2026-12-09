@@ -22,7 +22,10 @@ vettura-audio = { path = "../../audio" }
 vettura-godot-common = { path = "../../godot/common" }
 
 [features]
-# 链接 FMOD Engine；需要先跑 scripts/fetch_fmod.py。
+# 默认链接 FMOD Engine，否则游戏完全没声音。SDK 由 `scripts/fetch_fmod.py`
+# 拉到 `.cache/fmod/`；没拉到时 `audio/build.rs` 会退化成 stub 并打印警告，
+# 构建仍能成功（只是没声音），所以默认开启不会让新环境直接编不过。
+default = ["fmod"]
 fmod = ["vettura-audio/fmod"]
 
 [profile.dev]

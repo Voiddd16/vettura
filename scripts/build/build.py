@@ -54,8 +54,9 @@ python3 scripts/build.py -p android+arm64 --bundle --garage ltk_csr_garage --car
 - `--release`：`--flavor release` 的旧写法，仍然有效；
 - `--profile debug|release`：单独覆盖 cargo profile（默认跟随 flavor）；
 - `--export-mode debug|release`：单独覆盖 Godot 导出模板（默认跟随 flavor）；
-- `--fmod`：Android 编译期开 `fmod` feature 并在导出后注入运行期 `.so`；
-  桌面只在原生目标上链接 FMOD；
+- FMOD：**默认开启**——`ext/audio` 的 `fmod` feature 是 default，桌面原生目标
+  直接链接，Android 编译期开 feature 并在导出后注入运行期 `.so`；
+  `--fmod` 保留为兼容旧脚本的 no-op，`--no-fmod` 才关闭（关了就没声音）；
 - `--bundle` + `--bundle-compress auto|none`（默认 `auto`）：把项目根的
   `bundled/`（按 `garage/ cars/ tracks/ graphics/ audio/ config/` 分类）打进包。
   `auto` 压成 payload 由 EditorExportPlugin 注入、运行时自动解压；`none` 原样
@@ -226,7 +227,7 @@ class Plan:
     # None = 跟随 flavor；给了值就压过 flavor 派生出来的默认。
     profile_override: str | None = None
     export_mode_override: str | None = None
-    fmod: bool = False
+    fmod: bool = True
     hud: str = "auto"
     # 内置模组：车库成为默认展厅，车辆/赛道随包分发。
     garage: str = ""
@@ -820,7 +821,7 @@ def run_tui(plan: Plan) -> Plan | None:
         option_picks = tui.multi_select(
             "构建选项",
             ["接 FMOD（Android：编译开 feature 并注入 APK；桌面：原生目标才链接）"],
-            preselected=[], allow_empty=True)
+            preselected=[0], allow_empty=True)
         if option_picks is None:
             return None
         plan.fmod = 0 in option_picks
@@ -886,7 +887,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export", action="store_true", help="编译后导出游戏包")
     parser.add_argument("--check", action="store_true", help="先跑 cargo check + clippy")
     parser.add_argument("--test", action="store_true", help="逐个 crate 跑 cargo test")
-    parser.add_argument("--fmod", action="store_true", help="接 FMOD（Android 一并注入 APK）")
+    # FMOD 默认开启：不开就完全没声音。`--fmod` 保留为兼容旧脚本的 no-op。
+    parser.add_argument("--fmod", dest="fmod", action="store_true",
+                        help="(兼容) 接 FMOD——现在是默认行为")
+    parser.add_argument("--no-fmod", dest="fmod", action="store_false",
+                        help="关闭 FMOD（没有声音，只在专门验证无音频构建时用）")
+    parser.set_defaults(fmod=True)
     parser.add_argument("--bundle", action="store_true",
                         help="把 bundled/ 打进包；有 bundled/ 内容时也会自动启用")
     parser.add_argument("--no-bundle", action="store_true",

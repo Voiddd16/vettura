@@ -14,7 +14,8 @@ extends Node3D
 ##
 ## 没有 SDK 或 bank 不兼容时返回非 0，用来把"环境问题"和"代码问题"分开。
 
-const CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
+## 默认用仓库里自带 bank 的保时捷；`FMOD_PROBE_CAR` 可覆盖成任意车模目录。
+const CAR_DIR_DEFAULT := "res://mods/trr_porsche_992_gt3r"
 
 var _audio: FmodSystem
 var _ok := true
@@ -30,8 +31,12 @@ func _ready() -> void:
 	if not _audio.set_cache_dir(OS.get_cache_dir()):
 		_fail("set_cache_dir failed: " + _audio.last_error())
 
+	var car_dir := CAR_DIR_DEFAULT
+	var override := OS.get_environment("FMOD_PROBE_CAR")
+	if not override.is_empty():
+		car_dir = override
 	var car := AcCar.new()
-	if not car.open(CAR_DIR):
+	if not car.open(car_dir):
 		_fail("car.open failed")
 		_finish()
 		return
