@@ -558,6 +558,29 @@ def restore_project_godot() -> bool:
 
 
 @contextmanager
+def clean_project_for_export():
+    """导出窗口内摘掉 godot_mcp 的 autoload 与编辑器插件，结束原样恢复。
+
+    任何平台都适用（`addons/*` 在四个预设的 exclude_filter 里都被排除，探针
+    的 UID 不在包里 → 启动第一行就是 `ERROR: Unrecognized UID`）。桌面导出以前
+    漏了这一步，只在 Android 的 `step_export()` 里有；现在统一由
+    `build.py::_export_all()` 包一层。
+
+    与 `step_export()` 内那份不冲突：已经摘过时 `strip_mcp_autoload()` 判定为
+    "无改动"（`changed=False`），内层就不会重复摘、也不会提前恢复。
+    """
+    changed, _ = strip_mcp_autoload()
+    if changed:
+        print("  已临时移除 MCPRuntimeProbe autoload 与 godot_mcp 编辑器插件"
+              "（addons 不随包导出，插件启动还会把 autoload 写回来）")
+    try:
+        yield changed
+    finally:
+        if changed:
+            print(f"  已恢复 project.godot：{restore_project_godot()}")
+
+
+@contextmanager
 def android_arch_preset(abi: str | list[str], export_path: str | None = None):
     """导出期间只启用给定的 Android ABI，并可改 export_path；导完还原预设文件。
 

@@ -156,6 +156,13 @@ def _resolve(selection: Selection) -> Path | None:
     target_dir = BUNDLE_DIR / selection.category
     if source == target_dir.resolve() or target_dir.resolve() in source.parents:
         return source
+    # 同名再打一次 = **刷新**这份资源，不是"再加一份"。以前直接走 `_unique_dir`
+    # 会建出 `daytona_2017-2`：包里两条同名赛道 → 游戏里列表出现两份、
+    # 玩家以为"赛道打重复了"，`bundled/` 还会一次比一次胖。
+    existing = target_dir / source.name
+    if existing.exists():
+        shutil.rmtree(existing)
+        print(f"[bundle] {selection.category:<8} {source.name} 复打，替换已有副本")
     target = _unique_dir(target_dir, source.name)
     size = sum(path.stat().st_size for path in source.rglob("*") if path.is_file())
     print(f"[bundle] {selection.category:<8} {source.name} ← {source}（{size / 1e6:.1f} MB）")
@@ -166,11 +173,16 @@ def _resolve(selection: Selection) -> Path | None:
 # 操作系统的目录元数据，不是资源。放进来只会让 build_id 随 Finder 心情变，
 # 还会在玩家 `user://mods/` 里多出一堆没用文件。
 JUNK_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", ".gitkeep"})
+# Godot 编辑器给 `bundled/` 里的文件生成的侧车文件（`*.uid` / `*.import`）。
+# 它们不是 mod 内容，而且 `RIM.dds.uid` 会干扰涂装贴图的"去扩展名"匹配
+# （见 `godot/kn5/src/cache.rs::Livery::scan`），必须挡在包外。
+JUNK_SUFFIXES = (".uid", ".import")
 
 
 def _is_junk(path: Path) -> bool:
-    """是否要跳过：系统元数据 + macOS 的 `._*` 资源分支。"""
-    return path.name in JUNK_NAMES or path.name.startswith("._")
+    """是否要跳过：系统元数据 + macOS 的 `._*` 资源分支 + Godot 侧车文件。"""
+    return (path.name in JUNK_NAMES or path.name.startswith("._")
+            or path.name.endswith(JUNK_SUFFIXES))
 
 
 def resource_files() -> list[Path]:

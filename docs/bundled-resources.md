@@ -85,7 +85,14 @@ python3 scripts/bundle_resources.py --list
 ## 限制
 
 - 内置车辆/赛道只是随包分发的第一份内容，玩家仍可在选择页覆盖；
-- `.import` / `.uid` 不会拷到 `user://`；
+- **同一个源重复打包是"刷新"不是"再来一份"**：`--track mods/daytona_2017` 打两次
+  仍然只有 `bundled/tracks/daytona_2017`。以前会建出 `daytona_2017-2`，包里两条
+  同名赛道，游戏里列表出现两份（看着像"赛道打重复了"）；
+- `.import` / `.uid` 不会拷到 `user://`：它们是 Godot 编辑器给 `res://` 下文件生成的
+  侧车文件，`bundle_resources._is_junk()` 打包时就滤掉。**别把这条去掉** ——
+  `RIM.dds.uid` 的 stem 是 `rim.dds`，漏进涂装目录会顶掉真正的贴图（解码失败后
+  静默退回内嵌贴图，玩家看到"涂装没加载"），`godot/kn5/src/cache.rs` 的
+  `Livery::scan()` 另有一道同样的过滤；
 - `export_config.json` / `build_id.txt` / `_payload.zip` 由构建脚本生成，
   手工编辑会在下次构建被覆盖。
 

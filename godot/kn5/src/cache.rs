@@ -69,6 +69,13 @@ impl Livery {
                 continue;
             };
             let lower = name.to_ascii_lowercase();
+            // Godot 编辑器会给项目里的文件生成 `.uid` / `.import` 侧车文件。
+            // 它们不是贴图，但 `RIM.dds.uid` 去扩展名后的 stem 正好是 `rim.dds`，
+            // 会**覆盖**真正的涂装文件（取决于 readdir 顺序），随后解码失败、
+            // 整车退回内嵌贴图——玩家看到的就是"涂装没加载出来"。
+            if lower.ends_with(".uid") || lower.ends_with(".import") {
+                continue;
+            }
             if let Some((stem, _)) = lower.rsplit_once('.') {
                 files.insert(stem.to_owned(), path.clone());
             }
@@ -397,6 +404,43 @@ mod tests {
             Some(dir.join("livery.png").as_path())
         );
         assert_eq!(livery.resolve("discard.dds"), None);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Godot 编辑器会给项目里的每个文件生成 `.uid` / `.import` 侧车文件。
+    /// `RIM.dds.uid` 的 stem 正好是 `rim.dds`，曾经顶掉真正的涂装贴图：
+    /// 读进来解不出 DDS → 静默退回内嵌贴图（玩家看到"涂装没加载"）。
+    #[test]
+    fn livery_scan_ignores_godot_sidecars() {
+        let dir = temp_skin("sidecar");
+        std::fs::write(dir.join("RIM.dds"), b"dds").unwrap();
+        std::fs::write(dir.join("RIM.dds.uid"), b"uid://bsg12huaf1u5i").unwrap();
+        std::fs::write(dir.join("preview.jpg"), b"jpg").unwrap();
+        std::fs::write(dir.join("preview.jpg.import"), b"[remap]").unwrap();
+
+        let livery = Livery::scan(&dir);
+        assert_eq!(
+            livery.resolve("RIM.dds"),
+            Some(dir.join("RIM.dds").as_path()),
+            "侧车文件不能顶掉真正的涂装贴图"
+        );
+        assert_eq!(
+            livery.resolve("preview.jpg"),
+            Some(dir.join("preview.jpg").as_path())
+        );
+        // 侧车文件根本没进索引（否则它会把 stem 键占掉，见上面那条注释）。
+        assert!(
+            livery.files.values().all(|path| {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                !name.ends_with(".uid") && !name.ends_with(".import")
+            }),
+            "索引里不该出现 Godot 侧车文件"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
