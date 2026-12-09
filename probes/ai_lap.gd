@@ -418,6 +418,9 @@ func _setup_visual() -> void:
 		if rain_scene != null:
 			var rain := rain_scene.instantiate()
 			rain.name = "RainSystem"
+			# 探针要录"看得出在下雨"的画面：默认 MEDIUM 的雨滴密度太稀，
+			# 座舱里几乎看不出来。HIGH 才够辨识（录制专用，不影响主游戏设置）。
+			rain.set("quality", 2)
 			add_child(rain)
 	elif weather_preset == "overcast":
 		rig.call("set_weather", "drizzle")
