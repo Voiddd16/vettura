@@ -108,7 +108,9 @@ impl DriveInput {
 ///
 /// Defaults are conservative and close to Jolt's own car preset. Increase
 /// `grip_scale` for arcade handling, lower `downforce_coefficient` for road
-/// cars, and raise `collision_restitution` for a more bouncy barrier response.
+/// cars, and raise `collision_restitution` for a more bouncy barrier response
+/// (the default is 0: a real car hitting a barrier absorbs the hit, it does not
+/// bounce back — see `collision_restitution`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleTuning {
     /// Multiplier on the tyre peak friction from `spec.tyres.peak_friction`.
@@ -130,6 +132,11 @@ pub struct VehicleTuning {
     /// Chassis-to-chassis and chassis-to-wall friction.
     pub collision_friction: f32,
     /// Chassis-to-chassis and chassis-to-wall restitution.
+    ///
+    /// **默认 0**：真车撞护栏是把动能吃掉，不会弹回来。以前这里是 `0.1`，
+    /// 而 Jolt 在"两边取较大值"时由车体这一侧决定，于是任何撞墙都固定回弹
+    /// 10% 的入射速度（70 m/s 撞上去会被推回 7 m/s ≈ 26 km/h），手感就是
+    /// 玩家说的"橡皮墙"。要更弹（碰碰车式）就显式调大。
     pub collision_restitution: f32,
 }
 
@@ -149,7 +156,7 @@ impl VehicleTuning {
         self.drag_scale = finite_or(self.drag_scale, 1.0).clamp(0.0, 8.0);
         self.downforce_coefficient = finite_or(self.downforce_coefficient, 0.0).clamp(0.0, 10.0);
         self.collision_friction = finite_or(self.collision_friction, 0.6).clamp(0.0, 10.0);
-        self.collision_restitution = finite_or(self.collision_restitution, 0.1).clamp(0.0, 1.0);
+        self.collision_restitution = finite_or(self.collision_restitution, 0.0).clamp(0.0, 1.0);
         self
     }
 }
@@ -164,7 +171,7 @@ impl Default for VehicleTuning {
             drag_scale: 1.0,
             downforce_coefficient: 0.0,
             collision_friction: 0.6,
-            collision_restitution: 0.1,
+            collision_restitution: 0.0,
         }
     }
 }

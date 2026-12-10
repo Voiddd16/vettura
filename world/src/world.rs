@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use glam::{Quat, Vec3};
 use oxijolt::{
-    BodyId, BodySettings, ContactEvent, EventSettings, PhysicsWorld, RVec3, Shape,
+    BodyId, BodySettings, ContactEvent, EventSettings, MeshSettings, PhysicsWorld, RVec3, Shape,
     Vec3 as JoltVec3, WorldEvents, WorldSettings as JoltWorldSettings,
 };
 use vettura_physics::{Controls, Pose, VehicleSpec, VehicleState};
@@ -22,6 +22,21 @@ use crate::vehicle::{DriveInput, VehicleHandle, VehicleRuntime, VehicleSnapshot,
 use vettura_track::GrooveMap;
 use vettura_track::Weather;
 use vettura_track::{SurfaceId, SurfaceMap, SurfaceProperties};
+
+/// 赛道静态网格的"内部边"判据：两个相邻三角面法线夹角的余弦，20° ≈ 0.9397。
+///
+/// Jolt 只把夹角小于阈值的共享边当内部边（接触会被丢弃），默认 5°。赛道模组
+/// 的路面是一块块拼起来的：银行倾斜与直道的过渡、路面与路面的接缝，法线差常常
+/// 超过 5°，那条边于是被当成"真折角"，车轮压过去就被弹一下 —— 玩家说的
+/// "接缝处车头突然弹起"。放宽到 20° 后，连续路面上的这些边不再产生碰撞，
+/// 而路肩、护栏那种真折角是 60°~90° 级别，仍然照常碰撞。
+const TRACK_EDGE_COS: f32 = 0.9397;
+
+/// 预接触距离（米）：一步之内可能走完的距离。
+///
+/// 世界按 1/240 s 定步长，量产超跑 75 m/s 时一步 0.31 m；取 0.3 m 让接触在
+/// 撞上之前就建立，避免"嵌进去再被顶出来"的假回弹（见 `build()`）。
+const SPECULATIVE_CONTACT_M: f32 = 0.3;
 
 /// Errors from world construction, vehicle creation, or stepping.
 #[derive(Debug, thiserror::Error)]
@@ -183,7 +198,14 @@ impl World {
         // Single-threaded jobs: deterministic and avoids waking worker threads
         // from Godot's physics callback. `oxijolt` is built with
         // `cross-platform-deterministic`, which pins Jolt's FP settings.
-        let jolt_settings = JoltWorldSettings::default().single_threaded();
+        //
+        // 预接触距离默认只有 2 cm：240 Hz 下 70 m/s 的车一步走 0.29 m，求解器
+        // 发现时车头已经嵌进墙里，只能靠穿透恢复把它顶出来——那一下的回弹跟入射
+        // 速度无关，手感就是"橡皮墙"。放大到 0.3 m 让接触在够近时提前建立，
+        // 车身进不去，也就没有可恢复的穿透。
+        let jolt_settings = JoltWorldSettings::default()
+            .single_threaded()
+            .speculative_contact_distance(SPECULATIVE_CONTACT_M);
         let mut physics = PhysicsWorld::new(jolt_settings)?;
 
         let ground_body = if with_ground {
@@ -581,7 +603,10 @@ impl World {
                 continue;
             }
 
-            let (shape, dropped) = Shape::new_mesh(&local_vertices, &local_triangles)?;
+            let mesh_settings =
+                MeshSettings::default().active_edge_cos_threshold_angle(TRACK_EDGE_COS);
+            let (shape, dropped) =
+                Shape::new_mesh_with_settings(&local_vertices, &local_triangles, &mesh_settings)?;
             if !dropped.is_empty() {
                 tracing::debug!(
                     dropped = dropped.count(),

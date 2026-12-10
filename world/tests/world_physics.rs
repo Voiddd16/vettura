@@ -3132,3 +3132,38 @@ fn a_downshift_blips_the_throttle_and_holds_the_speed_up() {
         "downshift blip did not hold the speed up: {with_blip} vs {without_blip}"
     );
 }
+
+/// 高速撞墙不能被"弹回来"。
+///
+/// `VehicleTuning::collision_restitution` 以前默认 0.1，而 Jolt 在车体这一侧取
+/// 较大值，于是**任何**撞墙都固定回弹 10% 的入射速度：70 m/s 撞上去被推回 7 m/s
+/// （26 km/h），手感就是玩家说的"橡皮墙"。默认改成 0 之后，残留的只有悬挂被压缩
+/// 后的正常回弹，量级在 5% 以内。
+///
+/// 每个入射速度都用**全新的世界**跑：撞过一次的车姿态已经毁了，接着测同一辆车
+/// 只是在量残骸。
+#[test]
+fn a_fast_wall_hit_does_not_bounce_the_car_back() {
+    for impact in [20.0_f32, 40.0, 70.0] {
+        let mut world = World::new(SurfaceMap::new()).unwrap();
+        let car = world.add_vehicle(car(), Pose::default()).unwrap();
+        world
+            .add_wall(Vec3::new(0.0, 0.6, -15.0), Vec3::new(6.0, 0.6, 0.25), 0.0)
+            .unwrap();
+        settle(&mut world, car);
+
+        world
+            .set_vehicle_velocity(car, Vec3::new(0.0, 0.0, -impact), Vec3::ZERO)
+            .unwrap();
+        let mut rebound = 0.0_f32;
+        for _ in 0..240 {
+            step(&mut world, 1);
+            rebound = rebound.max(world.snapshot(car).unwrap().linear_velocity.z);
+        }
+        assert!(
+            rebound < impact * 0.08,
+            "撞墙反弹 {rebound:.2} m/s（入射 {impact:.0} m/s，{:.1}%），像橡皮墙",
+            rebound / impact * 100.0
+        );
+    }
+}
