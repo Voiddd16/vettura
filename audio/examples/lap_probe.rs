@@ -91,6 +91,8 @@ fn main() {
         .expect("用法: lap_probe <car dir> <out.wav> [ext|int]");
     let out = std::env::args().nth(2).expect("用法: lap_probe <car dir> <out.wav>");
     let cockpit = std::env::args().nth(3).is_some_and(|view| view == "int");
+    // 第四个参数 `flyby`：车沿 -Z 从 320 m 外开过听者（原点），用来听距离衰减。
+    let flyby = std::env::args().nth(4).is_some_and(|mode| mode == "flyby");
 
     // SAFETY: 单线程诊断程序，启动 FMOD 前设置输出。
     unsafe { std::env::set_var("VETTURA_AUDIO_WAV", &out) };
@@ -105,6 +107,8 @@ fn main() {
     println!("loaded car: {:?}", engine.load_car(&car));
     engine.set_view(cockpit);
 
+    // 飞越演示：车从 +320 m 驶来、越过原点再开走。
+    let mut car_z = 320.0_f32;
     let mut total = 0usize;
     for segment in script() {
         for frame in 0..segment.frames {
@@ -114,6 +118,15 @@ fn main() {
                 frame as f32 / (segment.frames - 1) as f32
             };
             let lerp = |(from, to): (f32, f32)| from + (to - from) * t;
+            if flyby {
+                // 300 km/h ≈ 83 m/s；按 60 Hz 帧推进。
+                car_z -= lerp(segment.speed) / 3.6 / HZ as f32;
+                engine.set_spatial(vettura_audio::SpatialState {
+                    car_position: [0.0, 0.0, car_z],
+                    listener_position: [0.0, 0.0, 0.0],
+                    distance_scale: 1.0,
+                });
+            }
             engine.set_vehicle_state(VehicleParams {
                 rpm: lerp(segment.rpm),
                 throttle: lerp(segment.throttle),
