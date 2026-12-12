@@ -28,5 +28,5 @@ pub mod sound;
 pub use error::{AudioError, Result};
 pub use guids::{SoundEvent, parse_events, parse_events_for};
 pub use manifest::{GUIDS_NAME, SFX_DIR, SoundManifest};
-pub use runtime::{AudioEngine, VehicleParams};
+pub use runtime::{AudioEngine, ENGINE_FAR_M, ENGINE_NEAR_M, SpatialState, VehicleParams, distance_gain};
 pub use sound::{EnginePosition, SoundConfig};

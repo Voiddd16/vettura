@@ -40,6 +40,9 @@ pub struct VehicleParams {
     pub gear: i32,
     /// 四个轮子里最大的侧偏角，弧度。
     pub slip: f32,
+    /// 轮胎载荷（归一化：`1.0` = 静态单角载荷）。`0` = 调用方没提供，
+    /// 打滑层退回 slip 判定。官方 `[SKIDS] ENTRY_POINT` 判的就是这个量。
+    pub tyre_load: f32,
     /// 涡轮增压压力，bar。有真值时涡轮声跟随真实增压（含迟滞），
     /// `0` 时退回"油门 × 转速"近似——无涡轮车与老调用点都传 0。
     pub turbo_bar: f32,
@@ -54,8 +57,64 @@ impl Default for VehicleParams {
             speed: 0.0,
             gear: 0,
             slip: 0.0,
+            tyre_load: 0.0,
             turbo_bar: 0.0,
         }
+    }
+}
+
+/// 听者 / 车的位置，用来做距离衰减。
+///
+/// AC 给 `engine_ext` 的距离是 **6 → 350 m**（`DISTANCE_SCALE=6`），track / free
+/// 相机整体 ×7（42 → 2450 m）。我们没有走 FMOD 的 3D 总线，而是自己算衰减再乘
+/// 到车辆总线上 —— 分层混音本来就在我们手里，这样可预测、也能 headless 测。
+#[derive(Debug, Clone, Copy)]
+pub struct SpatialState {
+    pub car_position: [f32; 3],
+    pub listener_position: [f32; 3],
+    /// 距离缩放：车内 / 近景 1.0，TV / free 相机 7.0。
+    pub distance_scale: f32,
+}
+
+impl Default for SpatialState {
+    fn default() -> Self {
+        Self {
+            car_position: [0.0; 3],
+            listener_position: [0.0; 3],
+            distance_scale: 1.0,
+        }
+    }
+}
+
+impl SpatialState {
+    /// 车到听者的距离（米）。
+    pub fn distance(&self) -> f32 {
+        let [x, y, z] = self.car_position;
+        let [lx, ly, lz] = self.listener_position;
+        ((x - lx).powi(2) + (y - ly).powi(2) + (z - lz).powi(2)).sqrt()
+    }
+
+    /// 距离增益：`min` 以内 1.0，之后按 `min/d` 衰减，`max` 以外静音。
+    pub fn gain(&self) -> f32 {
+        distance_gain(self.distance(), self.distance_scale)
+    }
+}
+
+/// 引擎声的距离范围（米），来自官方 `Audio Pipeline 1.9`。
+pub const ENGINE_NEAR_M: f32 = 6.0;
+pub const ENGINE_FAR_M: f32 = 350.0;
+
+/// 距离 → 线性增益。`scale` 同时放大近/远界（track 相机用 7.0）。
+pub fn distance_gain(distance: f32, scale: f32) -> f32 {
+    let scale = scale.max(0.01);
+    let near = ENGINE_NEAR_M * scale;
+    let far = ENGINE_FAR_M * scale;
+    if distance <= near {
+        1.0
+    } else if distance >= far {
+        0.0
+    } else {
+        near / distance
     }
 }
 
@@ -69,6 +128,8 @@ pub struct AudioEngine {
     engine: Option<FmodEngine>,
     /// `data/sounds.ini`：风/胎/打滑/回火 的音量、音高与触发阈值。
     sound: crate::sound::SoundConfig,
+    /// 车 / 听者位置；默认都在原点（距离 0 → 增益 1）。
+    spatial: SpatialState,
 }
 
 impl AudioEngine {
@@ -86,6 +147,7 @@ impl AudioEngine {
             Ok(Self {
                 engine: Some(FmodEngine::start(max_channels)?),
                 sound: crate::sound::SoundConfig::default(),
+                spatial: SpatialState::default(),
             })
         }
         #[cfg(not(fmod_sdk_found))]
@@ -137,6 +199,20 @@ impl AudioEngine {
     /// 设置 `data/sounds.ini` 解析出来的配置（在 `load_car` 之前或之后都行）。
     pub fn set_sound_config(&mut self, config: crate::sound::SoundConfig) {
         self.sound = config;
+    }
+
+    /// 设置车 / 听者位置（每帧调用；不调用就是距离 0）。
+    pub fn set_spatial(&mut self, spatial: SpatialState) {
+        self.spatial = spatial;
+        #[cfg(fmod_sdk_found)]
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_spatial(spatial);
+        }
+    }
+
+    /// 当前空间状态。
+    pub fn spatial(&self) -> SpatialState {
+        self.spatial
     }
 
     /// 当前生效的 `sounds.ini` 配置。
@@ -249,5 +325,33 @@ impl AudioEngine {
         {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ENGINE_FAR_M, ENGINE_NEAR_M, SpatialState, distance_gain};
+
+    #[test]
+    fn distance_gain_follows_the_official_range() {
+        // 6 m 以内满音量，350 m 以外静音，中间按 near/d 衰减。
+        assert_eq!(distance_gain(0.0, 1.0), 1.0);
+        assert_eq!(distance_gain(ENGINE_NEAR_M, 1.0), 1.0);
+        assert!(distance_gain(60.0, 1.0) < 0.11);
+        assert_eq!(distance_gain(ENGINE_FAR_M, 1.0), 0.0);
+        // track 相机 ×7：近/远界一起放大。
+        assert_eq!(distance_gain(30.0, 7.0), 1.0);
+        assert!(distance_gain(60.0, 7.0) > 0.6);
+    }
+
+    #[test]
+    fn spatial_state_measures_distance() {
+        let spatial = SpatialState {
+            car_position: [0.0, 0.0, 0.0],
+            listener_position: [0.0, 0.0, 30.0],
+            distance_scale: 1.0,
+        };
+        assert!((spatial.distance() - 30.0).abs() < 1e-3);
+        assert!((spatial.gain() - 0.2).abs() < 1e-3);
     }
 }

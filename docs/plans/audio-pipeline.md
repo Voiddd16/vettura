@@ -67,7 +67,9 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
       判的是轮胎载荷，才需要 `tyre_load`。
 - [ ] **风噪由 `air_pressure` 驱动**（官方 v1.9：AP<1 = 尾流），速度只做底噪；
       `wind_draft` 采样走尾流判定而不是被 `draft→Ignored` 吃掉。
-- [ ] **打滑由 `tyre_load` 的 `ENTRY_POINT` 判定**，`slip` 保留为兜底。
+- [x] **打滑由 `tyre_load` 的 `ENTRY_POINT` 判定**，`slip` 保留为兜底：
+      `VehicleBody::tyre_load_norm()`（`wheel_load ÷ (mass·g/4)`）→ `VehicleParams.tyre_load`
+      → 音频门控 `(load − entry)/(1 − entry)`；世界模式在 `WorldBody::spawn` 里写入静态载荷。
 - [ ] 换挡"机械咔"与过渡层分轨：`gear_*` 一次性（193 ms 纯低频）与
       `upsh*`/`dwsh*` 层（5400–9000 换挡摩擦）各管一段，音量比例按实测对齐。
 
@@ -112,9 +114,11 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 
 ### P3 空间与总线
 
-- [ ] `engine_ext` 距离衰减 **6 m → 350 m**，track / free 相机整体 ×7（42 / 2450 m）；
-      需要把车声改成"每车一个 3D emitter + ChannelGroup"，现在是单条非空间化总线。
-- [ ] 多车时按距离分总线，避免 AI 车全用同一套采样同时满音量。
+- [x] `engine_ext` 距离衰减 **6 m → 350 m**，`SpatialState.distance_scale` 对应
+      track / free 相机的 ×7；衰减乘在车辆总线上，`drive.gd` 每帧传车/机位坐标。
+- [ ] **多车音源**：现在只有玩家车有声（`AudioEngine` 只有一个 `FallbackAudio`）。
+      要做的话：每车一个 `ChannelGroup` + 一套 `FallbackAudio`，共享 `System`，
+      按距离排序并限制同时发声的车数（官方默认 23 辆 AI 时 FMOD 占 ~15–24% CPU）。
 - [ ] 车内视角切换时同时切 `set_view` 与低通（隔音感），现在只切层。
 
 ### P4 可选：官方 Studio 事件 backend（实验）

@@ -165,6 +165,9 @@ pub struct VehicleBody {
     last_coolant_c: f32,
     last_oil_c: f32,
     last_steer: f32,
+    /// 静态单角载荷（N）：`mass·g/4`，用来把 `wheel_load` 归一化成
+    /// `sounds.ini [SKIDS] ENTRY_POINT` 那个 0..1 的载荷量。
+    static_wheel_load_n: f32,
     /// 断油转速（来自车辆 spec），HUD 转速条的红线位置。
     #[init(val = 8000.0)]
     redline_rpm: f32,
@@ -489,6 +492,23 @@ impl VehicleBody {
         self.wheel_state(index).map_or(0.0, |wheel| wheel.load_n)
     }
 
+    /// 归一化轮胎载荷：四个轮子里最大的 `load_n` ÷ 静态单角载荷。
+    ///
+    /// 官方 `sounds.ini` 的 `[SKIDS] ENTRY_POINT`（如 0.45）判的就是这个量；
+    /// 拿不到 spec（未初始化 / 世界模式还没有 spec）时返回 `0`，音频侧会退回
+    /// slip 判定。
+    #[func]
+    pub fn tyre_load_norm(&self) -> f32 {
+        if self.static_wheel_load_n <= 1.0 {
+            return 0.0;
+        }
+        let peak = (0..4)
+            .filter_map(|index| self.wheel_state(index))
+            .map(|wheel| wheel.load_n)
+            .fold(0.0_f32, f32::max);
+        (peak / self.static_wheel_load_n).clamp(0.0, 4.0)
+    }
+
     /// 车目录；世界模式由 `WorldBody` 在生成时写入，独立模式由 `setup_from_car*` 写入。
     #[func]
     pub fn car_path(&self) -> GString {
@@ -657,6 +677,11 @@ impl VehicleBody {
 // 内部实现：这些方法不给 GDScript，只给同 crate 的 `WorldBody` 用。
 // ---------------------------------------------------------------------------
 impl VehicleBody {
+    /// 世界模式由 `WorldBody` 在生成时写入静态单角载荷（`mass·g/4`）。
+    pub(crate) fn set_static_wheel_load_n(&mut self, load: f32) {
+        self.static_wheel_load_n = load;
+    }
+
     /// 把当前节点切换到世界模式，登记 `WorldBody` 分配的车辆句柄。
     pub(crate) fn attach_to_world(&mut self, handle: VehicleHandle) {
         self.mode = VehicleMode::World { handle };
@@ -782,6 +807,7 @@ impl VehicleBody {
     }
 
     fn setup_jolt_with_spec(&mut self, spec: vettura_physics::VehicleSpec) -> bool {
+        self.static_wheel_load_n = (spec.mass_kg * 9.81 / 4.0).max(1.0);
         let pose = self.current_pose();
         let backend = match JoltBackend::try_new(spec) {
             Ok(backend) => backend,

@@ -121,6 +121,7 @@ fn main() {
                 speed: lerp(segment.speed),
                 gear: segment.gear,
                 slip: segment.slip,
+                tyre_load: 0.0,
                 turbo_bar: segment.turbo,
             });
             engine.update().expect("update");

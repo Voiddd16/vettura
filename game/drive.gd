@@ -689,7 +689,13 @@ func _update_audio() -> void:
 	var load := clampf(_throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))),
 			0.0, 1.0)
 	_audio.set_vehicle_state(rpm, _throttle, load, _car.speed_kmh(),
-			_car.gear(), _car.max_wheel_slip_angle(), _car.turbo_bar())
+			_car.gear(), _car.max_wheel_slip_angle(), _car.tyre_load_norm(),
+			_car.turbo_bar())
+	# 距离衰减（官方 engine_ext 6→350 m）。座舱机位基本贴着车，外部机位离车 ~10 m，
+	# 所以外部机位把距离范围放大 2 倍，保持和改造前一样的近场响度；将来加 TV/自由
+	# 相机时传 7.0（官方 DISTANCE_SCALE=7）。
+	var near_scale := 1.0 if _camera_mode == CAMERA_COCKPIT else 2.0
+	_audio.set_spatial(_car.global_position, _camera.global_position, near_scale)
 	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
 		_audio.step_audio()
 

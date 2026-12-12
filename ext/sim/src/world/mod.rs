@@ -1914,6 +1914,8 @@ impl WorldBody {
         let optimal_tyre_c = spec.tyres.thermal.optimal_c;
         // 车身半宽：赛会的并排/接触判定按真实车宽，而不是写死 1 m。
         let body_half_width = spec.chassis_half_extents().0;
+        // 静态单角载荷：`wheel_load` 要靠它归一化成 `[SKIDS] ENTRY_POINT` 的 0..1。
+        let static_wheel_load_n = (spec.mass_kg * 9.81 / 4.0).max(1.0);
         let handle = {
             let world = self.world.as_mut()?;
             match world.add_vehicle(spec, pose) {
@@ -1926,6 +1928,7 @@ impl WorldBody {
         };
 
         let mut body = VehicleBody::new_alloc();
+        body.bind_mut().set_static_wheel_load_n(static_wheel_load_n);
         body.set_position(Vector3::new(
             pose.position.x,
             pose.position.y,

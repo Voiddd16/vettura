@@ -69,6 +69,8 @@ pub(super) struct FmodEngine {
     system: System,
     /// 车辆总线：所有采样先挂到这里（带 2.0 倍增益），再进 master limiter。
     group: ChannelGroup,
+    /// 车 / 听者位置，每帧算一次距离增益。
+    spatial: super::SpatialState,
     /// 限幅器挂在 **master** 上：挂在车辆总线上会被 group 音量（×2.0 = +6 dB）
     /// 抬回来，峰值直接顶到 0 dBFS（实测 992 拉转时整段削波）。
     limiter: Dsp,
@@ -402,6 +404,7 @@ impl FmodEngine {
         Ok(Self {
             system,
             group,
+            spatial: super::SpatialState::default(),
             limiter,
             master,
             manifest: None,
@@ -435,6 +438,10 @@ impl FmodEngine {
         self.cockpit = cockpit;
     }
 
+    pub(super) fn set_spatial(&mut self, spatial: super::SpatialState) {
+        self.spatial = spatial;
+    }
+
     pub(super) fn set_vehicle_state(&mut self, params: VehicleParams) {
         self.params = params;
     }
@@ -442,8 +449,11 @@ impl FmodEngine {
     /// 把车辆状态应用到混音并推进 FMOD。每帧调用一次，参数只在这里消费：
     /// 之前由 `set_vehicle_parameters` 逐次调用会让 rpm 平滑被重复执行。
     pub(super) fn update(&mut self, sound: &crate::sound::SoundConfig) -> Result<()> {
+        // 距离增益乘在车辆总线上：分层混音都在这条总线里，一处生效。
+        let gain = self.spatial.gain();
+        let _ = self.group.set_volume(MASTER_GAIN * gain);
         if let Some(fallback) = self.fallback.as_mut() {
-            fallback.update(&self.system, self.cockpit, self.params, sound);
+            fallback.update(&self.system, self.cockpit, self.params, sound, gain);
         }
         self.system.update().map_err(fmod_error)
     }
@@ -727,6 +737,7 @@ impl FallbackAudio {
         cockpit: bool,
         params: VehicleParams,
         sound: &crate::sound::SoundConfig,
+        _distance_gain: f32,
     ) {
         let rpm_target = params.rpm.max(0.0);
         let rpm = match self.last_rpm {
@@ -819,9 +830,17 @@ impl FallbackAudio {
             apply(tyre.channel, Some(pitch), volume);
         }
         if let Some(skid) = &self.skid {
-            // 官方 `ENTRY_POINT` 判的是**轮胎载荷**，我们手上只有 slip，语义不同；
-            // 这里只取 `MIX_VOLUME` 做电平、`PITCH_BASE/GAIN` 做随速度变调。
             let slip_norm = ((slip - 0.05) / 0.30).clamp(0.0, 1.0);
+            // `[SKIDS] ENTRY_POINT` 判的是轮胎载荷：载荷不到阈值时打滑声不进来
+            // （空转的空轮不该啸叫）。调用方没给载荷（=0）就只用 slip。
+            let load_gate = if params.tyre_load > 0.0 {
+                ((params.tyre_load - sound.skid_entry_point)
+                    / (1.0 - sound.skid_entry_point).max(0.05))
+                .clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let slip_norm = slip_norm * load_gate;
             let pitch = sound.skid_pitch_base + sound.skid_pitch_gain * speed_norm;
             apply(
                 skid.channel,

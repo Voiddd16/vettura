@@ -212,6 +212,7 @@ impl FmodSystem {
         speed: f32,
         gear: i64,
         slip: f32,
+        tyre_load: f32,
         turbo_bar: f32,
     ) -> bool {
         let Some(engine) = self.engine.as_mut() else {
@@ -224,7 +225,24 @@ impl FmodSystem {
             speed,
             gear: gear as i32,
             slip,
+            tyre_load,
             turbo_bar,
+        });
+        true
+    }
+
+    /// 车 / 听者世界坐标与距离缩放（每帧调用）。
+    ///
+    /// `distance_scale`：车内/近景 1.0，TV / free 相机 7.0（官方 `DISTANCE_SCALE`）。
+    #[func]
+    pub fn set_spatial(&mut self, car: Vector3, listener: Vector3, distance_scale: f32) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        engine.set_spatial(vettura_audio::SpatialState {
+            car_position: [car.x, car.y, car.z],
+            listener_position: [listener.x, listener.y, listener.z],
+            distance_scale,
         });
         true
     }
