@@ -1,13 +1,8 @@
 //! 周末状态机：按清单推进，负责发车格、分段收窄和跨会话结果。
 //!
-//! 这个模块**不跑比赛**——它只回答三个问题：
-//!
-//! 1. 现在该跑哪一节、用什么配置（[`Weekend::begin`]）；
-//! 2. 这一节跑完了，接下来是什么（[`Weekend::finish`]）；
-//! 3. 这一节的发车格是谁（由 `begin` 一并给出）。
-//!
-//! 真正的判罚在 `vettura-race-control` 里。两边共享同一个 `SessionKind`，
-//! 所以「排位删圈、正赛罚时」这条规则不用在这里重复一遍。
+//! 本模块不跑比赛，只回答三件事：该跑哪一节及配置（[`Weekend::begin`]）、
+//! 跑完后去哪（[`Weekend::finish`]）、发车格是谁（随 `begin` 给出）。
+//! 判罚在 `vettura-race-control`，两边共享 `SessionKind`，无需在这里重复规则。
 
 use vettura_race_control::{CarId, RaceView, SessionConfig, SessionKind};
 
@@ -118,11 +113,9 @@ pub enum Progress {
 impl Weekend {
     /// 用一份清单和参赛名单开工。
     ///
-    /// 参赛名单是**报名顺序**，也是第一节的默认发车格；之后就由各节的
-    /// `grid` 决定。
-    ///
-    /// 分段里的 `advance` 是**上限**：4 台车跑一份写着「前 15 进 Q2」的 F1 清单
-    /// 时，所有人晋级，而不是直接报错——小场次不该被大场次的清单挡住。
+    /// 参赛名单是报名顺序，也是第一节的默认发车格；之后由各节的 `grid` 决定。
+    /// 分段 `advance` 是上限：4 台车跑「前 15 进 Q2」的 F1 清单时全部晋级，
+    /// 不报错——小场次不该被大场次的清单挡住。
     pub fn new(plan: WeekendPlan, entries: Vec<CarId>) -> Result<Self, WeekendError> {
         plan.validate()?;
         if entries.is_empty() {
@@ -207,8 +200,7 @@ impl Weekend {
 
     /// 开始当前节或当前段。
     ///
-    /// 可以重复调用：同一个「段之间」的状态下多调一次只会重新给出同一份配置，
-    /// 不会重复推进——这样调用方重连或重试时不会把流程搞乱。
+    /// 可重复调用：同一状态下重入只返回同一份配置，不重复推进，重连/重试不会搞乱流程。
     pub fn begin(&mut self) -> Result<SessionSetup, WeekendError> {
         if self.is_complete() {
             return Err(WeekendError::AlreadyComplete);
@@ -469,12 +461,9 @@ impl Weekend {
     }
 }
 
-/// 把分段结果合并成一份完整榜单。
-///
-/// 排位赛的规则是「后面一段排前面」：Q3 的 10 台占 1-10，Q2 淘汰的 5 台按 Q2
-/// 成绩占 11-15，Q1 淘汰的占 16-20。所以从最后一段往前扫，已经出现过的车跳过。
-///
-/// 单段会话直接返回原结果——不复制一遍，避免 `position` 被无意义地重排。
+/// 把分段结果合并成完整榜单：排位赛后段排在前面（Q3 占 1-10，Q2 淘汰者按 Q2
+/// 成绩占 11-15，Q1 淘汰者占 16-20），故从最后一段往前扫并跳过已出现的车。
+/// 单段直接返回原结果，避免无意义地重排 `position`。
 pub(crate) fn merge_segments(history: &[SessionOutcome]) -> SessionOutcome {
     if history.len() == 1 {
         return history[0].clone();

@@ -1,9 +1,6 @@
 //! 自定义赛规包：`<根>/config/rulesets/<id>/`。
 //!
-//! # 一个赛规 = 一个文件夹
-//!
-//! 完整赛规不只是 `.toml`：判定逻辑可能带 Lua 脚本（第三方赛事要写"我们没想到的
-//! 判定"时，声明式表达不出来）。所以**目录才是单位**：
+//! 完整赛规以目录为单位：声明式部分在 `ruleset.toml`，带状态的判定逻辑放 Lua 脚本。
 //!
 //! ```text
 //! config/rulesets/<id>/
@@ -11,22 +8,12 @@
 //!     *.lua             ← 脚本部分（可选；放根目录或 scripts/ 下都认）
 //! ```
 //!
-//! 目录名就是赛规 id，必须与 `ruleset.toml` 里声明的 `id` 一致——不一致时下拉
-//! 显示 A、实际跑的是 B，这种错最难查。
-//!
-//! # 脚本怎么进来
-//!
-//! 包里的 `.lua` 会被读出来挂到 `RuleSet::scripts`（相对路径 → 源码）。**它们
-//! 参与摘要**：改一个字节，摘要就变，联机握手直接拒绝——这是"两份不同的规则
-//! 不该被当成同一份"的唯一保障。
-//!
-//! 脚本的沙箱、指令预算、确定性由 `vettura_race_control::ScriptHost` 负责，这里
-//! 只做文件 IO，不碰求值。
-//!
-//! # 兼容
-//!
-//! 摊平的 `config/rulesets/<id>.toml` 仍然认（只想改阈值的人不必建目录），
-//! 老位置 `user://rulesets/*.toml` 只读兼容。
+//! 目录名就是赛规 id，必须与 `ruleset.toml` 里的 `id` 一致，否则下拉显示 A、
+//! 实际跑的是 B。
+//! 包内 `.lua` 挂到 `RuleSet::scripts`（相对路径 → 源码）并参与摘要：改一个字节
+//! 摘要就变，联机握手直接拒绝，避免两份不同规则被当成同一份。沙箱、指令预算与
+//! 确定性由 `vettura_race_control::ScriptHost` 负责，这里只做文件 IO。
+//! 兼容摊平的 `config/rulesets/<id>.toml` 与老位置 `user://rulesets/*.toml`（只读）。
 
 use std::path::{Path, PathBuf};
 
@@ -43,7 +30,7 @@ const LEGACY_RULESET_DIR: &str = "user://rulesets";
 /// 包内清单的标准文件名。没有它时接受"目录里唯一的那一个 `.toml`"。
 const MANIFEST_NAME: &str = "ruleset.toml";
 
-/// 脚本子目录（`scripts/`）。放包根目录也认——两种都见过，没必要强迫。
+/// 脚本子目录（`scripts/`）；放包根目录也认。
 const SCRIPTS_SUBDIR: &str = "scripts";
 
 /// 一个自定义赛规包。`scripts` 是包内 `.lua` 的相对路径（已排序）；

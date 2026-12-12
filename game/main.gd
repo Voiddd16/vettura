@@ -1,14 +1,9 @@
 extends Node3D
-## 车辆预览 / 驾驶页：**默认车辆模型浮空预览**。
-##
-## 这一页只做视觉与交互，不接入赛道物理：
-##
-## - `AcCar` 打开默认 AC 车目录并实例化主模型（`vettura-native` 负责）；
-## - 模型挂在 `CarPivot` 下、抬高，形成“浮空状态”，并缓慢自转方便观察；
-## - 左半屏触摸 = 刹车，右半屏触摸 = 油门（真实多点触摸；桌面上点击/拖拽也生效）；
-## - 桌面键盘：`W`/`↑` 油门、`S`/`↓` 刹车、`C` 循环切换视角；
-## - 右上角按钮循环切换相机视角：车后 / 驾驶位 / 绕车 / 前机盖；
-## - 油门/刹车会体现在车轮滚动与左上角 HUD 上，方便确认输入真的进来了。
+## 车辆预览页：默认车辆模型浮空预览，只做视觉与交互，不接入赛道物理。
+## `AcCar` 打开默认 AC 车目录实例化主模型（`vettura-native` 负责），挂在 `CarPivot` 下抬高并缓慢自转。
+## 左半屏触摸 = 刹车、右半屏 = 油门（多点触摸，桌面点击/拖拽也生效）；桌面 `W`/`↑` 油门、
+## `S`/`↓` 刹车、`C` 切视角；右上角按钮循环车后/驾驶位/绕车/前机盖。
+## 油门/刹车体现在车轮滚动与 HUD 上，方便确认输入进来。
 
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
 
@@ -205,9 +200,8 @@ func _load_default_car() -> void:
 		if not cars.is_empty():
 			path = cars[0].path
 
-	# `test/` 是本地大体积资源，不入库（见 README）。缺资产时降级成警告并跳过
-	# 加载：预览页、其它冒烟场景和 `--install-android-build-template` 之类的
-	# 工程级命令都不该因为一台没下载的车把控制台刷成一片 ERROR。
+	# `test/` 大体积资源不入库（见 README）。缺资产时警告并跳过加载，
+	# 冒烟场景/工程级命令不该因一台没下载的车刷屏 ERROR。
 	if not DirAccess.dir_exists_absolute(path):
 		Log.ui_warn("[visual] 默认车目录不存在，跳过模型加载：%s\n" % path
 				+ "（把车放进模组目录里的 mods/，或用左上角「导入车模」直接选一个）")

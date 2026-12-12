@@ -209,10 +209,9 @@ pub fn layout(data: &[u8]) -> Result<DdsLayout, DdsError> {
 
 /// 把 DDS 的 mip 级数砍到“只有基础层”（`dwMipMapCount = 1`）。
 ///
-/// **为什么需要**：Godot 的 `Image::load_dds_from_buffer` 对 mip 链非常严格，
-/// 只要头部声明了 mip 就要求完整的 1x1 链；KN5 的导出器经常裁剪到 2x2 就停止
-/// （例如 F1 2008 试样里的 `flat_nm.dds`），于是整张贴图被拒绝、返回空图。
-/// 实测“只有基础层”是唯一被稳定接受的写法，剩下的 mip 交给 Godot 自己生成。
+/// Godot 的 `Image::load_dds_from_buffer` 要求声明 mip 的 DDS 带完整 1x1 链，
+/// KN5 导出器常裁到 2x2 就停（如 F1 2008 的 `flat_nm.dds`），整张贴图会被拒绝；
+/// 实测只有基础层稳定可用，其余 mip 交给 Godot 生成。
 ///
 /// 返回的字节序列只在头部改写 mip 级数并清掉相关标志；像素数据原样保留。
 /// 本来就没有多级 mip 的文件返回 `None`。
@@ -237,13 +236,12 @@ pub fn strip_mip_levels(data: &[u8]) -> Option<Vec<u8>> {
 /// 修正“flags 没声明 `DDSD_PITCH` / `DDSD_LINEARSIZE`，但 `dwPitchOrLinearSize`
 /// 却是非零值”的自相矛盾 DDS 头。
 ///
-/// **为什么需要**：部分导出器写出的头只有 `CAPS|HEIGHT|WIDTH|PIXELFORMAT|
-/// MIPMAPCOUNT`（`0x21007`），既没有 PITCH 也没有 LINEARSIZE，却在第 20 字节
-/// 留了个值。Godot 的 DDS 加载器对这种不一致直接拒绝——“DDS header flags
-/// specify that no linear size will be given … but a non-zero linear size value
-/// is present”——整张贴图拿不到（Daytona 赛道 274 张贴图里有 42 张这样，
-/// 看台/人群因此全黑）。把字段清零即可让头自洽；实测清零后 Godot 能正常
-/// 加载、解压并重建 mip。本来就没有该 flag 或值为 0 的文件返回 `None`。
+/// 部分导出器写出的头只有 `CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT`（`0x21007`），
+/// 既没有 PITCH 也没有 LINEARSIZE，却在第 20 字节留了值；Godot 加载器拒绝这种
+/// 不一致（“DDS header flags specify that no linear size will be given … but a
+/// non-zero linear size value is present”），整张贴图拿不到（Daytona 赛道 274 张
+/// 里 42 张如此，看台/人群全黑）。清零字段即可让头自洽，实测 Godot 能正常加载、
+/// 解压并重建 mip。本来就没有该 flag 或值为 0 的文件返回 `None`。
 ///
 /// 需要改写时返回补丁后的字节（只动头部这 4 个字节，像素原样保留）。
 pub fn fix_orphan_pitch_value(data: &[u8]) -> Option<Vec<u8>> {

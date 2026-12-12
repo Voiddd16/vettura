@@ -1,13 +1,10 @@
 //! 赛制默认参数：按 `SessionKind` 给一套基线，清单只写覆盖项。
 //!
-//! 默认值取**现实赛事的 25%**（[`TIME_SCALE`]）：练习 60 min → 15 min，
-//! 排位 Q1/Q2/Q3 18/15/12 min → 4.5/3.75/3 min。这是单机游玩的节奏，
-//! 内置清单写的是全尺寸值，不受这里影响——只有清单没写时才用这些基线。
-//!
-//! 圈数不按 25% 硬除：赛道单圈长度差异巨大，固定圈数会让短赛道比赛过长、
-//! 长赛道过短。改用 [`laps_for`] 按目标时长反推，并留上下限。
-//!
-//! 联机时两端必须用同一份清单的显式 `laps`——各算各的会握手对不上。
+//! 默认值取现实赛事的 25%（[`TIME_SCALE`]）：练习 60 min → 15 min，排位
+//! Q1/Q2/Q3 18/15/12 min → 4.5/3.75/3 min。内置清单写全尺寸值，这些基线
+//! 只在清单未写时生效。圈数不能按 25% 硬除（赛道长度差异大），改由
+//! [`laps_for`] 按目标时长反推并留上下限。联机两端必须用同一份清单的显式
+//! `laps`，各算各的会握手对不上。
 
 use serde::{Deserialize, Serialize};
 use vettura_race_control::{SessionClass, SessionKind};
@@ -87,9 +84,7 @@ const PRACTICE_S: u32 = 900;
 const QUALIFYING_SEGMENTS: &[u32] = &[270, 225, 180];
 const SPRINT_QUALIFYING_SEGMENTS: &[u32] = &[180, 150, 120];
 
-/// 按赛制取默认档。
-///
-/// 19 种赛制先归到四个口径的默认档；同一档里再按具体赛制微调
+/// 按赛制取默认档：19 种赛制先归到四个口径，再按具体赛制微调
 /// （冲刺排位与常规排位段数相同但时长不同）。
 pub fn format_for(kind: SessionKind) -> SessionFormat {
     match kind {
@@ -154,13 +149,9 @@ pub fn min_laps(kind: SessionKind) -> u32 {
     }
 }
 
-/// 按目标时长反推圈数。
-///
-/// `lap_time_s` 是单圈时间：来自 probe 统计或上次练习；没有时用赛道 AI 线
-/// 长度除以经验速度估算（调用方负责）。`target_s` 是目标比赛时长。
-///
-/// 结果 clamp 在 `min_laps(kind)..=max_laps`：`max_laps` 传现实赛事的圈数，
-/// 防止估算出的圈数超过原赛制。
+/// 按目标时长反推圈数。`lap_time_s` 来自 probe 统计或上次练习；没有时由
+/// 调用方用赛道 AI 线长度除以经验速度估算。`target_s` 是目标比赛时长。
+/// 结果 clamp 在 `min_laps(kind)..=max_laps`，后者传现实圈数以防估算超标。
 pub fn laps_for(kind: SessionKind, lap_time_s: f32, target_s: u32, max_laps: u32) -> u32 {
     let lap = if lap_time_s.is_finite() && lap_time_s > 0.0 {
         lap_time_s

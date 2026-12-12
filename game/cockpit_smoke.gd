@@ -7,9 +7,8 @@ extends Node
 ##
 ## 期望最后一行 `[cockpit-smoke] PASS`，退出码 0。
 ##
-## 为什么合成节点树而不是拿真车测：真车模（保时捷 992 GT3R）只有 `TAG_0..6`
-## 与 `DISPLAY_*` 锚点，没有 `RPM_NEEDLE`——指针这条路在真车上永远测不到。
-## 这里把三类可动件都造出来，另外断言"没有可动件时安静降级"。
+## 合成节点树而非真车：真车模（保时捷 992 GT3R）只有 `TAG_0..6` 与 `DISPLAY_*` 锚点，
+## 没有 `RPM_NEEDLE`，指针这条路在真车上测不到。这里造出三类可动件，并断言「没有可动件时安静降级」。
 
 const DashInstruments := preload("res://game/cockpit/dash_instruments.gd")
 const DashLcd := preload("res://game/cockpit/dash_lcd.gd")
@@ -23,8 +22,7 @@ class FakeCar extends Node3D:
 
 
 var _ok := true
-## 执行过的断言数。脚本编译失败时 `new()` 直接抛错、一条断言都跑不到，
-## 只看 `_ok` 会打印出假的 PASS——所以最后还要校验这个数。
+## 执行过的断言数。脚本编译失败时 `new()` 抛错、一条断言都跑不到，只看 `_ok` 会假 PASS，故末尾校验此数。
 var _checks := 0
 
 

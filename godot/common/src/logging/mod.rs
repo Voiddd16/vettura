@@ -1,13 +1,8 @@
 //! 全系统日志：安装全局 `tracing` subscriber（环形缓冲 + 控制台 + 滚动文件）。
 //!
-//! # 边界（为什么住在 `vettura-godot`）
-//!
 //! 业务 crate（`kn5` / `acdata` / `physics` / `world` / `audio` / `assets`）只
-//! `use tracing::*` 发事件，**不依赖本模块**——它们是插件，"装 subscriber、落盘、
-//! 读 `user://log.cfg`"这些需要 Godot 的活全部集中在这里（唯一认识 Godot 的
-//! crate）。CLI 工具（`tools/`）不加载 GDExtension，各自打印即可，不走本模块。
-//!
-//! # 架构
+//! `use tracing::*` 发事件，不依赖本模块；装 subscriber、读 `user://log.cfg`、
+//! 落盘这些需要 Godot 的职责集中在这里。CLI 工具不加载 GDExtension，各自打印。
 //!
 //! ```text
 //! 业务 crate：use tracing::*（只依赖 workspace 的 tracing，不加其它依赖）
@@ -24,10 +19,8 @@
 //! / warn 聚合 / 全局状态与热重载、[`panic_hook`](panic_hook.rs) 崩溃转储、
 //! `VetturaLogger` 的 GDScript API 在 `ext/sim/src/logger.rs`（类必须住在扩展里）。
 //!
-//! # 配置
-//!
 //! `user://log.cfg`（Godot `ConfigFile` / INI 格式；环境变量 `VETTURA_LOG` /
-//! `RUST_LOG` 优先于它，见下）：
+//! `RUST_LOG` 优先，支持 per-target 覆盖）：
 //!
 //! ```ini
 //! [log]
@@ -42,27 +35,17 @@
 //! ring_capacity=4096    ; 环形缓冲条数（崩溃转储 / recent() 的数据源）
 //! ```
 //!
-//! 所有键都可省略，缺省值见 [`LogConfig::default`]。**级别类键
-//! （level / console_level / ring_capacity）支持热重载**：`on_main_loop_frame`
-//! 每 0.5s 比一次 mtime，变了就重读（`VetturaLogger.reload()` 可手动触发）；
-//! sink 结构（enabled / file / dir / rotate / max_files / console）在安装期
-//! 定死，变化需重启生效（热重载时只 warn）。
-//!
-//! 环境变量 `VETTURA_LOG`（或通用的 `RUST_LOG`）优先于配置文件，支持
-//! per-target 覆盖，例如：
+//! 键均可省略，缺省值见 [`LogConfig::default`]。level / console_level /
+//! ring_capacity 每 0.5s 比对 mtime 热重载；sink 结构键安装期定死，变化只 warn。
 //!
 //! ```bash
 //! VETTURA_LOG="info,vettura_world=debug,vettura_assets::track=trace" \
 //!   /path/to/Godot --headless --path . res://gdext/baseline.tscn
 //! ```
 //!
-//! # 为什么文件要非阻塞
-//!
-//! 物理循环 600 Hz，主循环等一次磁盘 IO 就可能掉帧。文件层经
-//! `tracing_appender::non_blocking` 走独立 writer 线程 + 有界队列（默认
-//! 128k 行后开始丢旧行），调用线程只做内存序列化。控制台层直接 `stdout`，
-//! Godot 编辑器 / headless 都能看见。崩溃安全不靠 flush：panic hook 在进程
-//! 死亡路径上同步写转储（ring 在内存 + hook 同步 IO），见 `panic_hook.rs`。
+//! 文件层经 `tracing_appender::non_blocking` 走独立 writer 线程 + 有界队列
+//! （默认 128k 行后丢旧行），避免 600 Hz 物理循环等磁盘 IO；崩溃安全靠 panic
+//! hook 同步写转储，不靠 flush。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -128,9 +111,9 @@ impl DirSource {
 
 /// 当前 dylib 对应的扩展名（`kn5` / `sim` / `audio` / `render`）。
 ///
-/// 为什么要记：四个扩展各自静态链接了一份本 crate，`seq` 计数器因此是**每扩展
-/// 独立**的，同一个 `core.log` 里会出现四个都从 1 开始的序列。把扩展名写进
-/// `seq` 字段（`seq=sim:41`）才能区分来源；跨扩展的先后看墙钟。
+/// 四个扩展各自静态链接了一份本 crate，`seq` 因此**每扩展独立**，同一个
+/// `core.log` 会出现四个都从 1 开始的序列；扩展名写进 `seq`（`seq=sim:41`）
+/// 才能区分来源，跨扩展先后看墙钟。
 static EXTENSION: OnceLock<String> = OnceLock::new();
 
 /// 本 dylib 的扩展名；未初始化时返回 `?`（单测路径）。
@@ -235,11 +218,7 @@ pub struct TargetConfig {
     pub level: Level,
 }
 
-/// flavor 硬闸改写了哪一项。
-///
-/// 记下来的理由很实际：志愿者明明写了 `enabled=false` 却在涨日志，没有这条
-/// 说明就只能猜；反过来，排查"为什么正式版没有日志"时也能一眼看出是配置生效、
-/// 不是代码坏了。
+/// flavor 硬闸改写了哪一项，便于区分配置生效与代码故障。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlavorOverride {
     pub key: String,
@@ -726,9 +705,8 @@ pub fn install(cfg: &LogConfig, native_dir: Option<&str>) -> InstallOutcome {
 
     // ---- 文件层：每个通道一份 appender + filter + gate。
     //
-    // 为什么不会重复落盘：`route()` 是全函数，一条事件的 target 只属于一个
-    // 通道，`ChannelFilter` 里的 `route(target) == channel` 天然互斥。这比
-    // "让 core 排除其它通道的前缀"稳得多——后者改个前缀顺序就会静默重复。
+    // `route()` 是全函数，一条 target 只属一个通道，`ChannelFilter` 天然互斥；
+    // 靠前缀排除会因顺序变化静默重复。
     let mut channel_layers = Vec::new();
     let mut channel_filters: Vec<(Channel, Arc<DynamicFilter>)> = Vec::new();
     let mut aggregators: Vec<Arc<WarnGate>> = Vec::new();
@@ -951,22 +929,16 @@ fn write_default_manifest(path: &str) {
 /// 一次运行一个目录：`<base>/<YYYY-MM-DD>_<pid>/`，并把旧的会话目录按
 /// `max_files` 修剪掉。
 ///
-/// 为什么不是所有进程共用一个目录：
-/// - 开发时同时开编辑器 + 导出包 + headless 冒烟是常态，两个进程追加同一个
-///   文件会交错，读起来像鬼打墙；
-/// - 一次运行的五个通道文件放在同一目录里，跨通道按 `seq` 对齐才有可能；
-/// - 「导出诊断包」正好就是打包这个目录，不用挑文件。
-///
-/// 目录名用「日期 + pid」而不是精确启动时刻：四个扩展各自初始化一次时钟，
-/// 毫秒级差异会让它们各建一个目录，把一次运行拆成四份。
+/// 一次运行一个目录：多进程共写同一文件会交错；五个通道同目录才能按 `seq`
+/// 对齐并整包导出。目录名用日期 + pid 而非启动时刻，避免四个扩展因毫秒差
+/// 各建目录，把一次运行拆成四份。
 ///
 /// `primary` 建不出来（典型：Android 上「所有文件访问」被撤销、或 SD 卡拔了）
 /// 就退到 `fallback`——日志宁可落在看不见的 `user://`，也不能因为权限问题直接
 /// 没有日志。
 /// 返回 `(会话目录, 是否退到了 fallback)`。
 ///
-/// 第二个返回值必须回传给调用方：banner 要报**实际生效**的目录。否则会出现
-/// "日志里写着 A 路径、文件其实在 B 路径"——这种自相矛盾的日志比没有更糟。
+/// 第二个返回值供 banner 报实际生效目录，避免头部路径与落盘位置不一致。
 fn prepare_session_dir(primary: &str, fallback: &str, keep: usize) -> (String, bool) {
     let name = clock::init().dir_name();
     // primary == fallback 时只试一次，别把同一个错误打两遍。

@@ -1,16 +1,9 @@
 extends RefCounted
-## 触屏踏板布局（驾驶页与冒烟共用）。
-##
-## 两种风格：
-##
-## - `buttons`：左右下角各一个圆形按钮，按住油门/刹车。屏幕其余区域留给转向滑杆
-##   与视角——这是本文件负责造的；
-## - `screens`：左右半屏整块可点。目标大、误触容错高，但会吃掉整块屏幕的触摸，
-##   而且看不出边界。半屏节点在 `drive.tscn` 里（`BrakeArea` / `ThrottleArea`），
-##   这里只负责把按钮清掉，由 `drive.gd` 按风格显隐。
-##
-## 两种风格的手感必须一致：都只是把值写进 `InputHub`，整形与合并仍在
-## `vettura-controls` 里，所以换布局不会换手感。
+## 触屏踏板布局（驾驶页与冒烟共用）。两种风格：
+## `buttons` = 左右下角圆按钮（其余区域留给转向滑杆/视角，由本文件造）；
+## `screens` = 左右半屏整块可点（目标大但吃掉整屏触摸、看不出边界，节点在 `drive.tscn` 的
+## `BrakeArea` / `ThrottleArea`，这里只清按钮，由 `drive.gd` 按风格显隐）。
+## 两风格手感一致：都只把值写进 `InputHub`，整形合并在 `vettura-controls`，换布局不换手感。
 
 const STYLE_BUTTONS := "buttons"
 const STYLE_SCREENS := "screens"
@@ -23,9 +16,8 @@ const NODE_NAME := "TouchPedals"
 const DIAMETER_RATIO := 0.22
 const DIAMETER_MIN := 96.0
 const DIAMETER_MAX := 160.0
-## 距屏幕边缘的基础距离（px）：给圆角留位置。真正用的是它与安全区边距取大，
-## 见 `build()` 的 `safe_insets`——iOS 底部手势条 / Android 手势导航条的 inset
-## 比这大，贴底 28px 会被系统吞掉触摸（Phase 16 的头号问题）。
+## 距屏边基础距离（px），实际与安全区边距取大（见 `build()` 的 `safe_insets`）。
+## iOS 底部手势条 / Android 导航条 inset 更大，贴底 28px 会被系统吞掉触摸。
 const MARGIN := 28.0
 ## 安全区边距之上再留的余量，别把按钮贴到手势条临界线上。
 const SAFE_GAP := 8.0

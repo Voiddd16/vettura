@@ -1,14 +1,9 @@
 extends Node
 ## 编译时内置资源：把资源落到真实文件系统，让 Rust 的 `std::fs` 也能读。
-##
-## 两种模式由 `scripts/build.py --bundle-compress auto|none` 决定，导出时
-## `addons/vettura_bundle/export_plugin.gd` 会注入 `res://bundled_runtime.json`：
-## - auto（压缩）：原始 bundled/ 被插件跳过，zip 作为 `res://bundled_payload.zip`
-##   进包，这里首次启动解压到 `user://mods/bundled/`；
-## - none（不压缩）：原始文件按平台裁剪后原样进包，这里只做逐文件拷贝，不解压。
-##
-## Android 上 Rust 读不了 APK 内的 `res://`，所以两种模式都要落到真实路径。
-## 没打内置资源的普通开发构建里三个来源都不存在，本节点直接跳过。
+## 模式由 `scripts/build.py --bundle-compress auto|none` 决定，导出时
+## `export_plugin.gd` 注入 `res://bundled_runtime.json`：auto = zip（`res://bundled_payload.zip`）
+## 首次启动解压到 `user://mods/bundled/`；none = 原始文件裁剪后原样进包，逐文件拷贝不解压。
+## Android 的 Rust 读不了 APK 内 `res://`，故两种都落真实路径；无内置资源的开发构建三来源皆无则跳过。
 
 signal bundled_ready(result: Dictionary)
 

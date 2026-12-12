@@ -319,10 +319,9 @@ fn finish_instance(
 /// 车身面板、看台、路面这些大块几何算出来是几百米到几公里，一律不裁 ——
 /// 那种裁剪会在晴天下肉眼可见地“凭空少一块”。
 ///
-/// 为什么用 visibility range 而不是 AC 的 `lod_out`：`lod_out` 是“切到下一级
-/// LOD”，我们只加载了一份几何，按它裁会让整块网格消失（Daytona 看台悬空就是
-/// 这么来的，见 `finish_instance` 末尾的注释）。这里的距离由几何尺寸推出，
-/// 只在小到手屏幕投影不足几像素时才触发。
+/// 用 visibility range 而不是 AC 的 `lod_out`：后者是“切到下一级 LOD”，
+/// 这里只加载一份几何，按它裁会让整块网格消失（Daytona 看台悬空，见
+/// `finish_instance`）。距离由几何尺寸推出，只在投影不足几像素时触发。
 fn apply_detail_cull(instance: &mut MeshInstance3D) {
     let px = detail_cull_px();
     if px <= 0.0 {
@@ -413,9 +412,9 @@ pub(crate) const LOD_MIN_INDICES: usize = 900;
 
 /// GDScript 侧写入的运行时开关（`ProjectSettings` 的 `vettura/mesh_lod`）。
 ///
-/// **为什么走 ProjectSettings 而不是进程内静态变量**：每个扩展各自链接一份
-/// 这份胶水库，`static` 是各 dylib 独立的 —— 在 `ext/kn5` 的类里置位，`ext/sim`
-/// 里的 `WorldBody` 读不到。`ProjectSettings` 属于引擎，所有扩展共享。
+/// 走 ProjectSettings 而不是进程内 `static`：每个扩展各自链接一份胶水库，
+/// `static` 在 dylib 间不共享，`ext/kn5` 置位后 `ext/sim` 读不到；
+/// `ProjectSettings` 属于引擎，所有扩展可见。
 pub const MESH_LOD_SETTING: &str = "vettura/mesh_lod";
 
 /// 是否为运行时构建的网格生成 LOD。

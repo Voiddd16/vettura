@@ -26,9 +26,8 @@ const WHEEL_NODES: [&str; 4] = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"];
 
 /// 换挡提示灯从断油转速的百分之多少开始逐个点亮。
 ///
-/// 座舱里的 LED 排（`TAG_0..7` / `SHIFT_LIGHT*`）需要知道"从哪开始亮"，
-/// 而这条信息只和这台车的断油转速有关，所以放在 Rust 侧一次算好，
-/// GDScript 只负责把 `shift_light` 映射到第几颗灯。
+/// 座舱 LED 排（`TAG_0..7` / `SHIFT_LIGHT*`）需要知道"从哪开始亮"；只与断油转速
+/// 有关，放在 Rust 侧一次算好，GDScript 只把 `shift_light` 映射到灯号。
 ///
 /// 0.70：与 HUD 换挡提示的起点（`tm_speed.gd` 的 `LED_START`）保持同一个值，
 /// 座舱灯排和 HUD 才不会一个早点亮一个晚点亮。
@@ -435,8 +434,8 @@ impl VehicleBody {
     /// 换挡提示灯的归一化位置 `0..1`（座舱仪表与 HUD 共用）。
     ///
     /// 从 `SHIFT_LIGHT_START_FRACTION × redline` 线性涨到 `redline`；到 1 之后
-    /// 由 [`shift_light_blink`](Self::shift_light_blink) 负责闪。放在 Rust 侧算
-    /// 是为了让座舱 LED 排和 HUD 的换挡提示读同一个数，不会各写一套阈值。
+    /// 由 [`shift_light_blink`](Self::shift_light_blink) 负责闪。Rust 侧计算让
+    /// 座舱 LED 与 HUD 共用同一阈值。
     #[func]
     pub fn shift_light(&self) -> f32 {
         let redline = self.redline_rpm;
@@ -455,11 +454,8 @@ impl VehicleBody {
         ((rpm - start) / span).clamp(0.0, 1.0)
     }
 
-    /// 转速已经到"该升挡了"：提示灯整排闪（而不是停在"全亮"）。
-    ///
-    /// 阈值取**升挡转速**的 97%，而不是红线：AI 在 7400 就换挡，等
-    /// `rpm >= redline × 0.985`（7880）永远不会发生，红灯等于不工作。
-    /// 97% 让灯在换挡点前约 220 rpm 开始闪，和真车一致。
+    /// 到"该升挡了"时提示灯整排闪（而非停在"全亮"）；阈值见
+    /// `SHIFT_LIGHT_BLINK_FRACTION`。
     #[func]
     pub fn shift_light_blink(&self) -> bool {
         let rpm = self.engine_rpm();

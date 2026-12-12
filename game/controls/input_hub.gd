@@ -1,37 +1,25 @@
 extends Node
-## 统一输入 / 反馈入口（autoload `InputHub`）。
-##
-## **场景只读这里，不直接读 `Input`。** 语义在 Rust（`vettura-controls`）：
-## 轴整形、多设备合并、换挡边沿去重、扭矩预算都在那边，GDScript 只做两件事——
-## 把设备原始值塞进 `ControlHub`，把算好的反馈交给硬件。
-##
-## 设备划分（按"一只手能同时操作的一组控制器"切，不是按物理设备切）：
-##
-## - `actions`：键盘 + 手柄，统一走 InputMap 动作（引擎已经帮我们合并了）；
-## - `phone`：触屏踏板 + 转向滑杆 + 体感倾斜。**必须合成一个设备**：
-##   手机玩家是一手油门、一手转向同时操作的，拆成两个设备会被
-##   "主控制器独占"规则互相打架（按住油门再动滑杆，油门就被判成 0 了）。
-##
-## 倾斜与滑杆的相加发生在**设备适配层**（这里），不是合并层：这是同一只手、
-## 同一台设备内部的叠加，与"两个控制器抢转向"是两回事。
-##
-## 扩展没编译时（`ControlHub` 类不存在）`available` 为 false，所有轴保持 0，
-## 场景照常启动——与 `drive.gd` 对 `WorldBody` 的处理一致。
+## 统一输入 / 反馈入口（autoload `InputHub`）。场景只读这里，不直接读 `Input`。
+## 语义在 Rust（`vettura-controls`）：轴整形、多设备合并、换挡边沿去重、扭矩预算都在那边；
+## GDScript 只把原始值塞进 `ControlHub`、把算好的反馈交给硬件。
+## 设备按「一只手能同时操作的一组控制器」划分（非物理设备）：`actions` = 键盘+手柄（走 InputMap），
+## `phone` = 触屏踏板 + 滑杆 + 体感，必须合成一个——一手油门一手转向，拆开会互相触发
+## 「主控制器独占」（按住油门再动滑杆，油门会被判 0）。倾斜与滑杆相加发生在设备适配层，
+## 与「两控制器抢转向」不同。
+## 扩展没编译时（`ControlHub` 不存在）`available` 为 false、轴保持 0，场景照常启动。
 
 ## 内置 profile 目录（随包分发的设备映射）。
 const PROFILE_DIR := "res://game/controls/profiles"
 const ORIGIN_BUILTIN := 1
 const ORIGIN_USER := 2
 
-## 虚拟设备的语义 id。真实手柄暂不作为独立设备接入（内置 profile 还没到设备级），
-## 它的轴已经通过 InputMap 进了 `actions`。
+## 虚拟设备语义 id。真实手柄不作独立设备（轴已通过 InputMap 进 `actions`）。
 const DEVICE_ACTIONS := 0
 const DEVICE_PHONE := 1
 
-## 内置 profile 一个都没读到时用的兜底（见 `FALLBACK_PROFILES`）。
-## 轴布局必须与 `_read_actions()` / `_read_phone()` 的写入顺序严格一致，
-## 所以它和 `profiles/*.toml` 是同一份契约的两处表达——**改一处必须同步另一处**，
-## `game/controls_smoke.gd` 会核对两边都还在。
+## 内置 profile 全未读到时的兜底（见 `FALLBACK_PROFILES`）。轴布局必须与
+## `_read_actions()` / `_read_phone()` 写入顺序严格一致，与 `profiles/*.toml` 是同一契约
+## 的两处表达——改一处必须同步另一处，`game/controls_smoke.gd` 会核对。
 const FALLBACK_PROFILES := """
 [[profile]]
 id = "virtual-actions"
@@ -199,10 +187,8 @@ func primary_device() -> int:
 	return _primary
 
 
-## 直接交给车辆的一整帧（`VehicleBody.apply_frame` 的入参）。
-##
-## 驾驶辅助（ABS/TC）是**玩家偏好**而不是设备输入，所以在这里覆盖一帧副本，
-## 不污染 `frame` 本身（HUD 与"设备医生"看到的是同一份原始语义）。
+## 交给车辆的一整帧（`VehicleBody.apply_frame` 入参）。ABS/TC 是玩家偏好非设备输入，
+## 故覆盖一帧副本，不污染 `frame` 本身（HUD 与「设备医生」看到的仍是原始语义）。
 func vehicle_frame(abs_on: bool, tc_on: bool) -> Dictionary:
 	var out := frame.duplicate()
 	out["abs"] = abs_on
@@ -268,10 +254,7 @@ func set_feedback(rack_torque: float, lanes: PackedFloat32Array, deadman := fals
 	_fb_deadman = deadman
 
 
-## 一次性震动脉冲（落地、碰撞、换挡冲击这类离散事件）。
-##
-## 它和连续反馈走同一条出口，所以"玩家调小了震动"能一次性生效，不会出现
-## 「连续反馈跟着设置走、事件脉冲却不听」的分裂。
+## 一次性震动脉冲（落地/碰撞/换挡冲击）。与连续反馈共用出口，「调小震动」对两者同时生效。
 func vibrate(duration_s := 0.18, weak := 0.35, strong := 0.55) -> void:
 	if not bool(GameSettings.get_value("input", "vibration", true)):
 		return
@@ -353,12 +336,9 @@ func _push_rumble(low: float, high: float) -> void:
 		Input.vibrate_handheld(120, clampf(maxf(next.x, next.y), 0.0, 1.0))
 
 
-## 载入内置 profile；一个都没读到就退到 `FALLBACK_PROFILES` 并**报错**。
-##
-## 这条路径以前是"目录打不开就 return"：不崩、不报错、也不说车为什么不动。
-## 而缺文件的典型成因是导出（`.toml` 不是资源，preset 的 `include_filter` 漏写），
-## 只在发行包里复现，编辑器里永远看不出来——正是最难查的那一类。
-## 现在改成：硬错误进日志 + 兜底保证可玩，`controls_smoke` 再把人叫醒。
+## 载入内置 profile；全未读到则退到 `FALLBACK_PROFILES` 并报错。
+## 缺文件多因导出漏写 `include_filter`（`.toml` 非资源，只在发行包复现），
+## 故硬错误进日志 + 兜底保证可玩，`controls_smoke` 再报警。
 func _load_builtin_profiles() -> void:
 	builtin_profile_count = 0
 	fallback_active = false
@@ -381,14 +361,12 @@ func _load_builtin_profiles() -> void:
 			builtin_profile_count += loaded
 
 	if builtin_profile_count > 0:
-		# 一条正向证据：这类失效此前只能靠"应该有的警告没出现"来判断，
-		# 排查时太弱。载入成功也说一句，出问题时一眼能对比。
+		# 载入成功也记一条，出问题时可对比。
 		Log.info("[controls] 内置 profile 载入 %d 份（%s）" % [builtin_profile_count, PROFILE_DIR])
 		return
 
-	# 一份都没有 = 两台虚拟设备都会拿到空 profile = 所有轴恒为 0。
-	# 菜单里手柄还能用（引擎自带的 ui_* 映射），一进比赛却完全不动，
-	# 玩家只会以为"这个游戏不支持我的手柄"。
+	# 一份都没有则两台虚拟设备都拿空 profile、所有轴恒为 0：菜单手柄能用（引擎 ui_* 映射），
+	# 一进比赛却不动，玩家会以为游戏不支持手柄。
 	Log.ui_error("[controls] 没读到任何内置 profile（%s）。改用兜底：导出包里可能缺 .toml，检查 export_presets 的 include_filter" % PROFILE_DIR)
 	fallback_active = true
 	builtin_profile_count = int(_hub.load_profiles(FALLBACK_PROFILES, ORIGIN_BUILTIN))

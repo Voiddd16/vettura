@@ -1,8 +1,7 @@
 extends RefCounted
-## HUD 共用数据层：把 WorldBody / VehicleBody 的遥测整理成各风格模块要的东西。
-##
-## 名次不读引擎内部状态，而是把每辆车投影到 `fast_lane.ai` 上得到 `0..1` 的
-## 进度，`圈数 + 进度` 就是排序键——单机 AI 对手和玩家用同一套规则。
+## HUD 共用数据层：把 WorldBody / VehicleBody 遥测整理成各风格模块要的东西。
+## 名次不读引擎内部状态：每辆车投影到 `fast_lane.ai` 得 `0..1` 进度，`圈数 + 进度` 作排序键，
+## 单机 AI 与玩家同规则。
 
 const CarState := preload("res://game/hud/shared/car_state.gd")
 

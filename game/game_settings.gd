@@ -1,16 +1,9 @@
 extends Node
-## 全局运行期设置：音频 / 画面 / 车库展示。
-##
-## 作为 `project.godot` 的 autoload 存在，窗口启动时读 `user://settings.cfg`，
-## 场景只通过 `GameSettings.get_value()` / `set_value()` 读写；任何改动都会
-## 立即应用（音量 / 全屏 / 缩放）并发出 `changed`，由当前场景更新自己的灯光、
-## 相机等**场景局部**表现。
-##
-## 设计取舍：
-## - 音频与显示设置属于引擎全局状态，放在 autoload 里只应用一次；
-## - 阴影开关需要改具体灯光节点，autoload 不遍历场景树，由监听方处理；
-## - 滑杆拖动会产生密集写入，`set_value()` 只改内存并发信号，`save()` 在弹窗
-##   关闭时落盘，避免每帧写磁盘。
+## 全局运行期设置：音频 / 画面 / 车库展示。作为 `project.godot` autoload，启动时读 `user://settings.cfg`，
+## 场景只经 `get_value()` / `set_value()` 读写；改动立即应用（音量/全屏/缩放）并发 `changed`，
+## 由场景更新自己的灯光/相机等局部表现。
+## 取舍：音频/显示属引擎全局状态，autoload 只应用一次；阴影需改具体灯光节点，autoload 不遍历场景树，
+## 交给监听方；滑杆密集写入时 `set_value()` 只改内存发信号，`save()` 在弹窗关闭时落盘。
 
 signal changed(section: String, key: String, value: Variant)
 
@@ -190,10 +183,8 @@ func set_skin_for_car(car_path: String, skin_id: String) -> void:
 	set_value("garage", "skins", map)
 
 
-## 恢复默认值（逐项 set，场景会收到完整通知）。
-##
-## `include_content = false` 时保留“当前选了哪台车/哪个车库”，只重置画质、
-## 音频与镜头参数——设置弹窗里的「恢复默认」不应该把用户的车库选择也清掉。
+## 恢复默认值（逐项 set，场景收到完整通知）。`include_content = false` 时保留当前车/车库，
+## 只重置画质/音频/镜头——弹窗的「恢复默认」不应清掉车库选择。
 func restore_defaults(include_content: bool = false) -> void:
 	for section: String in DEFAULTS:
 		for key: String in DEFAULTS[section]:
@@ -238,10 +229,9 @@ func _load() -> void:
 			and not config.has_section_key("video", "window_mode"):
 		_values["video"]["window_mode"] = WINDOW_FULLSCREEN \
 			if bool(config.get_value("video", "fullscreen")) else WINDOW_WINDOWED
-	# 体感模式（Phase 14）：老配置只有 gyro_steer_enabled / gyro_look_enabled 两个
-	# bool，没有 gyro_mode。**必须在 `_load` 里迁移**——`get_value()` 缺省会回落到
-	# DEFAULTS 的 "both"，放到调用点判断就永远拿不到"未写过"这个信息了。
-	# 都假=关、只转=转向、只看=视角、都真=叠加（默认落叠加，老用户手感不变）。
+	# 体感模式迁移：老配置只有 gyro_steer_enabled / gyro_look_enabled 两个 bool 没有 gyro_mode，
+	# 必须在 `_load` 里做——放到调用点时 `get_value()` 已回落到 DEFAULTS 的 "both"，拿不到「未写过」信息。
+	# 都假=关、只转=转向、只看=视角、都真=叠加（默认叠加，老用户手感不变）。
 	if not config.has_section_key("input", "gyro_mode"):
 		var steer_on := bool(_values["input"].get("gyro_steer_enabled", true))
 		var look_on := bool(_values["input"].get("gyro_look_enabled", true))
@@ -333,16 +323,14 @@ func _apply_window_mode(mode: int) -> void:
 			DisplayServer.window_set_position(position)
 		WINDOW_FULLSCREEN:
 			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
-			# macOS 的原生全屏会沿用进入前的窗口尺寸；如果窗口还是 1280×720，
-			# 全屏实际只放大一张 720p 画面（既糊又没有利用屏幕）。先把窗口
-			# 尺寸铺到当前屏幕，再进全屏，确保渲染目标就是屏幕分辨率。
+			# macOS 原生全屏沿用进入前的窗口尺寸：1280×720 的窗口全屏只会放大 720p 画面。
+			# 先把窗口铺满屏幕再进全屏，确保渲染目标是屏幕分辨率。
 			var screen := DisplayServer.window_get_current_screen()
 			DisplayServer.window_set_size(DisplayServer.screen_get_size(screen))
 			DisplayServer.window_set_position(DisplayServer.screen_get_position(screen))
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 		WINDOW_BORDERLESS:
-			# macOS 的原生全屏本来就没有标题栏；再叠 borderless 会被系统解释成
-			# “最大化 + 0x0 内容区”。直接走原生全屏，行为稳定。
+			# macOS 原生全屏本就无标题栏，再叠 borderless 会被解释成「最大化 + 0x0 内容区」，直接走原生全屏。
 			if OS.get_name() == "macOS":
 				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
 				var screen := DisplayServer.window_get_current_screen()
@@ -350,8 +338,7 @@ func _apply_window_mode(mode: int) -> void:
 				DisplayServer.window_set_position(DisplayServer.screen_get_position(screen))
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 				return
-			# 从全屏直接切无边框时，同一帧里“退出全屏 + 去边框”会被 macOS
-			# 解释成最大化；先回窗口，下一帧再进无边框。
+		# 从全屏直接切无边框，同帧「退出全屏 + 去边框」会被 macOS 当成最大化；先回窗口，下帧再进。
 			var current := DisplayServer.window_get_mode()
 			if current == DisplayServer.WINDOW_MODE_FULLSCREEN \
 					or current == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:

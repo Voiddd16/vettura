@@ -7,8 +7,8 @@
 //! 反馈：把扭矩请求与七轨触觉塞进来 → compose_feedback() 拿回转矩与双马达强度
 //! ```
 //!
-//! 轴整形、多设备合并规则、换挡边沿去重、扭矩预算全在 `vettura-controls` 里，
-//! 所以 GDScript 侧不可能各自发明一套手感逻辑。
+//! 轴整形、多设备合并、换挡边沿去重、扭矩预算全在 `vettura-controls`，
+//! GDScript 侧不另写手感逻辑。
 
 use godot::prelude::*;
 

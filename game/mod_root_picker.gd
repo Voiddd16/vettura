@@ -1,18 +1,10 @@
 extends Control
-## 模组根目录设置面板：**选目录一律交给系统选择器**，游戏里不再画目录列表。
-##
-## - Android：`ModRoots.pick_root()` 拉起 SAF 的「选择文件夹」界面，回的是
-##   `content://.../tree/primary%3Avettura`；`ModRoots.resolve_selected_path()`
-##   把它翻成 `/storage/emulated/0/vettura` 这种 Rust 读得懂的真实路径；
-## - 桌面：同一个调用走原生 NSOpenPanel / 系统对话框，直接就是绝对路径；
-## - 翻不出来（例如选到「下载」这类非存储卷）或文件夹不空时，这里只负责
-##   把 `ModRoots.describe()` 的原因显示出来，让玩家重选。
-##
-## Android 11+ 直读共享存储还要「所有文件访问」，没授权时先盖一层授权卡片——
-## 授权前点「选择文件夹」也只会白跑一趟。
-##
-## 校验规则见 `ModRoots.validate_root()`：必须是空文件夹（或已经是当前根目录、
-## 或里面只有 `mods/`），并且能真的写文件。
+## 模组根目录设置面板：选目录一律交给系统选择器，游戏里不画目录列表。
+## Android：`ModRoots.pick_root()` 拉起 SAF 选择文件夹，回 `content://.../tree/primary%3Avettura`，
+## `resolve_selected_path()` 翻成 `/storage/emulated/0/vettura` 给 Rust 读；桌面同一调用走原生对话框、
+## 直接是绝对路径。映射失败（如选到「下载」）或目录非空时，只显示 `ModRoots.describe()` 的原因让玩家重选。
+## Android 11+ 直读共享存储还要「所有文件访问」，未授权先盖授权卡片（否则点选择也白跑）。
+## 校验规则见 `ModRoots.validate_root()`：空文件夹（或当前根目录、或只含 `mods/`）且能写文件。
 
 signal root_selected(path: String)
 signal closed
@@ -35,8 +27,8 @@ const SafeArea := preload("res://game/safe_area.gd")
 @onready var _permission_status: Label = %PermissionStatus
 @onready var _self_check: Label = %SelfCheck
 
-## 从系统选择器切回前台后，等回调的兜底计时器：真机上如果系统没把结果交回来，
-## 至少要给玩家一句话，而不是永远停在「正在等待系统选择器…」。
+## 选择器切回前台后的兜底计时器：系统没回调时给玩家一句话，
+## 而非永远停在「正在等待系统选择器…」。
 var _watchdog: Timer
 ## 「去授权」之后盯着有没有真的跳走：跳走了就不弹提示，没跳走就退到应用详情页。
 var _grant_timer: Timer

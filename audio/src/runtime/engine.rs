@@ -1,18 +1,16 @@
 //! 真正的 FMOD 实现：Core API 直接播放 bank 内嵌的 FSB5 采样。
 //!
-//! 为什么不用 Studio 事件：AC 的 `.bank` 是 FEV/Designer 容器，`BUS ` 节点是
-//! FEV 自己的混音器，Studio runtime 看不到 `bus:/` 树（`Bank::getBusCount() == 0`），
-//! 事件 `start()` 之后实例会被销毁，永远没有声音。唯一能出声的路径是从 bank
-//! 里切出 FSB5、按角色分层、用 Core API 自己混音。
-//!
-//! 混音结构：
+//! AC1 用的是 FMOD Studio 1.08.12，车 `.bank` 是 Studio bank；但它只给车的人声数据，
+//! master bus 与路径表在 kunos 的 `common.bank` / `common.strings.bank` 里。缺这两个
+//! 文件时 `Bank::getBusCount() == 0`，事件 `start()` 后实例即销毁（`invalid handle`）。
+//! 所以唯一能自足的路径是切出 FSB5、按事件参数表分层、用 Core API 自己混音。
 //!
 //! ```text
 //! 每条采样 channel ──► ChannelGroup("vettura-car") ──► Limiter(-1 dB) ──► 输出
 //! ```
 //!
-//! 整个模块只在 build.rs 找到本地 SDK（`fmod_sdk_found`）时编译；没有 SDK 时
-//! [`super::AudioEngine`] 保留完整 API，但所有运行时操作返回 `NotLinked`。
+//! 仅当 build.rs 找到本地 SDK（`fmod_sdk_found`）时编译；否则
+//! [`super::AudioEngine`] 保留 API，运行时操作返回 `NotLinked`。
 
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -55,6 +53,13 @@ const BACKFIRE_VOLUME: f32 = 0.45;
 /// 物理正确（6 缸点火频率 ∝ 转速）；夹到 0.6 会把低转拉高一个八度以上。
 const ENGINE_PITCH_MIN: f32 = 0.32;
 const ENGINE_PITCH_MAX: f32 = 1.60;
+/// 回火窗口，取官方 `data/sounds.ini` 的 `[BACKFIRE]` 默认值：
+/// `MINRPM=3500` / `MAXRPM=15000` / `MAXGAS=0.4` / `TRIGGERGAS=0.8`。
+/// 含义是"油门先抬过 0.8，再掉到 0.4 以下，且转速在窗口内"才回火。
+const BACKFIRE_MIN_RPM: f32 = 3500.0;
+const BACKFIRE_MAX_RPM: f32 = 15000.0;
+const BACKFIRE_MAX_GAS: f32 = 0.4;
+const BACKFIRE_TRIGGER_GAS: f32 = 0.8;
 /// 换挡过渡层（`upsh*` / `dwsh*`）的发声窗口，按 60 Hz 帧计。
 const SHIFT_HOLD_FRAMES: u32 = 14;
 /// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
@@ -643,6 +648,17 @@ impl FallbackAudio {
             }
         }
 
+        // 换挡一次性音效优先取 `gear_ext` / `gear_int` 的 `state` 表：
+        // AC 的官方语义是 `state` 0 = 降挡、1 = 升挡（Audio Pipeline 1.9），
+        // 表里就是「0..0.5 → 降挡采样、0.5..1 → 升挡采样」。这样连"哪条是
+        // 升挡声"都不用看名字猜；名字规则只留给没有 state 表的老 bank。
+        if let Some((sheet_up, sheet_down)) = sheet_gear_pools(bank_bytes, manifest, &samples)
+            && (!sheet_up.is_empty() || !sheet_down.is_empty())
+        {
+            gear_up = sheet_up;
+            gear_down = sheet_down;
+        }
+
         // 交叉淡化按录制转速选相邻采样，必须先排序。
         for layer in [&mut engine_idle, &mut engine_on, &mut engine_off] {
             layer.sort_by(|a, b| a.reference_rpm.total_cmp(&b.reference_rpm));
@@ -834,8 +850,12 @@ impl FallbackAudio {
         self.last_gear = Some(params.gear);
         self.shift_hold = self.shift_hold.saturating_sub(1);
 
-        // 松油门时的高转回火。
-        if self.last_throttle > 0.35 && throttle < 0.10 && rpm > 5000.0 {
+        // 松油门回火：阈值照官方 sounds.ini 的默认值，不再用"0.35 → 0.10 且 rpm>5000"
+        // 这套拍脑袋的数（那套在 3500–5000 rpm 区间永远不响）。
+        if self.last_throttle > BACKFIRE_TRIGGER_GAS
+            && throttle < BACKFIRE_MAX_GAS
+            && (BACKFIRE_MIN_RPM..=BACKFIRE_MAX_RPM).contains(&rpm)
+        {
             let sounds = self.backfire.clone();
             self.play_one_shot(system, &sounds, BACKFIRE_VOLUME, 1.0, cockpit);
         }
@@ -1153,6 +1173,79 @@ fn start_loop_channel(system: &System, group: ChannelGroup, sound: Sound) -> Res
     channel.set_volume(0.0).map_err(fmod_error)?;
     channel.set_paused(false).map_err(fmod_error)?;
     Ok(channel)
+}
+
+/// 用 `gear_ext` / `gear_int` 的 `state` 表建换挡一次性音效池。
+///
+/// `state` 的官方语义（AC Audio Pipeline 1.9）：**0 = 降挡，1 = 升挡**。表里
+/// 每个条目带一段 `state` 区间，取区间中点判方向：`< 0.5` 归降挡。
+///
+/// 有一个坑：992 的 `gear_int` 把两个方向都指向 `gearup`（车内没有降挡录音，
+/// 是 mod 的数据缺口）。这种"两个方向同一批采样"的情况当作占位处理 —— 丢掉
+/// 车内那一份，座舱降挡就会退回车外那条 `geardnEXT`，而不是拿升挡声顶替。
+///
+/// 返回 `None` 表示这辆车没有 gear 事件 / 没有 state 表，调用方保留名字规则。
+fn sheet_gear_pools(
+    bank_bytes: &[u8],
+    manifest: &SoundManifest,
+    samples: &[FsbSample],
+) -> Option<(Vec<OneShot>, Vec<OneShot>)> {
+    let mut found_sheet = false;
+    let mut up: Vec<(bool, usize)> = Vec::new();
+    let mut down: Vec<(bool, usize)> = Vec::new();
+
+    for (event, in_cockpit) in [("gear_ext", false), ("gear_int", true)] {
+        let Some(guid) = manifest.event_guid_for_type(event) else {
+            continue;
+        };
+        for sheet in sheets_for_event(bank_bytes, guid) {
+            if sheet.parameter != "state" {
+                continue;
+            }
+            found_sheet = true;
+            for entry in sheet.entries {
+                if !samples.iter().any(|sample| sample.subsound == entry.subsound) {
+                    continue;
+                }
+                if (entry.start + entry.end) * 0.5 < 0.5 {
+                    down.push((in_cockpit, entry.subsound));
+                } else {
+                    up.push((in_cockpit, entry.subsound));
+                }
+            }
+        }
+    }
+
+    if !found_sheet {
+        return None;
+    }
+
+    // 车内两个方向是同一批采样 → 视为占位，丢掉车内的降挡。
+    let int_up: Vec<usize> = up.iter().filter(|(int, _)| *int).map(|(_, s)| *s).collect();
+    let int_down: Vec<usize> = down.iter().filter(|(int, _)| *int).map(|(_, s)| *s).collect();
+    if !int_down.is_empty() && int_down.iter().all(|subsound| int_up.contains(subsound)) {
+        down.retain(|(in_cockpit, _)| !in_cockpit);
+    }
+
+    let to_pool = |entries: &[(bool, usize)]| -> Vec<OneShot> {
+        entries
+            .iter()
+            .filter_map(|(in_cockpit, subsound)| {
+                samples
+                    .iter()
+                    .find(|sample| sample.subsound == *subsound)
+                    .map(|sample| OneShot {
+                        sound: sample.sound,
+                        view: if *in_cockpit {
+                            SampleView::Int
+                        } else {
+                            SampleView::Ext
+                        },
+                    })
+            })
+            .collect()
+    };
+    Some((to_pool(&up), to_pool(&down)))
 }
 
 /// 建两套事件层：车外 `engine_ext` 与车内 `engine_int`。

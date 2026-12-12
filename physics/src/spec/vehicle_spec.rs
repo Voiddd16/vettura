@@ -118,7 +118,7 @@ impl VehicleSpec {
     /// The inertia tensor and the Jolt collision hull read the same numbers, so
     /// a change of footprint stays consistent everywhere.
     pub fn chassis_half_extents(&self) -> (f32, f32, f32) {
-        // 注意 `half_h` 用的是下面的离地间隙常量，见它的文档。
+        // `half_h` 使用下面的离地间隙常量，取值依据见其文档。
         let half_w = self
             .wheels
             .iter()

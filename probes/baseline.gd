@@ -1,9 +1,8 @@
 extends Node3D
 ## 工程自带的最小可用性冒烟场景。
 ##
-## 它只回答一个问题：**主项目能不能通过 GDExtension 把一台真实 AC 车放到真实
-## AC 赛道上，并让 Jolt 真的把它推着走？** 因此故意不用 Input、相机、HUD，控制量
-## 直接写在脚本里，进程退出码就是验收结果。
+## 验收目标：通过 GDExtension 把真实 AC 车放到真实 AC 赛道上，并让 Jolt 推着走。
+## 故意不用 Input、相机、HUD，控制量直接写在脚本里，退出码即结果。
 ##
 ## 用法（macOS；Godot 4.7）：
 ##
@@ -23,7 +22,7 @@ const TRACK_LAYOUT := "roadcourse"
 ## 跑多少秒后收工。F1 从静止起步，20 秒足够拉开数百米；本场景不追求整圈。
 const RUN_S := 20.0
 
-## 全程开着 ABS / TC：这里验证“车能不能开”，不是把辅助关掉考验物理边界。
+## 全程开 ABS / TC：只验证车能被推动。
 const DRIVER_AIDS := [true, true]
 
 var _world: WorldBody

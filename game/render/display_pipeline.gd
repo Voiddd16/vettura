@@ -1,19 +1,12 @@
 extends Node
-## 显示管线：上采样、动态分辨率、可变着色率（VRS）与 XR 的统一入口。
-##
-## Godot 4.7 自带 FSR 1/2、MetalFX Spatial/Temporal、VRS 与 XR 的 Viewport
-## 属性；FSR 3.1 需要魔改引擎（见 `engine/README.md`）。本 autoload 把
-## “平台/后端/硬件能力探测”和“设置值 → Viewport 属性”的映射集中到一处，
-## `RenderQuality` 只负责环境/天空/后处理，不再直接改 `scaling_3d_*`。
-##
-## 设计取舍：
-## - 能力探测只在启动/手动 `refresh()` 时做，不在每帧查 ClassDB；
-## - FSR 3.1 优先认补丁新增的 `SCALING_3D_MODE_FSR3_1` 枚举，其次认
-##   `engine/mods/*/manifest.json` 声明的桥接 singleton；
-## - 不可用的上采样器不报错，按 `auto` 策略回退，并在日志里说明一次；
-## - 时域上采样下限：FSR2/FSR3.1/MetalFX Temporal 统一 0.67（Apple MetalFX
-##   示例的最小输入也是 720p 档），驱动给出更高下限时以驱动为准；
-## - 移动端默认原生分辨率，画面缩放仍由 `RainSystem` 的画质档位决定。
+## 显示管线：上采样、动态分辨率、VRS 与 XR 的统一入口。
+## Godot 4.7 自带 FSR 1/2、MetalFX、VRS、XR 的 Viewport 属性；FSR 3.1 需魔改引擎（见 `engine/README.md`）。
+## 本 autoload 集中「能力探测」与「设置值 → Viewport 属性」，`RenderQuality` 只管环境/天空/后处理。
+## 取舍：探测只在启动/手动 `refresh()` 做（不每帧查 ClassDB）；FSR3.1 优先认
+## `SCALING_3D_MODE_FSR3_1` 枚举，其次 `engine/mods/*/manifest.json` 的桥接 singleton；
+## 不可用的上采样器按 `auto` 回退并记一次日志；时域上采样（FSR2/FSR3.1/MetalFX Temporal）
+## 下限统一 0.67（MetalFX 示例最小输入为 720p 档），驱动更高则以驱动为准；
+## 移动端默认原生，画面缩放仍由 `RainSystem` 画质档位决定。
 
 signal scale_changed(scale: float, fps: float)
 signal pipeline_changed(state: Dictionary)
@@ -62,11 +55,8 @@ const VRS_LABELS := {
 
 const ENGINE_MOD_ROOTS := ["res://engine/mods", "user://engine/mods"]
 
-## Apple MetalFX 示例推荐的纹理 LOD 偏置：
-##   bias = log2(render_width / target_width) - 1
-## 等价于 `log2(scaling_3d_scale) - 1`。Spatial 上采样不需要额外那一档，
-## 用 `log2(scale)` 即可。运行时写 `Viewport.texture_mipmap_bias`，不把
-## 一个固定值写死进 project.godot（窗口/全屏/动态分辨率都要变）。
+## MetalFX 示例推荐的纹理 LOD 偏置：temporal 用 `log2(scale) - 1`，spatial 用 `log2(scale)`。
+## 运行时写 `Viewport.texture_mipmap_bias`（窗口/全屏/动态比例都要变），不写死进 project.godot。
 const TEMPORAL_UPSCALERS := [UPSCALER_FSR2, UPSCALER_FSR31, UPSCALER_METALFX_TEMPORAL]
 const SPATIAL_UPSCALERS := [UPSCALER_FSR1, UPSCALER_METALFX_SPATIAL]
 
@@ -79,17 +69,13 @@ const DOWN_COOLDOWN_SECONDS := 1.5
 const UP_COOLDOWN_SECONDS := 3.0
 const DEFAULT_MIN_SCALE := 0.35
 const DEFAULT_MAX_SCALE := 1.0
-## 时域上采样（MetalFX Temporal / FSR2 / FSR3.1）的输入下限。
-## Apple MetalFX 示例把最小输入钳在 1280×720：1080p 时 = 0.67。0.5 的
-## 低分辨率历史缓冲即使 bias 拉满也会明显发糊，所以这里不再下探。
+## 时域上采样（MetalFX Temporal / FSR2 / FSR3.1）输入下限：MetalFX 示例钳在 1280×720
+## （1080p 时 = 0.67）。0.5 的历史缓冲即使 bias 拉满也发糊，故不再下探。
 const TEMPORAL_MIN_SCALE := 0.67
 
-## 相机远平面（米）。远平面之外的几何不进入视锥，由引擎直接剔除；
-## 碰撞体在 Jolt 的 static mesh 里，与相机的可视距离无关。
-##
-## 桌面 2500 m：纽北实测（M1 / 1280x720 / 追逐视角）从 4000 m 降到 2500 m，
-## 每帧三角形 6.3M → 4.4M、draw call 1500 → 1040，帧率约 48 → 58 fps；
-## 2.5 km 处雾已经遮住约 86% 的远景，看不出裁切。移动端再收到 1800 m。
+## 相机远平面（米）：之外几何不进视锥被剔除，碰撞在 Jolt 里不受影响。
+## 桌面 2500 m：纽北实测（M1 / 1280x720）从 4000 m 降下来，三角形 6.3M → 4.4M、
+## draw call 1500 → 1040、48 → 58 fps，2.5 km 处雾已遮住约 86% 远景，看不出裁切。移动端 1800 m。
 const VIEW_DISTANCE_DESKTOP_M := 2500.0
 const VIEW_DISTANCE_MOBILE_M := 1800.0
 
@@ -178,13 +164,11 @@ func apply_profile() -> void:
 		"requested_upscaler": String(GameSettings.get_value("video", "upscaler", UPSCALER_AUTO)),
 		"vrs": String(GameSettings.get_value("video", "vrs", VRS_AUTO)),
 		"render_scale": clampf(float(GameSettings.get_value("video", "render_scale", 1.0)), 0.5, 1.0),
-		# 移动端没有“窗口/全屏”之分，自适应开关直接生效。手机是全场最需要
-		# 动态分辨率的地方（tile GPU 对像素数近乎线性敏感），旧实现在这里
-		# 恒为 false，等于把唯一能救帧率的旋钮锁死了。
+		# 移动端无「窗口/全屏」之分，自适应直接生效：tile GPU 对像素数近乎线性敏感，
+		# 是全场最需要动态分辨率的地方（旧实现恒 false 等于锁死救帧率的旋钮）。
 		"dynamic": adaptive and (fullscreen or mobile),
 		"target_fps": float(GameSettings.get_value("video", "dynamic_target_fps", 0)),
-		# 移动端也由本 autoload 独占 `scaling_3d_scale`：RainSystem 的画质档位
-		# 通过 `set_scale_cap()` 只给上限，不再和这里抢同一个属性。
+		# 移动端也由本 autoload 独占 `scaling_3d_scale`：`RainSystem` 经 `set_scale_cap()` 只给上限。
 		"apply_scale": true,
 		"min_scale": RenderTier.min_scale() if mobile else DEFAULT_MIN_SCALE,
 		"max_scale": RenderTier.MOBILE_MAX_SCALE if mobile else DEFAULT_MAX_SCALE,
@@ -295,12 +279,9 @@ func _set_scale(value: float) -> void:
 	pipeline_changed.emit(state())
 
 
-## 供画质档位（雨/草的 tier）设置“3D 分辨率上限”。
-##
-## 动态分辨率开启时它成为上限（`_dynamic_max`），静态时它就是固定比例；
-## 任何时候都不低于平台下限，所以低端机永远不会被档位压到糊成一团。
-## 这是 `RainSystem` 唯一被允许碰分辨率的方式 —— 直接写
-## `viewport.scaling_3d_scale` 会在下一次帧率采样时被覆盖。
+## 供画质档位（雨/草 tier）设置「3D 分辨率上限」。动态时成为 `_dynamic_max`，静态时即固定比例，
+## 且不低于平台下限（低端机不会被压糊）。这是 `RainSystem` 唯一能碰分辨率的方式——
+## 直接写 `viewport.scaling_3d_scale` 会在下次帧率采样时被覆盖。
 func set_scale_cap(value: float) -> void:
 	var cap := clampf(value, 0.1, 1.0)
 	_base_scale = cap
@@ -323,11 +304,9 @@ func _apply_scale() -> void:
 	_apply_mipmap_bias()
 
 
-## 纹理 LOD 偏置：MetalFX/FSR 的输入是低分辨率，纹理仍按原分辨率 mip 采样会
-## 发糊。Apple 的推荐公式（WWDC22 10103）：
-##   temporal: log2(render_width / target_width) - 1
-##   spatial : log2(render_width / target_width)
-## 对 0.67 比例，temporal ≈ -1.58。这里按上采样器/动态比例实时更新。
+## 纹理 LOD 偏置：MetalFX/FSR 输入是低分辨率，纹理按原分辨率 mip 采样会发糊。
+## Apple 推荐公式（WWDC22 10103）：temporal = log2(比例) - 1，spatial = log2(比例)；
+## 0.67 比例时 temporal ≈ -1.58。按上采样器/动态比例实时更新。
 func _apply_mipmap_bias() -> void:
 	if _viewport == null:
 		return
@@ -346,9 +325,8 @@ func _apply_mipmap_bias() -> void:
 
 
 func _initial_adaptive_scale() -> float:
-	# 移动端按“像素预算”起手：目标宽度 1600 px，而不是按窗口宽度乘比例。
-	# 2160 px 宽的手机开局就是 0.74，第一帧就省下 45% 的像素；之后由
-	# 帧率反馈在 [min, 1.0] 之间调整。
+	# 移动端按像素预算起手：目标宽度 1600 px（不按窗口乘比例）。2160 px 手机开局 0.74、
+	# 第一帧省 45% 像素；之后由帧率反馈在 [min, 1.0] 调整。
 	if RenderTier.is_mobile():
 		var screen := DisplayServer.window_get_size()
 		var width := maxf(float(screen.x), 1.0)
@@ -438,11 +416,9 @@ func resolve_upscaler(requested: String) -> String:
 
 
 func _auto_upscaler(exclude: Array = []) -> String:
-	# 移动端默认**双线性**：官方 Resolution scaling 文档写明 FSR 1.0 / 2.2
-	# 只在 Forward+ 可用（Mobile 后端不支持），MetalFX 又只对 Metal 设备、
-	# 且需要在设置里显式选。动态分辨率在没有上采样器时依然有效 ——
-	# 引擎在 `scaling_3d_scale < 1` 时会自动加负的 mipmap bias，纹理细节
-	# 不会像纯缩放那样糊。用户想要更锐可以在设置里显式挑上采样器。
+	# 移动端默认双线性：FSR 1/2 只在 Forward+ 可用（Mobile 后端不支持），MetalFX 只对 Metal
+	# 且需显式选。无上采样器时动态分辨率仍有效——引擎在 `scaling_3d_scale < 1` 时自动加负 mipmap bias，
+	# 细节不会像纯缩放那样糊。要更锐可在设置里显式挑。
 	if RenderTier.is_mobile():
 		return UPSCALER_NATIVE
 	if not exclude.has(UPSCALER_FSR31) and _upscaler_available(UPSCALER_FSR31):
@@ -466,9 +442,8 @@ func _upscaler_available(id: String) -> bool:
 	return bool(up[id].get("available", false))
 
 
-## 补丁枚举或 manifest 桥接二选一；优先枚举，路径更短、跨平台更稳。
-## 桥接路径下由 `display_apply` 接管整条 upscale 链，本函数不写
-## `scaling_3d_mode`，避免和引擎侧的 FSR3.1 pass 双重放大。
+## 补丁枚举或 manifest 桥接二选一，优先枚举（路径短、跨平台稳）。
+## 桥接下由 `display_apply` 接管整条链，本函数不写 `scaling_3d_mode`，避免双重放大。
 func _apply_engine_upscaler() -> bool:
 	var mode := _viewport_constant("SCALING_3D_MODE_FSR3_1")
 	if mode >= 0:
@@ -563,15 +538,10 @@ func _apply_vrs() -> void:
 	_active_vrs = requested
 
 
-## 生成一张 128×72 的中心清晰 VRS 密度图（foveated 风格）。
-##
-## 颜色按 Godot 文档的 VRS 密度映射（必须精确匹配，否则整图被当成一档）：
-## - 中心 1×1 = 黑 `#000000`；中间 2×2 = `#555500`；
-## - 外圈 4×4 = `#aaaa00`；上下边缘 2×4 = `#55aa00`。
-##
-## 分辨率：文档说“超过 viewport/瓦片尺寸就没有收益”，瓦片通常 8×8 px，
-## 1080p 下是 240×135 个瓦片；128×72 让每个密度纹理像素大致覆盖 1~2 个瓦片，
-## 分区边界不会出现大块阶梯（旧版 32×18 会）。
+## 生成 128×72 的中心清晰 VRS 密度图（foveated）。颜色按 Godot 文档映射，必须精确匹配否则整图被当成一档：
+## 中心 1×1 = `#000000`；中间 2×2 = `#555500`；外圈 4×4 = `#aaaa00`；上下边缘 2×4 = `#55aa00`。
+## 尺寸：瓦片通常 8×8 px，1080p 下 240×135 个瓦片，128×72 让每像素覆盖 1~2 个瓦片，
+## 边界不出现大块阶梯（旧版 32×18 会）。
 func _build_vrs_texture() -> ImageTexture:
 	var width := 128
 	var height := 72
@@ -599,18 +569,11 @@ func _build_vrs_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(image)
 
 
-## 纹理 VRS 是否可能生效。
-##
-## 官方文档《可变速率着色》：
-## - Forward+ / Mobile 支持，Compatibility 不支持；
-## - 硬件：NVIDIA Turing+ / AMD RDNA2+ / Intel Arc（独显）；
-##   移动端骁龙 888+、天玑 9000+、Mali-G615+；**Apple GPU 全系不支持**；
-## - 不支持的硬件上“开了也没有视觉差异”，所以误判只是白设一个枚举，
-##   但我们还是按后端/适配器排掉，免得日志里冒充“已启用”。
-##
-## VRS 在 Godot 里走 Vulkan 扩展（`VK_EXT_fragment_shading_rate`），Metal 后端
-## 没有对应实现；D3D12 有 VRS 但本机无法验证，先放行（不支持的硬件上开了也
-## 只是无效果，不会报错）。
+## 纹理 VRS 是否可能生效。Godot 走 Vulkan 扩展 `VK_EXT_fragment_shading_rate`：
+## Forward+ / Mobile 支持、Compatibility 不支持；硬件需 NVIDIA Turing+ / AMD RDNA2+ /
+## Intel Arc，移动端骁龙 888+ / 天玑 9000+ / Mali-G615+，Apple GPU 全系不支持。
+## Metal 后端无实现故排除；D3D12 有 VRS 但本机无法验证，先放行（不支持时无害）。
+## 按后端/适配器排除是为了不让日志冒充「已启用」。
 func _vrs_texture_supported(renderer: String, driver: String, headless: bool) -> bool:
 	if headless:
 		return false

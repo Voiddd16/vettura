@@ -1,31 +1,21 @@
 extends Node3D
 ## GrassFX v4：按赛道草材质三角形分块的实例化草。
-##
-## 核心变化：
-## - 不再只靠 SurfaceMap 的“草地种类”撒点；直接扫描 track MeshInstance3D
-##   中 GRASS_MATERIALS 匹配的三角形，按世界坐标分块缓存；
-## - 相机周围按 chunk 取三角形，随机重心采样，草能覆盖真正有草贴图的区域；
-## - 图集草卡片（CSP TEXTURE/TEXTURE_GRID 或程序化 2x2）+ alpha-to-coverage；
-## - 风/成簇/枯草都用一张程序化生成的可平铺噪声场，不在着色器里逐顶点算
-##   hash（参考掘金那篇 Godot 交互草：世界空间噪声贴图 + 方向空间变换）；
-## - 车推草：最近两辆车按半径把草推倒，贴车处倒伏、外缘平滑收住；
-## - 读取 GRASS_MATERIALS / TEXTURE / TEXTURE_GRID / COLOR_FACTOR / density；
-## - 基础草地材质轻微压暗，避免平铺贴图抢戏。
-##
-## 仍未实现 CSP 的逐像素 mask/纹理组权重；没有草材质三角形时回退到
-## SurfaceMap 的 Grass/Gravel/Dirt/Sand 采样。
+## 扫描 track MeshInstance3D 中 GRASS_MATERIALS 匹配的三角形按世界坐标分块缓存，
+## 相机周围按 chunk 取三角形做重心采样（覆盖真正有草贴图的区域）；不再只靠 SurfaceMap 撒点。
+## 图集草卡片 + alpha-to-coverage；风/成簇/枯草用一张程序化可平铺噪声场（不在 shader 逐顶点算 hash）。
+## 车推草：最近两辆车按半径推倒，贴车倒伏、外缘收住。读取 GRASS_MATERIALS / TEXTURE /
+## TEXTURE_GRID / COLOR_FACTOR / density，基础草材质轻微压暗避免抢戏。
+## 未实现 CSP 逐像素 mask/纹理组权重；无草材质三角形时回退 SurfaceMap 采样。
 
 const BUILD_RADIUS := 78.0
 const REBUILD_MOVE := 9.0
 const CHUNK_SIZE := 24.0
 const MAX_GRASS_TRIANGLES := 120_000
-## 草卡片尺寸（米）。赛道边是草坪不是芦苇：0.6 m 高 + 0.78 m 宽的卡片（一格里
-## 画 5 根叶）在现场焦距下才有“草皮”的厚度；之前 0.9 m 高、0.5 m 宽会读成黑色
-## 毛发。
+## 草卡片尺寸（米）。赛道边是草坪，矮宽卡片才有「草皮」厚度；过高过窄会读成黑色毛发。
 const BLADE_WIDTH := 0.62
 const BLADE_HEIGHT := 0.58
-## 叶片纵向分段：弯曲量按 height² 加权，只给上下两个端点会变成“斜切纸片”，
-## 分段后才是弧形倒伏。3 段 = 8 顶点 / 6 三角形，代价可接受。
+## 叶片纵向分段：弯曲量按 height² 加权，只有两端点会成「斜切纸片」，分段才弧形倒伏。
+## 3 段 = 8 顶点 / 6 三角形。
 const BLADE_SEGMENTS := 3
 const GRASS_SHADER := preload("res://game/fx/grass_blade.gdshader")
 ## 噪声场的世界尺寸与分辨率（米 / 像素）。
@@ -34,8 +24,8 @@ const FIELD_RES := 128
 ## 车推草的作用范围（相对相机）与影响半径（米）。
 const PUSH_RANGE := 45.0
 const PUSH_RADIUS := 1.9
-## 两层撒点的预算分配：近景（相机 NEAR_RADIUS 内）拿大头，远景均匀铺满
-## build radius。均匀撒点的老问题是大半预算摊在 40 m 外，玩家脚下反而秃。
+## 两层撒点预算：近景（NEAR_RADIUS 内）拿大头，远景铺满 build radius。
+## 全均匀撒点时大半预算摊在 40 m 外、玩家脚下反而秃。
 const NEAR_SHARE := 0.62
 
 var enabled := true
@@ -219,8 +209,7 @@ func _apply_records(records: Array) -> void:
 
 
 func _quality_count() -> int:
-	# 移动端把数量压到大约桌面的 45%（build radius 也缩到 58 m），近景仍然
-	# 由 NEAR_SHARE 那一层撑住，画面不会一眼看出“秃”。
+	# 移动端数量约桌面 45%（build radius 缩到 58 m），近景仍由 NEAR_SHARE 撑住，不会一眼看出秃。
 	if _is_mobile:
 		match quality:
 			"off":
@@ -253,12 +242,10 @@ func _create_multimeshes() -> void:
 	_material.set_shader_parameter("field_tex", _field)
 	_material.set_shader_parameter("field_tile", FIELD_TILE)
 	_material.set_shader_parameter("wind_dir", _wind_dir)
-	# COLOR_FACTOR 是亮度倍率（CSP 语义）。注意 Color.darkened(n) 是“变暗 n 的
-	# 比例”，旧代码写成 darkened(0.8) 等于只剩 20% 亮度，草因此一直是近黑色
-	# 剪影——这里直接当倍率用。
+	# COLOR_FACTOR 是亮度倍率（CSP 语义）。`Color.darkened(n)` 是「变暗 n 的比例」，
+	# 旧代码 darkened(0.8) 只剩 20% 亮度、草成黑剪影，这里直接当倍率用。
 	_material.set_shader_parameter("tint", Color(color_factor, color_factor, color_factor, 1.0))
-	# 距离淡出：草只铺到 build radius，边缘用 alpha 淡出，避免移动时出现
-	# 一圈“草突然消失”的硬边；移动端淡出更早，减少远景 overdraw。
+	# 边缘 alpha 淡出避免「草突然消失」的硬边；移动端淡出更早，减少远景 overdraw。
 	_material.set_shader_parameter("fade_start", 34.0 if _is_mobile else 46.0)
 	_material.set_shader_parameter("fade_end", 56.0 if _is_mobile else 74.0)
 	# 远处不缩小、靠加宽补偿密度：起点比淡出更早，两个区间重叠才不会中景秃。

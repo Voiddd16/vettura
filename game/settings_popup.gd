@@ -1,18 +1,14 @@
 extends Control
-## 游戏内设置弹窗：音频 / 画面 / 车库展示 / 驾驶辅助 / 输入。
-##
-## 一个自包含的模态层：宿主实例化后把它放进自己的 `CanvasLayer` 即可。它会
-## 盖住整屏并吞掉输入，关闭时发 `closed` 让宿主恢复 HUD。
-##
+## 游戏内设置弹窗：音频 / 画面 / 车库 / 驾驶辅助 / 输入。
+## 自包含模态层：宿主实例化后放进自己的 `CanvasLayer` 即可；盖住整屏吞输入，
+## 关闭时发 `closed` 让宿主恢复 HUD。
 ## ```gdscript
 ## var popup := load("res://game/settings_popup.tscn").instantiate()
 ## popup.closed.connect(_on_settings_closed)
 ## add_child(popup)
 ## ```
-##
-## 设置值统一走 `GameSettings` / `GameInput` autoload；本脚本只负责控件与
-## 值之间的双向同步。输入页的按键绑定列表是运行时生成的，新增动作只要加到
-## `GameInput.ACTIONS` 就会自动出现。
+## 设置值统一走 `GameSettings` / `GameInput` autoload，本脚本只管控件与值的双向同步。
+## 按键绑定列表运行时生成，新动作加到 `GameInput.ACTIONS` 就会自动出现。
 
 signal closed
 
@@ -225,13 +221,9 @@ func _load_values() -> void:
 	_refresh_labels()
 
 
-## 赛规 / 周末清单两个下拉。
-##
-## 两项都是"磁盘上有什么"，与当前世界无关，所以问 `VetturaRaceCatalog` 而不是
-## `WorldBody`（设置页在大厅、展厅、驾驶页都能开，手边不一定有世界节点）。
-##
-## **装了但跑不了的包不会被隐藏，而是标灰 + 把原因写进条目文本**：
-## 藏起来只会让人以为文件没放进去。
+## 赛规 / 周末清单下拉：两项都是「磁盘上有什么」、与当前世界无关，故问 `VetturaRaceCatalog`
+## 而非 `WorldBody`（设置页各处都能开，不一定有世界节点）。装了但跑不了的包标灰 + 写原因，
+## 不隐藏（隐藏会让人以为文件没放进去）。
 func _fill_race_options() -> void:
 	if _weekend_option == null:
 		return

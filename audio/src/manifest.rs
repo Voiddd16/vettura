@@ -17,7 +17,8 @@ pub const SFX_DIR: &str = "sfx";
 pub const GUIDS_NAME: &str = "GUIDs.txt";
 /// 不参与“自动挑选 bank”检测的公共 bank。
 pub const COMMON_BANK: &str = "common.bank";
-/// AC1 的 bank 是 FMOD **Designer** 容器：`RIFF....FEV FMT `。
+/// AC1 的 bank 是 FMOD **Studio** 容器：`RIFF....FEV FMT `（Studio 与已停产的
+/// Designer 共用这个 form type）。
 ///
 /// AC EVO 换成了 FMOD **Studio**（`master_bank.bank` + `master_bank.strings.bank`），
 /// 文件头不是这个，core system 也打不开，所以在发现阶段就说清楚。
@@ -197,7 +198,7 @@ fn find_bank(sfx_dir: &Path, car_id: &str) -> Result<(PathBuf, String)> {
     }
 }
 
-/// 确认 bank 是 AC1 的 Designer 容器；否则给出可读的错误而不是"没有声音"。
+/// 确认 bank 是 AC1 的 Studio 容器；否则给出可读的错误而不是"没有声音"。
 fn ensure_designer_bank(path: &Path) -> Result<()> {
     use std::io::Read;
 

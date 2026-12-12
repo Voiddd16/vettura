@@ -67,8 +67,8 @@ impl VetturaLogger {
     /// 本次会话的日志目录，**原生绝对路径**（如
     /// `/storage/emulated/0/vettura/logs/2026-12-04_41234`）。
     ///
-    /// 返回绝对路径而不是 `user://` 形式，是因为移动端 `user://` 对用户不可达，
-    /// 「关于」页要显示的是一个能照着找的地址。落盘关闭时退回归属的基目录。
+    /// 返回原生绝对路径：移动端 `user://` 对用户不可达，「关于」页需要可照着找的
+    /// 地址；落盘关闭时退回归属基目录。
     #[func]
     pub fn log_dir(&self) -> GString {
         let Some(state) = runtime::state() else {

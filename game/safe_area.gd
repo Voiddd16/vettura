@@ -1,9 +1,7 @@
 extends RefCounted
 ## 把显示屏安全区（刘海 / 挖孔 / 系统栏 / macOS 菜单栏）换算成画布坐标边距。
-##
-## 工程开了 `canvas_items` + `expand` 拉伸，画布坐标 = 物理像素 / 统一缩放，
-## 所以安全区内缩除以缩放系数即可。调用点通常是 `_ready` 与
-## `viewport.size_changed`（旋转、窗口拖动、分屏都会变安全区）：
+## 工程用 `canvas_items` + `expand`，画布坐标 = 物理像素 / 统一缩放，内缩除以缩放即可。
+## 调用点通常是 `_ready` 与 `viewport.size_changed`（旋转/拖动/分屏都会变安全区）：
 ##
 ## ```gdscript
 ## const SafeArea := preload("res://game/safe_area.gd")
@@ -19,10 +17,9 @@ extends RefCounted
 const MIN_MARGIN := 16.0
 
 
-## 按 `target` 所在画布当前的缩放与安全区，算出四边需要内缩的画布边距。
-## 换算是唯一来源：`apply()` 与不走 MarginContainer 的控件（触屏踏板、滑杆）
-## 都调这个函数，避免两处各写一遍安全区换算、结果对不上。
-## 返回 `{left, top, right, bottom}`，单位都是画布像素、都已夹到 `min_margin`。
+## 按 `target` 所在画布的缩放与安全区算四边内缩边距。这是换算的唯一来源：
+## `apply()` 与不走 MarginContainer 的控件（触屏踏板、滑杆）都调它，避免两处结果对不上。
+## 返回 `{left, top, right, bottom}`，单位画布像素，已夹到 `min_margin`。
 static func insets(target: Control, min_margin: float = MIN_MARGIN) -> Dictionary:
 	var zero := {"left": min_margin, "top": min_margin,
 			"right": min_margin, "bottom": min_margin}

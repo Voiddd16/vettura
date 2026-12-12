@@ -1,16 +1,10 @@
 extends Node3D
-## 游戏大厅：在可替换的“车库（track）模组”里展示当前车辆，慢速环绕。
-##
-## 数据流：
-## - 车库目录来自 `GameSettings["garage"]["mod_path"]`，默认 `mods/ltk_csr_garage`；
-## - `garage_mod.gd` 决定加载计划：单 KN5，或按 `models.ini` 拼多个视觉模型；
-## - 车辆目录来自 `GameSettings["garage"]["car_path"]`，空则用默认 F1 2008；
-## - 车模库面板（`garage.tscn`）与车库模组面板（`garage_mod_picker.tscn`）都只
-##   负责选路径，选中后写回 `GameSettings`，本页再异步重建 3D。
-##
-## 加载使用 `Kn5SceneBuilder` 分帧推进，55 MB 的车库模型不会把首帧卡死；
-## 车辆放在车库的 `AC_PIT_0` / `AC_START_0` 等 dummy 上，没有 dummy 时退回
-## 场景包围盒中心。
+## 游戏大厅：在可替换的车库模组里展示当前车辆，慢速环绕。
+## 数据流：车库目录来自 `GameSettings["garage"]["mod_path"]`（默认 `mods/ltk_csr_garage`），
+## `garage_mod.gd` 决定加载计划（单 KN5 或按 `models.ini` 拼多个）；车辆目录来自
+## `GameSettings["garage"]["car_path"]`（空用默认 F1 2008）；车库/车模库面板只选路径写回设置，
+## 本页异步重建 3D。加载用 `Kn5SceneBuilder` 分帧推进（55 MB 车库不卡首帧），
+## 车辆放在 `AC_PIT_0` / `AC_START_0` 等 dummy 上，没有则退回包围盒中心。
 
 const SafeArea := preload("res://game/safe_area.gd")
 const BuildInfo := preload("res://game/build_info.gd")
@@ -107,8 +101,8 @@ func _ready() -> void:
 	_quit_button.pressed.connect(_on_quit_pressed)
 	GameSettings.changed.connect(_on_setting_changed)
 	I18n.language_changed.connect(_on_language_changed)
-	# 模组根目录一变就自己刷新，不依赖「模组目录」面板发信号：Android 上从系统
-	# 选择器回来时 activity 可能已被重建，面板那时候未必还活着。
+	# 模组根目录一变就自己刷新，不等「模组目录」面板信号：Android 从选择器回来时
+	# activity 可能已重建，面板未必还活着。
 	ModRoots.root_changed.connect(_on_mod_root_changed)
 	GameInput.push_nav_handler(_handle_nav)
 	GameInput.device_changed.connect(_on_device_changed)

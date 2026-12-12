@@ -1,15 +1,10 @@
 extends Node
-## 极简 i18n：中文原文作为 key，英文映射用代码内的字典注册进 TranslationServer。
-##
-## 为什么用中文原文当 key：
-## - 现有 `.tscn` / 动态 Label 全是中文，Control 的 `auto_translate` 默认开启，
-##   把翻译注册成 `中文 → English` 后，静态文本不需要改成 `UI_KEY` 就能生效；
-## - 中文界面不需要额外维护一份 identity 翻译，代码里 `I18n.t("中文模板")`
-##   也可以直接读；
-## - 只支持 zh_CN / en，规模小，放在 GDScript 里比 CSV/PO 少一层导入依赖。
-##
-## 动态文本（带名字/数字、ItemList/OptionButton 条目、对话框）仍必须显式调用
-## `I18n.t()`：Godot 的自动翻译只翻译完整 text 属性，不做格式化。
+## 极简 i18n：中文原文作为 key，英文映射注册进 TranslationServer。
+## 用中文原文当 key：现有 `.tscn` / 动态 Label 全是中文，`auto_translate` 默认开启，
+## 注册 `中文 → English` 后静态文本无需改成 `UI_KEY`；中文界面也不用维护 identity 翻译，
+## 代码里 `I18n.t("中文模板")` 可直接读。只支持 zh_CN / en，放 GDScript 里比 CSV/PO 少一层导入依赖。
+## 动态文本（带名字/数字、ItemList/OptionButton 条目、对话框）仍须显式 `I18n.t()`：
+## Godot 自动翻译只翻译完整 text 属性，不做格式化。
 
 signal language_changed(locale: String)
 

@@ -5,9 +5,8 @@ extends Node
 ## godot --headless --path . res://game/touch_pedals_smoke.tscn
 ## ```
 ##
-## 为什么值得单独测：手机上的踏板是**唯一**能让车动起来的控件。布局错了
-## （左右反了、跑到屏幕外、被别的控件盖住）在桌面上永远测不出来，而真机上手
-## 就是"点了没反应"。这里在固定视口里断言几何与接线。
+## 踏板是手机上唯一能让车动起来的控件；布局错误（左右反、跑出屏幕、被遮挡）桌面测不出，
+## 真机上表现为「点了没反应」。本冒烟在固定视口里断言几何与接线。
 
 const TouchPedals := preload("res://game/controls/touch_pedals.gd")
 

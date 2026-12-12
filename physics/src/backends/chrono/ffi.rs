@@ -1,16 +1,11 @@
 //! C ABI 声明与 `#[repr(C)]` 镜像 —— `cpp/chrono_bridge.h` 的 Rust 侧。
 //!
-//! # 为什么不用 bindgen
-//!
-//! 契约只有一个头文件且字段全是 Pod；手写镜像 + 布局测试比引入 bindgen
-//! （protoc/llvm 依赖 + 每次生成）更可控。头文件一改，
+//! 手写镜像 + 布局测试代替 bindgen：契约只有一个头文件且字段全是 Pod，
+//! 省掉 protoc/llvm 依赖与每次生成；头文件一改，
 //! [`tests::layout_matches_the_c_header`] 立刻失败。
 //!
-//! # 布局数值从哪来
-//!
-//! **不是手算的**：`cpp/layout_probe.c` 由 `clang` 编译后直接实测
-//! `sizeof` / `offsetof`，输出保存在 `cpp/layout_expected.txt`。下面测试里的
-//! 期望值就是那份实测输出。复现命令见 `cpp/layout_probe.c` 头部注释。
+//! 布局数值由 `clang` 编译 `cpp/layout_probe.c` 实测 `sizeof` / `offsetof`
+//! 得到，输出保存在 `cpp/layout_expected.txt`；复现命令见该文件的头部注释。
 
 use crate::{Controls, Pose, VehicleSpec, VehicleState, WheelState};
 
@@ -30,7 +25,7 @@ pub const VETTURA_CHRONO_LAYOUT_RWD: i32 = 0;
 pub const VETTURA_CHRONO_LAYOUT_FWD: i32 = 1;
 pub const VETTURA_CHRONO_LAYOUT_AWD: i32 = 2;
 
-// 注意：所有 `#[repr(C)]` 结构体的字段顺序必须与 `cpp/chrono_bridge.h` 一致。
+// 所有 `#[repr(C)]` 结构体的字段顺序必须与 `cpp/chrono_bridge.h` 一致。
 
 /// Mirrors `vettura_chrono_vec3`.
 #[derive(Debug, Clone, Copy, PartialEq)]

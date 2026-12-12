@@ -1,32 +1,19 @@
-//! Lua 逃生舱：**只替换「判定是否触发」这一步**。
+//! Lua 逃生舱：脚本只回答「这一 tick 是否触发」，罚则由 TOML 的 `[[event.stage]]` 决定。
 //!
-//! # 为什么只有这一步
+//! 声明式规则表达不了带状态的组合条件（见 `docs/plans/race-control-scripting.md`）。
+//! 脚本函数形如 `function name(ctx) -> boolean`；`ctx` 只读，其它车按 `CarId` 升序给出。
+//! 罚则与判罚结果对脚本不可见，保证审计与回放可解释。
 //!
-//! 声明式规则能表达「阈值 + 阶梯」，表达不了「同一车 5 圈内 3 次警告 → 通过维修区」
-//! 这种带状态、任意组合条件的判定（见 `docs/plans/race-control-scripting.md`）。
-//! 但如果让脚本连**罚则**一起决定，审计与回放就没了：判罚要能解释成
-//! 「判定 = 得利 ✓ → 结果 = 警告」，而脚本只能给一句 `return true`。
-//!
-//! 所以边界钉死：
-//!
-//! - 脚本只回答 `function name(ctx) -> boolean`——**这一 tick 成不成立**；
-//! - 成立之后罚什么，仍然由 TOML 里的 `[[event.stage]]` 决定；
-//! - 脚本读不到判罚结果，也改不了别的车（`ctx` 里全是只读事实）。
-//!
-//! # 不做出这些事的代价（全部已落地）
+//! 沙箱约束（均已落地）：
 //!
 //! | 风险 | 做法 |
 //! | --- | --- |
-//! | `while true do end` 卡死服务端 | 全局指令预算 + `set_global_hook`，超了直接抛错 |
-//! | `os.time` / `io` / `require` 破坏确定性 | 不打开 `os`/`io`/`package`/`debug`，并抹掉 `load`/`dofile` |
-//! | `pairs` 顺序跨进程不一致 | **不给 `pairs`/`next`**，改给 `keys_sorted()` |
-//! | `math.random` 两端掷出不同值 | 换成按 `(tick, car)` 播种的自研 PRNG，每次调用重置 |
-//! | 脚本改过但摘要不变 | 摘要把脚本源码也折进去（见 `RuleSet::digest`） |
-//! | 脚本报错后判罚静默消失 | 出错记一次 error 并把该脚本**整场**标记失效，HUD 可见 |
-//!
-//! 注意 `pairs` 那条不是洁癖：Lua 5.4 的表哈希种子按进程随机
-//! （`luai_makeseed`），同一个表在客户端和服务端的遍历顺序**天然不同**。
-//! 给个 `pairs` 出去，就等于埋了一个只在联机时复现的判罚差异。
+//! | `while true do end` 卡死服务端 | 全局指令预算 + `set_global_hook`，超了抛错 |
+//! | `os.time` / `io` / `require` 破坏确定性 | 不打开 `os`/`io`/`package`/`debug`，抹掉 `load`/`dofile` |
+//! | `pairs` 顺序跨进程不一致 | 不给 `pairs`/`next`，改给 `keys_sorted()` |
+//! | `math.random` 两端掷出不同值 | 按 `(tick, car)` 播种的 PRNG，每次调用重置 |
+//! | 脚本改过但摘要不变 | 摘要折入脚本源码（见 `RuleSet::digest`） |
+//! | 脚本报错后判罚静默消失 | 记一次 error 并把脚本整场标记失效，HUD 可见 |
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

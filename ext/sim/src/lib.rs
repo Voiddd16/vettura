@@ -32,17 +32,16 @@ unsafe impl ExtensionLibrary for VetturaSim {
     }
 
     // 每帧低频轮询（内部 0.5s 节流）：日志配置热重载 + warn 聚合 flush。
-    // 注意不要加 `#[cfg(since_api)]`——那是 godot-ffi 内部 build.rs 的 cfg，
-    // 不会传播到本 crate，加了会被静默裁掉。
+    // 别加 `#[cfg(since_api)]`：那是 godot-ffi 内部 build.rs 的 cfg，不会传播到
+    // 本 crate，加了会被静默裁掉。
     fn on_main_loop_frame() {
         vettura_godot_common::logging::poll_config_reload();
     }
 
     /// 引擎关闭前清空跨文件贴图去重表。
     ///
-    /// 去重表用 `thread_local` 持有 `Gd<ImageTexture>` 强引用；留到进程退出才
-    /// 析构会访问已销毁的引擎指针并 SIGABRT。每个扩展各自持有一份缓存副本，
-    /// 所以每个用到 KN5 胶水的扩展都要清自己的。
+    /// 去重表用 `thread_local` 持有 `Gd<ImageTexture>` 强引用；留到进程退出会
+    /// 访问已销毁的引擎指针并 SIGABRT。每个扩展持有自己的缓存副本，都要各自清。
     fn on_stage_deinit(stage: InitStage) {
         if stage == InitStage::Scene {
             vettura_godot_kn5::cache::clear_texture_cache();

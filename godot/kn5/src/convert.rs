@@ -97,11 +97,10 @@ pub fn unique_name(base: &str, taken: &mut HashSet<String>) -> String {
     }
 }
 
-/// KN5 材质 → “后端无关” 的中间表示。
+/// KN5 材质 → 后端无关的中间表示。
 ///
-/// 之所以再拆一层，是为了把 AC shader 的语义（`ksDiffuse`、`ksSpecularEXP` …）
-/// 与 Godot 属性写调用分开，前者可以在普通单元测试里断言，后者见
-/// [`super::material`]。
+/// 再拆一层是把 AC shader 语义（`ksDiffuse`、`ksSpecularEXP` …）与 Godot 属性
+/// 写调用分开：前者可在普通单测断言，后者见 [`super::material`]。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialParams {
     /// 乘法色调；AC 的 `ksDiffuse` 是标量，Godot 的 `albedo_color` 会再乘一次贴图。
@@ -399,12 +398,10 @@ fn material_opacity(material: &Material) -> f32 {
 
 /// 是否真的要半透明混合。
 ///
-/// **不要把 `BlendMode::AlphaBlend` 直接当成“半透明”**：KN5 的 AlphaBlend 是
-/// 导出器写的混合标志，而 AC 的 diffuse 贴图 alpha 通道存的是别的东西——
-/// `daytona longbuilding_b` 那栋楼 alpha 均值只有 0.37，接上 Godot 的 ALPHA
-/// 之后整栋楼变成一层半透明黑纱。真正代表“整体透明”的是
-/// `ksOpacity` / `alpha`（人群 0.1 那种），裁剪交给 `alpha_tested`
-/// （→ ALPHA_SCISSOR）和 `AlphaToCoverage`（→ ALPHA_HASH）。
+/// KN5 的 `AlphaBlend` 只是导出器的混合标志，diffuse alpha 存的是别的东西
+/// （`daytona longbuilding_b` alpha 均值 0.37，接 Godot ALPHA 会变半透明黑纱）。
+/// “整体透明”看 `ksOpacity` / `alpha`（人群 0.1）；裁剪走 `alpha_tested`
+/// （ALPHA_SCISSOR）和 `AlphaToCoverage`（ALPHA_HASH）。
 fn is_alpha_blended(_material: &Material, opacity: f32) -> bool {
     opacity < 1.0
 }

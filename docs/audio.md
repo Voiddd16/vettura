@@ -1,44 +1,48 @@
 # 车模声浪集成
 
-## 结论先行：AC 的 bank 不能用 Studio 播放
+## 结论先行：AC1 是 FMOD Studio，但只给车 bank 不够
 
-AC 的 `sfx/<car_id>.bank` 是 **FEV/Designer 容器**（文件头 `RIFF … FEV `，块里是
-`BUS ` / `INST` / `EVNT` / `PMLB`），不是 FMOD Studio 的 bank。实测
-`trr_porsche_992_gt3r.bank`：
+AC1 的音频运行时是 **FMOD Studio 1.08.12**（2014-06 官方公告改用 Studio；v1.9
+changelog 写明 "Fmod updated to 1.08.12"）。`sfx/<car_id>.bank` 就是一份
+**Studio bank** —— 容器同样是 `RIFF …. FEV `，Studio 与已停产的 Designer 共用这个
+form type，所以"看到 FEV 就说是 Designer"是错的。
 
-| 查询 | 结果 |
+实测 992 这个 mod 的 bank：
+
+| 事实 | 值 |
 | --- | --- |
-| `Bank::getEventCount()` | 19 |
-| `Bank::getBusCount()` | **0** |
-| `Bank::getStringCount()` | 0 |
-| `System::getBus("bus:/")` | `ERR_EVENT_NOTFOUND (74)` |
-| `System::getEvent("event:/…")` | `ERR_EVENT_NOTFOUND (74)`（没有 Master.strings） |
-| 按 GUID `create_instance()` + `start()` | `Ok`，状态 `Starting`，几帧后 `invalid handle (30)` |
+| 容器 | `RIFF` + size + `FEV ` |
+| `FMT` | **`0x50`**（vgmstream 记作 2017 年的格式版本，比 AC1 自带的 1.08.12 新；说明这个 mod 不是用 1.08.12 构建的） |
+| 顶层块 | `LIST`（内含 `BNKI` 与一堆事件 LIST）、`SNDH`、`SND`（148 MB，内嵌 1 份 FSB5） |
+| 事件 | 19 个，与 `GUIDs.txt` 一一对上 |
 
-Studio 的 `bus:/` 混音树和路径表都在 `Master.bank` / `Master.strings.bank` 里，
-AC 从不发布这两个文件；它自己的 FMOD Ex event system 直接读 FEV 的 `BUS` 节点。
-所以**任何基于 Studio 事件的播放（包括第三方 `FmodEventEmitter3D`）在这类 bank
-上都出不了声**，`FmodSystem` 也不再暴露事件接口。
+**为什么 Studio 播不响**（我们实测过）：AC1 除车 bank 还会加载
+`content/sfx/common.bank` 与 `common.strings.bank` —— 前者持 master bus 与混音树，
+后者持事件路径表。只加载车 bank 时 `Bank::getEventCount()` = 19、`getBusCount()` = 0，
+`getEventByID` + `createInstance` 返回 `Ok`，但 `start()` 几帧后变
+`invalid handle (30)`：事件没有可挂的总线。
 
-唯一能出声的路径：从 bank 里切出 FSB5，按角色分层，用 Core API 自己混音。
+所以准确说法是"**缺 master bank 时不能用 Studio 播**"，不是"AC 不用 Studio"。
+将来若允许玩家指向自己的 AC 安装目录，把 `common.bank` + `common.strings.bank`
+一起加载，走 `getEventByID(GUIDs.txt 的 GUID) → setParameterValue("rpms", v)` 是官方
+支持的路径；但 Kunos 的 bank 不能随我们分发（Kunos/FMOD EULA），所以默认路径仍
+是"自己切 FSB5、自己混音"。
 
-### AC EVO 是另一套（官方文档已确认）
+唯一能自足的路径：从 bank 里切出 FSB5，按事件参数表分层，用 Core API 自己混音。
 
-[AC EVO 音频模组管线](https://wiki.acmods.cn/evo/car/audio/)（FMOD Studio 2.03.13）
-给的是 `master_bank.bank` + `master_bank.strings.bank` 两个文件，事件在编辑器里
-按**类型**绑定（`EngineInt` / `EngineExt` …，事件名自由，官方例子叫
-`engine_int_ks_modded_car`）。所以：
+### 官方管线（AC Audio Pipeline 1.9）说了什么，我们对应怎么做
 
-- **格式**：EVO = Studio bank（`*.strings.bank` 是配套的字符串表）；AC1 = 单个
-  FEV 容器。`SoundManifest::discover()` 会检查文件头 `RIFF….FEV `，不是就直接报
-  `UnsupportedBank`（同目录有 `*.strings.bank` 时提示"AC EVO / FMOD Studio 布局"），
-  而不是静默没声音。
-- **绑定方式**：两边都是"按事件**类型**绑，事件名自由"，所以 `event_guid_for_type()`
-  接受 `engine_ext` / `engine_ext_xxx` / `xxx_engine_ext` 三种写法，不再要求名字
-  完全相等。
-- 本文档其余部分（PMLB、FSB5、混音规则、录制转速）只适用于 **AC1 的 FEV bank**；
-  EVO 的 bank 还没解析，要支持得另写 Studio bank 的读取（事件/参数/自动化都在
-  Studio 自己的元数据里，跟 FEV 的 `PMLB` 完全不是一回事）。
+| 官方规定 | 我们的实现 |
+| --- | --- |
+| 每个采样由 `rpms` 参数触发，并挂**与自己录制转速对应的 autopitch** | 992 这个 bank 里**没有任何音高自动化**（89 组 `CTRL`/`CURV` 全是音量曲线），所以 pitch 只能自己算：`pitch = rpm / root_rpm`，`root_rpm` 按层类型取（见"混音规则"）。mod 缺失 autopitch 是这辆车高转发平的根因 |
+| `rpms` 范围设成红线 rpm 的**两倍**，超转也还有声音 | 门控用 bank 里的实际区间，不做两倍外推；区间外靠 120–300 rpm 淡出兜住 |
+| load / coast 两条轨由 **throttle 音量曲线**交叉，不是互斥 | 一致：`engine_int` 的 `throttle` 表把 `onthrottle` 挂 0.2–1.0，`decel` 常驻 |
+| `gear_ext` / `gear_int` 的参数 **`state`：0 = 降挡，1 = 升挡** | 已改成直接读 `state` 表分池（`sheet_gear_pools`），不再按采样名猜方向 |
+| `[BACKFIRE] MINRPM=3500 MAXRPM=15000 MAXGAS=0.4 TRIGGERGAS=0.8`（`data/sounds.ini`） | 已改用这组官方默认值（原来写的是"油门 0.35 → 0.10 且 rpm>5000"，3500–5000 rpm 永不回火） |
+| 风噪音量由 **`air_pressure`** 驱动（AP<1 = 尾流），v1.9 重做 | 还没做：现在只看速度；要做得给 `VehicleParams` 加 `air_pressure` |
+| `engine_ext` 距离衰减 6 m → 350 m；track/free 相机整体 ×7（42 / 2450 m） | 还没做：我们是非空间化播放，只有一条总线 |
+| `[SKIDS] ENTRY_POINT=0.35`（按轮胎载荷）`MIX_VOLUME=0.7` | 用的是 slip 阈值（0.05–0.35），语义不同；载荷还没进 `VehicleParams` |
+| 产品须署名 "FMOD" + "Firelight Technologies Pty Ltd." | 发行前要加进 credits，见 `docs/audio.md` 末节 |
 
 ## 版本与链接
 

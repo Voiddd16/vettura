@@ -29,10 +29,9 @@ func _ready() -> void:
 
 
 func _check_sensor_settings() -> void:
-	# 真机上「倾斜转向完全没反应」的最常见原因：Godot 4.4 起 Android 传感器
-	# 默认关闭（`Input::Input()` 里 GLOBAL_DEF_RST_BASIC(..., false)），
-	# 漏了项目设置时 `Input.get_gravity()` 恒为零向量、且不报错。
-	# 这条断言就是当时的回归护栏：把 project.godot 的 [input_devices] 删掉就会红。
+	# 真机「倾斜转向没反应」最常见因：Godot 4.4 起 Android 传感器默认关（项目设置漏配则
+	# `Input.get_gravity()` 恒为零且不报错）。此断言是回归护栏：删掉 project.godot 的
+	# [input_devices] 就会红。
 	var registered := {}
 	for property in ProjectSettings.get_property_list():
 		registered[String(property.get("name", ""))] = true

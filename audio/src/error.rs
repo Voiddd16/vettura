@@ -16,11 +16,11 @@ pub enum AudioError {
     #[error("sfx directory '{}' has multiple candidate banks: {}", .0.display(), .1.join(", "))]
     AmbiguousBank(PathBuf, Vec<String>),
 
-    /// bank 不是 AC1 的 FMOD Designer 容器（`RIFF....FEV FMT `）。
+    /// bank 不是 AC1 的 Studio bank 容器（`RIFF....FEV FMT `）。
     ///
     /// AC EVO 改用 FMOD Studio：`master_bank.bank` + `master_bank.strings.bank`，
     /// 容器和事件表都不是同一套格式，用 core system 打不开。
-    #[error("soundbank '{}' is not an AC1 Designer bank ({})", .0.display(), .1)]
+    #[error("soundbank '{}' is not an AC1 studio bank ({})", .0.display(), .1)]
     UnsupportedBank(PathBuf, &'static str),
 
     #[error("GUIDs.txt line {line} is invalid: {text:?}")]

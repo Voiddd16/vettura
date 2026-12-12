@@ -84,8 +84,8 @@ impl AcCar {
 
     /// 发现车模声音：读 `sfx/GUIDs.txt` + 定位 `<car_id>.bank`。
     ///
-    /// 内部每次调用都重新解析文本；音频运行时不会每帧调它，所以这里按需解析
-    /// 而不是在 `open()` 里强制所有车都做一次 IO。
+    /// 每次调用都重新解析；音频运行时不会每帧调，按需解析比在 `open()` 里
+    /// 强制所有车做 IO 更轻。
     pub fn sound_manifest(&self) -> Option<vettura_audio::SoundManifest> {
         let car = self.car.as_ref()?;
         vettura_audio::SoundManifest::discover(car.root())

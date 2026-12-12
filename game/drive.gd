@@ -1,9 +1,7 @@
 extends Node3D
 ## 单人比赛页：加载大厅选中的赛道 + 车辆，生成 AI 对手，WorldBody/Jolt 负责物理。
-##
-## 与 `main.tscn` 的区别：这里不再浮空演示，而是真的把车放到 AC 赛道上，
-## 车后/驾驶位/前机盖三种视角、键盘/手柄/触屏/体感输入、GT7 HUD、暂停设置、
-## 天气/FX 全部接上。赛道/车辆由 `GameSettings["race"]` 与 `ModLibrary` 决定。
+## 与 `main.tscn` 的浮空演示不同，这里真把车放到 AC 赛道上，接上三种视角、
+## 键鼠/手柄/触屏/体感输入、GT7 HUD、暂停设置、天气/FX。赛道/车辆由 `GameSettings["race"]` 与 `ModLibrary` 决定。
 
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
 
@@ -21,9 +19,8 @@ const LOOK_PITCH_LIMIT := 0.55
 const STEER_VIEW_MAX_YAW := 0.38
 const STEER_VIEW_BUILD_RATE := 3.0
 const STEER_VIEW_RETURN_RATE := 6.0
-## 数字输入（键盘、十字键）的转向斜坡速率（1/s）。模拟量（摇杆/滑杆/体感）
-## **不走这条路**：它们本身连续，再低通一遍就是玩家说的"转向有延迟"。
-## 22 ≈ 45 ms 时间常数，够把键盘的 0/1 跳变抹平，又不会让补打方向变钝。
+## 数字输入（键盘、十字键）转向斜坡速率（1/s）。模拟量（摇杆/滑杆/体感）不走此路——
+## 本身连续，再低通就是玩家说的「转向有延迟」。22 ≈ 45 ms 时间常数，抹平 0/1 跳变又不钝。
 const STEER_DIGITAL_RATE := 22.0
 ## 设置弹窗独占的画布层。必须高于踏板层（3）与 HUD 层（2），否则设置页开着
 ## 时踏板仍可点——原先两者都是 3，同号层的顺序由树序决定，行为不确定。
@@ -37,12 +34,9 @@ const MAX_OPPONENTS := 5
 const SafeArea := preload("res://game/safe_area.gd")
 const DashInstruments := preload("res://game/cockpit/dash_instruments.gd")
 
-## 驾驶位相机在车体坐标系里的位置。仪表的数码屏靠它决定朝向（锚点 dummy
-## 只有变换、没有法线信息），所以相机与仪表必须共用这一个值。
-##
-## 高度 0.93：保时捷 992 GT3 R 的真实眼位约 1.23 m，但那是相对车体原点、
-## 且原来配 62° 广角时车顶内衬和防滚架会占掉画面上半部、仪表挤在角落。
-## 降低视点 + 收窄 FOV（见 `COCKPIT_FOV`）后构图才像正常坐在车里往前看。
+## 驾驶位相机在车体坐标系的位置。仪表数码屏靠它定朝向（dummy 锚点只有变换无法线），
+## 故相机与仪表共用一个值。高度 0.93：992 GT3 R 真实眼位约 1.23 m，但配 62° 广角时
+## 车顶/防滚架占画面上半部、仪表挤角落；降视点 + 收窄 FOV（见 `COCKPIT_FOV`）才像正常坐车里。
 const COCKPIT_EYE := Vector3(0.0, 0.93, 0.05)
 ## 驾驶位视角的近裁剪面（米）。仪表台上沿与方向盘离眼睛很近，默认的 0.05
 ## 会把它们切掉；再小会吃掉深度精度（远平面是赛道级的几千米）。
@@ -322,9 +316,8 @@ func _spawn_hud(restart_countdown: bool) -> void:
 	print("[drive] HUD style=%s" % HudManager.current_id())
 
 
-## 座舱仪表：识别车模里的可动件（指针 / LED 排 / 数码屏锚点）并挂到车身节点下。
-##
-## 识别完全按节点名约定，车模里没有就什么都不做——不报错、不黑屏。
+## 座舱仪表：按节点名约定识别可动件（指针 / LED 排 / 数码屏锚点）挂到车身下；
+## 车模里没有就什么都不做——不报错、不黑屏。
 func _setup_dash() -> void:
 	if _car == null or not is_instance_valid(_car):
 		return
@@ -586,8 +579,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _update_input(delta: float) -> void:
-	# 唯一的输入出口：这里不再出现 `Input.*`。轴整形、多设备合并（倾斜 vs 滑杆 vs
-	# 手柄）、换挡边沿都在 `InputHub` → `vettura-controls` 里，场景只消费语义。
+	# 唯一输入出口：这里没有 `Input.*`。轴整形、多设备合并、换挡边沿都在
+	# `InputHub` → `vettura-controls`，场景只消费语义。
 	var blocked: bool = _hud_blocked()
 	_throttle = 0.0 if blocked else InputHub.throttle
 	_brake = 0.0 if blocked else InputHub.brake
@@ -616,19 +609,16 @@ func _update_input(delta: float) -> void:
 			_look_offset = _look_offset.lerp(Vector2.ZERO,
 					1.0 - exp(-LOOK_RECENTER_RATE * delta))
 
-	# 转向联动视角：满舵时看向弯心。**只对座舱生效**——车后视角的机位是绕车画圆，
-	# 镜头本身不该自转，再叠这层偏航就成了"一打方向镜头跟着甩"。
-	# 前机盖/绕车也不加（那里转向联动只会让人困惑）；强度 0 = 关。
+	# 转向联动视角：满舵时看向弯心，只对座舱生效。车后机位绕车画圆，镜头不该自转，
+	# 再叠偏航就成了「一打方向镜头跟着甩」；前机盖/绕车也不加。强度 0 = 关。
 	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
 			0.0, 1.0)
 	var link_active := not blocked and steer_view > 0.0 \
 			and _camera_mode == CAMERA_COCKPIT
 	var target_yaw := 0.0
 	if link_active:
-		# `tilt` 是体感转向、`_steer` 是触屏/手柄/键盘，取绝对值大者：哪个在
-		# 主导转向就跟随哪个，避免两者同时存在时互相抵消。
-		# `_steer` 正值 = 左（语义层约定），`GameInput.tilt` 正值 = 右倾，
-		# 所以体感那一支要取反才能和 `_steer` 同向，否则"看弯心"会反着甩镜头。
+		# 体感 `tilt` 与触屏/手柄/键盘 `_steer` 取绝对值大者（谁主导跟随谁，避免抵消）。
+		# `_steer` 正值 = 左、`tilt` 正值 = 右倾，体感支要取反才同向，否则「看弯心」会反着甩镜头。
 		var drive := _steer if absf(_steer) >= absf(GameInput.tilt) else -GameInput.tilt
 		target_yaw = clampf(drive, -1.0, 1.0) * STEER_VIEW_MAX_YAW * steer_view
 	var rate := STEER_VIEW_BUILD_RATE if absf(target_yaw) > absf(_steer_view_yaw) \
@@ -711,15 +701,10 @@ func _sync_audio_view() -> void:
 	_audio.set_view(_camera_mode == CAMERA_COCKPIT)
 
 
-## 车后视角的注视点：从**机位**指向车，再越过车 10 m。
-##
-## 关键在于这条线是**世界空间**里的"机位 → 车"，不是车的朝向：
-## `t * (0, 0.75, -10)` 那种写法取的是车头正前方 10 m，车一打方向，注视点立刻
-## 甩到新方向，镜头跟着瞬间转过去——位置是滞后的、朝向却是刚性的，看起来就是
-## "转向时机位和镜头一起转"。改成跟着机位走以后，镜头朝向完全由"绕车画圆"的
-## 机位决定：车转，机位沿圆弧跟过去，镜头只在"把车保持在画面里"这个意义上转。
-##
-## 越过车 10 m 是为了保持原来的取景（车偏画面下方，前方留出路面）。
+## 车后视角注视点：从机位指向车、再越过车 10 m（保持原取景：车偏下、前方留路面）。
+## 这条线必须是世界空间的「机位 → 车」而非车头朝向：`t * (0, 0.75, -10)` 取车头正前方，
+## 车一打方向注视点立刻甩过去、镜头瞬转（位置滞后、朝向刚性）。跟机位走则镜头朝向
+## 完全由「绕车画圆」的机位决定，只在「把车保持在画面里」的意义上转。
 func _chase_look_target(t: Transform3D) -> Vector3:
 	var aim := t * Vector3(0.0, 0.75, 0.0)
 	var to_car := aim - _camera.global_position

@@ -1,19 +1,11 @@
 extends Control
-## 车模库管理面板：导入 / 选择 / 重命名 / 删除 / 搜索，**外加这辆车的涂装**。
-##
-## 涂装和车辆选择放在同一个面板里：选车 → 右侧立刻列出这台车的 `skins/`，
-## 选涂装当场写 `GameSettings.skin_for_car()`，回大厅/驾驶就用新的。
-## （展厅是另一个页面，仍走独立的 `livery_picker`。）
-##
-## 车辆列表来自统一的 `ModLibrary`：递归扫描 `mods/` 并自动识别车辆，不再由
-## 本面板自己遍历目录。列表只保存轻量元信息；目录大小、`.kn5` 数量、物理
-## 数据这些**贵的东西一律懒加载**——只有真正选中一台车时才去扫文件。
-##
-## 导入的 mod 写进 `<模组根目录>/mods/imported_cars/`（没设根目录时退回
-## `user://mods/imported_cars/`），和玩家手动放进 mods 目录的车一样被自动发现。
-##
-## 用法：
-##
+## 车模库面板：导入 / 选择 / 重命名 / 删除 / 搜索 + 本车涂装。
+## 选车即列出其 `skins/`，选涂装写 `GameSettings.skin_for_car()`，回大厅/驾驶生效
+## （展厅是另一页面，走独立的 `livery_picker`）。
+## 车辆列表来自 `ModLibrary`（递归扫描 `mods/`），本面板只存轻量元信息；目录大小、
+## `.kn5` 数量、物理数据懒加载，选中车时才扫文件。
+## 导入的 mod 写入 `<模组根目录>/mods/imported_cars/`（无根目录退回 `user://mods/imported_cars/`），
+## 与手动放进 mods 的车一样自动发现。
 ## ```gdscript
 ## var garage_scene: PackedScene = preload("res://game/garage.tscn")
 ## var garage: Control = garage_scene.instantiate()
@@ -307,16 +299,10 @@ func _ensure_stats(car: GarageCar) -> void:
 			entry = scanning.get_next()
 		scanning.list_dir_end()
 
-## 「导入」：桌面用内置文件对话框（会调起系统原生面板）；Android 用系统
-## 文件选择器（SAF）。
-##
-## 为什么 Android 不能直接用内置 `FileDialog`：
-## - Android 11+ 分区存储下应用没有全盘扫描权限，`ACCESS_FILESYSTEM`
-##   列不出 `/storage/emulated/0`，点开也是空列表；
-## - 内置对话框是个内嵌 `Window`，在部分安卓设备/引擎版本上不渲染（表现为
-##   点了按钮没反应）。
-## 系统 `file_dialog_show` 由引擎封装：用户选完后，引擎把选中的文件/目录
-## 拷进应用缓存目录并回传真实路径，不需要申请存储权限。
+## 「导入」：桌面用内置文件对话框，Android 用 SAF 系统选择器。
+## Android 不能用内置 `FileDialog`：11+ 分区存储下列不出 `/storage/emulated/0`（空列表），
+## 且内嵌 `Window` 在部分设备/引擎版本不渲染（点了没反应）。
+## 系统 `file_dialog_show` 由引擎封装：选完把文件/目录拷进缓存并回传真实路径，无需存储权限。
 func _on_import_pressed() -> void:
 	if OS.has_feature("android"):
 		_import_via_system_dialog()

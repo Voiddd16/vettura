@@ -1,13 +1,11 @@
 """构建信息戳：把 flavor / 版本 / commit / 构建时间写进 `game/build_info.json`。
 
-为什么是 `.json` 而不是 `.cfg`：Godot 导出时会**丢弃**未被 `include_filter`
-命中的 `.cfg` / `.txt`（实测过 `game/hud/build_manifest.cfg` 在导出的 PCK 里
-直接消失），而 `.json` 会保留、内容变了还会重新导入。构建信息必须在导出包里
-可读，所以只能走 `.json`。
-
-为什么 `custom_features` 要在这里注入：`export_presets.cfg` 被 `.gitignore`
-排除（每台机器的 SDK 路径不同），不能提交，所以 flavor 标记只能由构建脚本在
-导出那一步临时改写、导完还原——和 `hud_build.export_filter()` 是同一个套路。
+Godot 导出会丢弃未被 `include_filter` 命中的 `.cfg` / `.txt`（实测
+`game/hud/build_manifest.cfg` 在导出的 PCK 里消失），而 `.json` 会保留并在
+内容变化时重新导入，因此构建信息必须走 `.json`。
+`export_presets.cfg` 因每台机器的 SDK 路径不同而被 `.gitignore` 排除，
+flavor 标记只能在导出时临时注入 `custom_features`、导完还原
+（同 `hud_build.export_filter()`）。
 """
 
 from __future__ import annotations

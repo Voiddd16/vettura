@@ -1,16 +1,11 @@
 extends RefCounted
 ## 构建信息（读 `res://game/build_info.json`，由 `scripts/build/build_info.py` 在导出前生成）。
-##
-## 用 `const BuildInfo := preload("res://game/build_info.gd")` 取用，**不要**
-## 加 `class_name`：全局类名依赖 `.godot/global_script_class_cache.cfg`，而
-## headless 冒烟/CI 在没有重新导入工程时读不到，会直接 parse error。
-##
-## 为什么用 `.json` 而不是 `.cfg`：Godot 导出时会丢弃未被 `include_filter` 命中的
-## `.cfg` / `.txt`（实测过），`.json` 会保留、内容变了还会重新导入。构建信息必须
-## 在包里可读，所以只能走 `.json`。
-##
-## 从编辑器直接跑（没跑过构建脚本）时文件不存在，全部字段降级成"未知的 dev 构建"
-## ——**不报错**，因为"还没构建过"是正常状态，不是故障。
+## 用 `const BuildInfo := preload("res://game/build_info.gd")` 取用，不要加 `class_name`：
+## 全局类名依赖 `.godot/global_script_class_cache.cfg`，headless 冒烟/CI 未重新导入时会 parse error。
+## 用 `.json` 而非 `.cfg`：Godot 导出会丢弃未被 `include_filter` 命中的 `.cfg` / `.txt`（实测），
+## `.json` 会保留且内容变了会重新导入——构建信息必须在包里可读。
+## 编辑器直接跑（没跑构建脚本）时文件不存在，字段降级成「未知的 dev 构建」且不报错，
+## 因为「还没构建过」是正常状态。
 
 const PATH := "res://game/build_info.json"
 
@@ -94,7 +89,7 @@ static func _arch() -> String:
 	return "unknown"
 
 
-## 文件缺失时的兜底：把它当成"未标记的开发构建"，而不是错误。
+## 文件缺失时的兜底（未标记的开发构建）。
 static func _fallback() -> Dictionary:
 	return {
 		"version": String(ProjectSettings.get_setting("application/config/version", "0.0.0")),

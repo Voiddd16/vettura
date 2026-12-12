@@ -5,10 +5,8 @@ extends Node
 ## godot --headless --path . res://game/controls_smoke.tscn
 ## ```
 ##
-## 为什么不只测 Rust：这一层真正的风险在**字典键名**。`step()` 返回的键名与
-## `apply_frame()` 读取的键名一旦对不上，Rust 侧单测全绿、游戏里却"车不动"，
-## 而且没有任何报错。所以这里用真实的 `ControlHub` 走一遍：
-## 建 → 装 profile → 塞采样 → 取帧 → 合成反馈。
+## 这一层测的是字典键名：`step()` 与 `apply_frame()` 的键名对不上时，Rust 单测全绿但游戏里
+## 「车不动」且无报错。故用真实 `ControlHub` 走一遍：建 → 装 profile → 塞采样 → 取帧 → 合成反馈。
 
 const PROFILE := """
 [[profile]]

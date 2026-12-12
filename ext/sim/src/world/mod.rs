@@ -1,6 +1,6 @@
 //! Jolt 世界节点：主项目进入赛车模拟的入口。
 //!
-//! 它做四件事，别的什么都不做：
+//! 职责：
 //!
 //! 1. **加载赛道**：`models*.ini` / `surfaces.ini` / `ai/fast_lane.ai` /
 //!    `data/sections.ini` / `groove.ini`，把碰撞体装进 Jolt 静态网格，渲染侧
@@ -17,8 +17,8 @@
 //!    赛道 / 计时数据打成 JSON，经 UDP / TCP 发到配置的地址（见
 //!    [`vettura_world::TelemetrySink`]）。
 //!
-//! 之所以放在 `vettura-godot` 而不是 `vettura-world`，是因为它需要依赖节点树与
-//! `ProjectSettings`；`vettura-world` 保持 headless，仍可被 CLI 与测试直接复用。
+//! 放在 `vettura-godot` 是因为依赖节点树与 `ProjectSettings`；`vettura-world`
+//! 保持 headless，供 CLI 与测试复用。
 
 use godot::classes::{INode3D, MeshInstance3D, Node, Node3D};
 use godot::prelude::*;
@@ -241,7 +241,6 @@ impl WorldBody {
         self.unload();
 
         // 四段计时：解析 / 建世界与碰撞网 / AI 线与赛车线 / 视觉 KN5 实例化。
-        // 这一轮只打点、不改加载流程——先量再拆，别把最贵的那段优化错。
         let mut timings: Vec<(&'static str, f64)> = Vec::with_capacity(4);
         let mut stage_start = std::time::Instant::now();
 
@@ -342,8 +341,6 @@ impl WorldBody {
                 }
             }
         }
-        // 视觉实例化是第四段。build_visual_mesh=false 时这一段没做事，
-        // 日志显示 "-" 而不是 0ms，免得被误读成"视觉不贵"。
         if build_visual_mesh {
             timings.push(("visual", stage_start.elapsed().as_secs_f64() * 1000.0));
         }
@@ -1189,9 +1186,8 @@ impl WorldBody {
 
     /// 全部可用赛规 id：内置 + `config/rulesets/<id>/`（也认摊平的 `<id>.toml`）。
     ///
-    /// 注意这是**装了哪些**，不是**哪些能用**：带 Lua 脚本的包、id 与目录名不一致
-    /// 的包都会出现在这里，选中时由 [`Self::set_race_ruleset`] 报出具体原因。
-    /// 藏起来只会让人不知道"我明明放进去了"。
+    /// 这里列的是已安装的包（含脚本损坏或 id 与目录名不一致的包）；可用性由
+    /// [`Self::set_race_ruleset`] 在选中时报出具体原因。
     #[func]
     pub fn race_rulesets(&self) -> PackedStringArray {
         PackedStringArray::from(
@@ -2189,9 +2185,7 @@ impl WorldBody {
 mod tests {
     use super::{GRID_SLOTS, GRID_SPACING_M};
 
-    /// 发车格参数是物理层的输入，必须落在 `TrackModule::spawn_poses` 的钳制范围内。
-    ///
-    /// 编译期断言而不是运行时测试：这两个常量写错的代价是发车位全部落回线外，
-    /// 那属于代码错误，不是环境错误。
+    /// 发车格参数必须在 `TrackModule::spawn_poses` 的钳制范围内；写错会让发车位
+    /// 全部落回线外，属于代码错误。
     const _: () = assert!(GRID_SLOTS > 0 && GRID_SPACING_M >= 2.0 && GRID_SPACING_M <= 100.0);
 }

@@ -1,8 +1,7 @@
 //! 纵向能力诊断：真实车辆的直线加速 / 刹车减速度 vs 速度。
 //!
-//! AI 速度规划里的 `planning_decel_mps2` 与油门模型都必须是这两个包络的
-//! 保守估计，否则要么刹不停（撞墙）要么白丢直线速度。跑这个探针就是拿实测
-//! 包络去校准规划器，而不是拍脑袋给常数。
+//! `planning_decel_mps2` 与油门模型取这两个包络的保守值，否则会刹不停或白丢
+//! 直线速度；探针输出用于校准规划器。
 //!
 //! ```bash
 //! cargo test -p vettura-world --test longitudinal_probe -- --ignored --nocapture

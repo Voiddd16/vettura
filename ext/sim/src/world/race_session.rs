@@ -632,8 +632,7 @@ impl RaceSession {
     /// 把本 tick 的事件翻译成 HUD 的一句话 + 事件流条目。
     /// 把运行期失效的脚本报一次。
     ///
-    /// **不能静默**：脚本坏了意味着那条判定的罚则从此不再出现，玩家只会看到
-    /// "某条规则莫名其妙不生效"。这里按"新出现的"增量上报，不每帧刷屏。
+    /// 脚本坏掉会让对应罚则消失；按"新出现的"增量上报，不每帧刷屏。
     fn report_script_failures(&mut self) {
         let failures = self.control.script_failures();
         if failures.len() <= self.reported_script_failures {

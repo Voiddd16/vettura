@@ -1,17 +1,10 @@
 extends Control
-## 遥测风格 HUD 根节点。
-##
-## 版式参考浏览器模拟器的数据密集 HUD（LibreCorsa 的 telemetry / broadcast 系）：
-## 左侧计时塔与实时 delta，右上轮胎/刹车，右中车辆状态，右下近距离雷达，
-## 底部中央挡位/速度/转速，左下踏板轨迹。所有模块只读共用状态层，
-## 每个模块自己决定显示时机（例如圈速卡只在新圈后 5 秒出现）。
-##
-## 坐标单位是 1080p 设计像素，模块按屏幕高度整体缩放；超宽屏只拉开左右两栏，
-## 中心模块保持在画面中点。窄于 1280 设计像素时进入紧凑模式，隐藏左右次要栏。
-##
-## 手机（触屏小屏）另走 `_layout_phone()`：只留一块紧凑信息板与事件条，
-## 桌面版的计时塔/轮胎墙/状态 MFD/轨迹全部收起——它们在 6 寸屏上是 2 mm 的字，
-## 且右下雷达、左下轨迹会被触屏踏板压住。
+## 遥测风格 HUD 根节点。版式参考数据密集 HUD（LibreCorsa telemetry / broadcast）：
+## 左计时塔 + 实时 delta、右上轮胎/刹车、右中车况、右下雷达、底部挡位/速度/转速、左下踏板轨迹。
+## 模块只读共用状态层，各自决定显示时机（如圈速卡只在新圈后 5 秒出现）。
+## 坐标以 1080p 设计像素计，按屏高整体缩放；超宽屏只拉开左右栏、中心保持中点；窄于 1280 进紧凑模式。
+## 手机走 `_layout_phone()`：只留紧凑信息板 + 事件条，桌面各模块收起（6 寸屏上是 2 mm 的字，
+## 且右下雷达/左下轨迹会被触屏踏板压住）。
 
 const Look := preload("res://game/hud/styles/telemetry/tm_theme.gd")
 const State := preload("res://game/hud/shared/race_state.gd")
@@ -35,8 +28,8 @@ const Feed := preload("res://game/hud/styles/telemetry/tm_feed.gd")
 const Results := preload("res://game/hud/styles/telemetry/tm_results.gd")
 const PhoneCluster := preload("res://game/hud/styles/telemetry/tm_phone.gd")
 
-## 手机布局的设计基准高度：比桌面的 1080 小，等于把整块 HUD 统一放大一档，
-## 让 8–11 px 的标签在 6 寸屏上不至于糊成一片。
+## 手机布局基准高度：比桌面 1080 小，等于把 HUD 整体放大一档，
+## 让 8–11 px 标签在 6 寸屏上不糊。
 const PHONE_REF_HEIGHT := 900.0
 ## 手机底部留给触屏滑杆/踏板的实际像素高度（滑杆 96 + 边距 24）。
 const TOUCH_BOTTOM_RESERVE := 120.0

@@ -1,31 +1,18 @@
 //! 运行期可变部分：动态 filter、warn 聚合、全局状态与配置热重载。
 //!
-//! # 为什么自研 [`DynamicFilter`]
+//! `tracing-subscriber 0.3.23` 未导出 `filter::reloading`，所以 [`DynamicFilter`]
+//! 把 [`EnvFilter`] 塞进 `RwLock`；`callsite_enabled` 保持 `Interest::sometimes()`，
+//! 避免调用点缓存钉死过滤结果，换指令后下一条事件立即生效。
 //!
-//! `tracing-subscriber 0.3.23` 还没有 `filter::reloading` 模块（那是 0.4 的事），
-//! `fmt_layer.with_filter_reloading` 底层的 `reloading` 类型也未导出。自研很薄：
-//! [`DynamicFilter`] 把 [`EnvFilter`] 塞进 `RwLock`，`Filter::enabled` 每次读锁
-//! 拿最新指令；`callsite_enabled` 保持默认 `Interest::sometimes()`，tracing 的
-//! 调用点缓存就不会把过滤结果钉死——换指令后下一条事件立即按新级别走。
+//! 每 sink 一把 [`WarnGate`]：同一 callsite 5s 内首条放行、重复只计数，窗口结束
+//! 由 [`poll_config_reload`] 低频 flush 出一条聚合事件；只从聚合者 gate 发出
+//! （file > console > ring），其余 sink 经 bypass 收同一行。`vettura_log` 前缀
+//! 是我们自己的诊断事件，直接 bypass 防递归。
 //!
-//! # warn 聚合（Gate）
-//!
-//! 每帧都可能刷的 warn（如 world 的 dropped contacts）会把 ring 和文件刷爆。
-//! 每个 sink 一把 [`WarnGate`]：同一 callsite 在 5s 窗口内首条放行、重复只
-//! 计数；窗口结束后由 [`poll_config_reload`] 低频 flush 出一条聚合事件（只从
-//! "聚合者"那把 gate 发——file 优先，其次 console，最后 ring——其余 sink 会
-//! 通过 bypass 收到同一份聚合行，不重复报数）。`vettura_log` 前缀 target 是
-//! 我们自己的诊断事件，直接 bypass，防递归。
-//!
-//! # 状态与热重载
-//!
-//! [`LogState`] 是安装期创建的全局单例：当前配置、运行期级别覆盖
-//! （`VetturaLogger.set_level`）、各 sink 的动态 filter、聚合者 gate、ring、
-//! 配置文件 mtime。`lib.rs` 的 `on_main_loop_frame` 每帧调
-//! [`poll_config_reload`]（内部 0.5s 节流）：flush 聚合 + mtime 变了就重读
-//! `user://log.cfg`。热重载只应用级别类键（level/console_level/ring_capacity）；
-//! sink 结构（enabled/file/dir/rotate/max_files/console）变化只能重启生效，
-//! 只 warn 不重建。
+//! [`LogState`] 是安装期创建的全局单例：配置、运行期级别覆盖、各 sink 动态
+//! filter、聚合者 gate、ring、配置 mtime。`on_main_loop_frame` 每帧调
+//! [`poll_config_reload`]（0.5s 节流）：flush 聚合 + mtime 变了重读
+//! `user://log.cfg`；热重载只应用级别类键，sink 结构变化只 warn 不重建。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
@@ -673,8 +660,7 @@ pub fn poll_config_reload() {
 
 /// 发一条聚合事件：`vettura_log` 前缀 target 保证各 sink 的 gate 都 bypass。
 ///
-/// 报的是**区间**而不是"此刻"：如果只写"抑制了 N 条"，等于把 N 个事件伪造到
-/// 汇总时刻，读时间线的人会被骗（"为什么 12:00 突然刷了 300 条告警"）。
+/// 报区间而非"此刻"：把被抑制事件写成发生在汇总时刻会扭曲时间线。
 fn emit_aggregate(aggregate: Aggregate) {
     let snapshot = aggregate.snapshot;
     tracing::warn!(

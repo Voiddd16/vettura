@@ -21,8 +21,7 @@ extends Node3D
 ## - `MAT_DUMP`：逗号分隔的材质名，打印 albedo/roughness/贴图尺寸并导出 PNG；
 ## - `PERF`：`x,y,z:lx,ly,lz`，固定机位测平均帧时间与 draw call。
 ##
-## 与 `game/drive.tscn` 的区别：不带车、不带 FX/天气，只验证赛道几何与材质，
-## 便于逐帧对照（例如投影开关、湿层、LOD 去重）。
+## 用于逐帧对照投影开关、湿层、LOD 去重等赛道几何与材质问题。
 
 const DEFAULT_TRACK := "res://mods/daytona_2017"
 const DEFAULT_LAYOUT := "roadcourse"

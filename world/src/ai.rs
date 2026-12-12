@@ -75,17 +75,13 @@ pub struct AiDriverTuning {
     /// 按干地规划，AI 会带着干胎的速度冲进第一个弯。
     pub surface_grip: f32,
     /// 偏航阻尼增益：每 1 rad/s 的「期望横摆角速度 − 实际横摆角速度」补多少
-    /// 份额的锁角。默认 `0.0`（关闭）。
+    /// 份额的锁角，默认 `0.0`。期望角速度 `v·κ`，推头补锁、甩尾减锁（Simplix
+    /// `SteerAngle` 的偏航项）。
     ///
-    /// 期望角速度是 `v·κ`。车推头时它补锁，甩尾时它减锁——这是 Simplix
-    /// `SteerAngle` 里那个偏航项的作用。
-    ///
-    /// **实测在 Daytona roadcourse + 992 GT3 R 上，任何非零增益都让整圈
-    /// 结果变差且不可复现地跳变**（0.05 → 127.92 s；0.10 → 136.23 s 且偏线
-    /// 31 m；0.30 → 127.68 s；0.60 → 135.57 s 且只跑完一圈）。原因大概是它
-    /// 与航向/横向反馈共用同一份权限预算、且期望值是「曲率×车速」而不是
-    /// 车的实际横摆响应，在极限附近两个回路互相激励。保留接口而非删除，
-    /// 是为了以后配合「按位置自标定的包络」再试一次。
+    /// Daytona + 992 GT3 R 实测任何非零值都变差且跳变（0.05 → 127.92 s；
+    /// 0.10 → 136.23 s / 偏线 31 m；0.30 → 127.68 s；0.60 → 135.57 s 且只跑完
+    /// 一圈）：它与航向/横向反馈共用权限预算，期望值取 `曲率×车速` 而非实际
+    /// 横摆响应，极限附近互相激励。保留接口供「按位置自标定的包络」再试。
     pub yaw_gain: f32,
     /// 方向盘指令的速率上限，锁角份额/秒，默认 `2.5`；`0` 表示不限。
     ///
@@ -241,17 +237,12 @@ const PLAN_LATERAL_HIGH_DF_MAX_G: f32 = 0.55;
 
 /// 普通车（GT3、房车、公路车）的横向抓地策略：`(μ 使用份额, 基础上限 g)`。
 ///
-/// 同样的 0.38 / 0.55 g 用在一台 μ=1.67 的 GT3 上，只让 AI 用到车辆实际
-/// 横向能力的 42%（Daytona 整圈 167 s）。GT3 没有 F1 那种「Jolt 交不出 μ」
-/// 的问题，所以按轮胎数据走。
-///
-/// 0.855（≈1.43 g）是**实测出来的**，不是猜的：定圆探针
-/// （`assets/tests/ai_skidpad.rs`）在这台车上量到稳态 1.35–1.43 g，把这个
-/// 份额开到这个值后，AI 在 60/100/200 m 圆上稳态 1.32–1.39 g、横向误差
-/// 0.01–0.10 m。0.75（1.25 g）配合速度余量只能兑现 1.17 g，白扔掉 10% 抓地。
-///
-/// 上限 1.45 g 比份额算出来的 1.43 g 留一点余量，只是不让封顶先咬住——真正
-/// 决定弯速的是份额与自标定。
+/// 0.38 / 0.55 g 用在 μ=1.67 的 GT3 上只兑现车辆能力的 42%（Daytona 167 s）；
+/// GT3 没有 F1 那种「Jolt 交不出 μ」的问题，按轮胎数据走。
+/// 0.855（≈1.43 g）来自定圆探针 `assets/tests/ai_skidpad.rs`：实测稳态
+/// 1.35–1.43 g，取该份额后 AI 在 60/100/200 m 圆上稳态 1.32–1.39 g、横向误差
+/// 0.01–0.10 m；0.75（1.25 g）只兑现 1.17 g，白扔 10% 抓地。
+/// 上限 1.45 g 略高于份额算出的 1.43 g，只为避免封顶先咬住。
 const PLAN_LATERAL_SHARE: f32 = 0.855;
 const PLAN_LATERAL_BASE_MAX_G: f32 = 1.45;
 
@@ -509,18 +500,15 @@ const ENVELOPE_BUCKET_M: f32 = 10.0;
 const ENVELOPE_MIN: f32 = 0.55;
 const ENVELOPE_MAX: f32 = 1.0;
 
-/// 自标定的初始值：**先保守，再往上长**。
+/// 自标定的初始值：先保守，再往上长。
 ///
-/// 手调的 `PLAN_LATERAL_SHARE = 0.75`（≈1.25 g）本身就是贴着车的极限
-/// （实测 1.34 g@低速），余量只有 7%。在这个余量上跑，几个厘米的走线误差
-/// 就能决定「过弯」还是「撞墙」——实测表现为同样的代码在 2 圈内干净、
-/// 第 3 圈突然在椭圆弯撞墙，且换一个常数就换一个结果。
+/// 手调 `PLAN_LATERAL_SHARE = 0.75`（≈1.25 g）贴着实测极限 1.34 g@低速，
+/// 余量仅 7%，几厘米走线误差就决定过弯还是撞墙：同样代码 2 圈干净、第 3 圈
+/// 在椭圆弯撞墙，换常数就换结果。
 ///
-/// 所以起始值取 0.75（≈0.94 g，只有车实际能力的 70%），让每一段都先用
-/// 有余量的包络跑，干净就慢慢长回 1.0。这样「哪里能用满、哪里必须收」
-/// 是学出来的，不是猜出来的。实测 0.80 / 0.85 起步时第三圈仍会撞墙，
-/// 0.75 起步三圈干净——这本身就是「手调余量不可靠、必须留足再往上长」
-/// 的证据。
+/// 起始值取 0.75（≈0.94 g，车实际能力的 70%），每段先用有余量的包络跑，
+/// 干净再慢慢长回 1.0，让「哪里能用满、哪里必须收」由学习决定。实测
+/// 0.80 / 0.85 起步第三圈仍撞墙，0.75 起步三圈干净。
 const ENVELOPE_START: f32 = 0.75;
 
 /// 跑宽时下调包络的速率（每秒、严重度为 1 时）。
@@ -664,15 +652,11 @@ fn lateral_limit_mps2(spec: &VehicleSpec, speed_mps: f32) -> f32 {
 
 /// Conservative braking deceleration at a given speed, m/s².
 ///
-/// Two independent limits, and the planner takes the lower:
-///
-/// * the brake torque (`brakes.ini` MAX_TORQUE × front/rear share, turned into
-///   ground force by the wheel radius), which does not care about speed;
-/// * the tyre grip, which grows with aerodynamic downforce — that is why an F1
-///   brakes at 1.15 g in a hairpin and 4 g at 270 km/h.
-///
-/// Planning on the torque alone would either brake far too early at speed (if
-/// capped low, as before) or assume a hairpin stop that the tyres cannot do.
+/// The planner takes the lower of two limits: brake torque (`brakes.ini`
+/// MAX_TORQUE × front/rear share ÷ wheel radius), independent of speed, and
+/// tyre grip, which grows with downforce (F1: 1.15 g in a hairpin, 4 g at
+/// 270 km/h). Torque alone would brake far too early at speed or assume a
+/// hairpin stop the tyres cannot deliver.
 fn planning_decel_mps2(spec: &VehicleSpec, speed_mps: f32) -> f32 {
     let peak = spec.brakes.max_torque_nm.max(0.0);
     let share = spec.brakes.front_share.clamp(0.0, 1.0);
@@ -773,18 +757,14 @@ impl AiTraffic {
 
 /// Follows an [`AiSpline`] with curvature feedforward and path feedback.
 ///
-/// Steering is split into a preview-curvature feedforward (Ackermann plus a
-/// tyre-slip term) and a Stanley-style feedback on heading and cross-track
-/// error. Pure pursuit alone needed metres of offset before it commanded
-/// enough lock for the tyres, which made the car run wide in every long
-/// corner.
+/// Steering combines preview-curvature feedforward (Ackermann plus tyre slip)
+/// and Stanley-style heading/cross-track feedback; pure pursuit alone needed
+/// metres of offset before commanding enough lock, running wide in long corners.
 ///
-/// The driver is deliberately independent of [`World`](crate::World): call
-/// [`AiDriver::update_view`] with the latest vehicle view and pass the
-/// returned [`DriveInput`] to
-/// [`World::set_input`](crate::World::set_input). This keeps AI drivers usable
-/// from tests, replays and the Godot bridge without adding hidden state to the
-/// world.
+/// The driver is independent of [`World`](crate::World): feed the latest view to
+/// [`AiDriver::update_view`] and pass the returned [`DriveInput`] to
+/// [`World::set_input`](crate::World::set_input). This keeps it usable in tests,
+/// replays and the Godot bridge without hidden state in the world.
 #[derive(Clone, Debug)]
 pub struct AiDriver {
     line: AiSpline,
@@ -1209,33 +1189,26 @@ impl AiDriver {
         if !target_speed.is_finite() || target_speed < 0.5 {
             target_speed = self.tuning.fallback_speed_mps;
         }
-        // 刹车感知速度规划：单一 lookahead 点在高速段看不见下一个慢弯——
-        // 43 m/s 的车前瞻只有 ≈39 m（`speed × lookahead_s`），等目标点掉进
-        // 弯道时已离弯心不到一个车身的刹车距离，重刹 + ABS 兜底也救不回
-        // （实测 horseshoe 双倍限速进弯、撞墙搁浅）。这里把「未来一整段
-        // 刹车距离内」的授权速度都折算回当前位置取最小：
+        // 刹车感知速度规划：单 lookahead 在 43 m/s 时只有 ≈39 m，等目标点进弯
+        // 已不到一个车身的刹车距离（实测 horseshoe 双倍限速进弯撞墙搁浅）。
+        // 把未来整段刹车距离内的授权速度折回当前取最小：
         // `v_allow(d)² = v_target(d)² + 2·a_plan·d`。
-        // 规划减速度吃难度：低难度晚刹（包络松），100 以上（Pro）甚至刹得
-        // 比车辆真实能力更狠——AC 里 >100 的 AI 就是这么不讲道理。
-        // 减速度本身随速度变化：下压力在 250 km/h 给出 ~4 g，在发夹弯只有
-        // ~1.2 g，所以取当前速度下的值，走廊里再和弯速下的值取平均。
+        // 减速度随难度：低难度晚刹，>100（Pro）甚至比车辆真实能力更狠（AC 设定）；
+        // 随速度：下压力在 250 km/h 给 ~4 g、发夹弯 ~1.2 g，走廊里再与弯速值取平均。
         let plan_decel =
             (planning_decel_mps2(spec, speed) * brake_learn * surface_grip * skill.brake)
                 .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
         let horizon = (speed * speed / (2.0 * plan_decel) + self.tuning.max_lookahead_m)
             .min(PLAN_MAX_HORIZON_M);
-        // 现在就必须维持的最小减速度，m/s²。
+        // 现在必须维持的最小减速度，m/s²。
         //
-        // 只看「当前速度 vs 当前包络」永远刹得太晚：912 m 处到 933 m 的
-        // 半径 26 m 回头弯之间，包络在 921 m 处还允许 17.6 m/s，等目标速度
-        // 掉到车速以下时离弯心只剩 8 m，车于是带着 15 m/s 进弯、满舵推头
-        // 外抛 14 m。
-        //
-        // 正确的不变量是：如果从这一时刻起以恒定减速度 a' 刹车，到达每个
-        // 采样点时的速度都必须已经不高于该点的弯速 ，即
-        // `v² − 2·a'·d ≤ v_corner²`。对所有采样点取最大值就是「现在就得刹
-        // 这么多」——贴着包络行驶时它正好等于 plan_decel，低于包络时它为正
-        // 但更小，于是车会平滑地贴着包络提前刹车，而不是等到超速才反应。
+        // 只看当前速度 vs 当前包络太晚：912→933 m 的 26 m 回头弯，包络在
+        // 921 m 还允许 17.6 m/s，等目标速度掉到车速以下只剩 8 m，车带着
+        // 15 m/s 进弯、满舵推头外抛 14 m。
+        // 不变量：若从现在起以恒定 a' 刹车，到每个采样点的速度都不高于该点
+        // 弯速 `v² − 2·a'·d ≤ v_corner²`；取所有采样点最大值就是「现在就得
+        // 刹这么多」。贴着包络时等于 plan_decel，低于包络时更小，于是提前
+        // 平滑贴着包络走，而不是等超速才反应。
         let mut required_decel = 0.0f32;
         let mut distance = PLAN_SPACING_M;
         let mut prev_tangent: Option<Vec3> = None;
@@ -1530,17 +1503,16 @@ impl AiDriver {
 
     /// 交通决策：并排车的横向约束、选边超车、跟车限速。
     ///
-    /// 参考 Speed Dreams `TOpponent::Classify` + `TCollision::AvoidTo` +
+    /// 参考 Speed Dreams `TOpponent::Classify` / `TCollision::AvoidTo` /
     /// `TDriver::Runaround` 的分层：
     ///
-    /// 1. **并排优先**：`|Δs| < 车长+余量` 的车不允许被挤——它在哪一侧，
-    ///    那一侧的可用横移就被压到「离它一个最小横向间距」为止；
-    /// 2. **前方挡路**的最近一辆决定超车侧：只有确实比它快、且那一侧放得下
-    ///    才超；否则跟在后面；
-    /// 3. 速度上限按两条独立约束取小：跟车安全速度
-    ///    `√(v_other² + 2·a·(gap − 跟车距离))`，以及「到达它身边时刚好完成
-    ///    横移」反推的 `v_other + gap / t_横移`；
-    /// 4. 横移本身带速率限制并锁存选边，所以让线/回线是连续动作。
+    /// 1. 并排优先：`|Δs| < 车长+余量` 的车不允许被挤，其所在侧的可用横移
+    ///    压到最小横向间距；
+    /// 2. 前方挡路的最近一辆决定超车侧：只有确实更快且放得下才超，否则跟车；
+    /// 3. 速度上限取两条约束的较小值：跟车安全速度
+    ///    `√(v_other² + 2·a·(gap − 跟车距离))`，与完成横移反推的
+    ///    `v_other + gap / t_横移`；
+    /// 4. 横移带速率限制并锁存选边，让线 / 回线是连续动作。
     fn traffic_plan(
         &mut self,
         projection: &AiProjection,

@@ -1,26 +1,14 @@
 @tool
 extends Node3D
 class_name RainSystem
-## Godot 4.3+ Mobile 雨天系统（Android / iOS）。
-##
-## 选型：
-## - 雨丝：GPUParticles3D + 自定义 spatial shader，GPU 模拟；不逐帧遍历粒子。
-## - 地面涟漪：MultiMesh 小池（<=6）+ 程序化圆环 shader；不用 Decal，
-##   规避 Mobile 每 Mesh 最多 8 个 Decal 的限制。
-## - 水花：独立 GPUParticles3D，GPU 模拟；只在相机附近的地面平面发射。
-## - 远景：WorldEnvironment depth fog + height fog；不使用 volumetric_fog。
-## - 屏幕雨痕：CanvasLayer 程序化 shader，默认关闭，低画质强制关闭。
-##
-## 版本依赖：
-## - Godot 4.3+（当前工程 4.7 验证）。
-## - RenderingServer.get_current_rendering_method()（4.2+）。
-## - GPUParticles3D / ParticleProcessMaterial.particle_flag_align_y（4.0+）。
-## - MultiMesh.use_colors / set_instance_color（4.0+）。
-## - AudioStreamGenerator 仅在显式开启 enable_audio 时使用。
-##
-## 挂载：作为 Camera3D 的子节点，或放在场景根后由脚本自动查找相机。
-## 建议把本节点挂到相机下；它会 top_level=true 并每帧跟随相机位置，
-## 发射体积不继承相机旋转，避免转头时雨跟着转/粘屏。
+## Godot 4.3+ Mobile 雨天系统（Android / iOS，工程用 4.7 验证）。
+## 选型：雨丝/水花用 GPUParticles3D + 自定义 shader（GPU 模拟，不逐帧遍历）；
+## 涟漪用 MultiMesh 小池（<=6）+ 程序化圆环 shader（不用 Decal，规避 Mobile 每 Mesh 最多 8 个 Decal）；
+## 远景用 depth/height fog（不用 volumetric_fog）；屏幕雨痕用 CanvasLayer shader（默认关、低画质强制关）。
+## 依赖 4.0+ 的 GPUParticles3D / MultiMesh.use_colors，4.2+ 的 get_current_rendering_method；
+## AudioStreamGenerator 仅在开启 enable_audio 时用。
+## 挂载：作为 Camera3D 子节点，或放场景根由脚本查相机。节点 `top_level=true` 每帧只跟随相机位置，
+## 发射体积不继承旋转，避免转头时雨粘屏。
 
 signal quality_changed(value: int)
 signal parameters_changed
@@ -41,19 +29,17 @@ const MAX_RIPPLES_BY_QUALITY := [3, 6, 8]
 const DROP_WIDTH_BY_QUALITY := [0.008, 0.011, 0.014]
 const DROP_LENGTH_BY_QUALITY := [0.24, 0.34, 0.46]
 const SPLASH_AMOUNT_CAP := 240
-## 灯光发现（`find_children`）的节流周期，秒。场景树很大时每帧遍历会吃掉
-## 移动端预算；没有太阳/局部灯的场景（车库、夜晚）尤其会每帧全树扫描。
+## 灯光发现（`find_children`）节流周期（秒）：每帧全树遍历会吃掉移动端预算，
+## 车库/夜晚等无灯场景尤其明显。
 const LIGHT_SCAN_INTERVAL_S := 2.0
 ## 局部光源 uniform 名缓存，避免每帧用 `%` 拼字符串。
 const LOCAL_LIGHT_UNIFORM_NAMES := [
 	"local_light_pos_0", "local_light_pos_1", "local_light_pos_2",
 	"local_light_color_0", "local_light_color_1", "local_light_color_2",
 ]
-## 粒径谱的终端速度以 13 m/s 为基准；`fall_speed_mps` 用它做整体倍率，
-## 这样 Inspector 里的「下落速度」仍然有效（预设也按它调）。
+## 粒径谱终端速度以 13 m/s 为基准，`fall_speed_mps` 做整体倍率，Inspector 的下落速度才有效。
 const FALL_SPEED_REFERENCE_MPS := 13.0
-## `drop_length` / `stretch_multiplier` 的默认值：v3 的长度由曝光积分
-## |v|·T 决定，这两个旧参数作为整体形状倍率保留，默认值必须等于 1.0。
+## v3 雨丝长度由曝光积分 |v|·T 决定；`drop_length` / `stretch_multiplier` 作为整体形状倍率保留，默认必须 1.0。
 const DROP_LENGTH_REFERENCE_M := 0.34
 const STRETCH_REFERENCE := 1.15
 
@@ -281,10 +267,8 @@ var _parameters_dirty := true
 var _compat_fallback := false
 var _rendering_method := ""
 
-## 四档粒径谱；每项独立粒子层、终端速度、宽度、softness 与数量占比。
-## 终端速度经验值来自 Marshall–Palmer/Atlas 类关系
-## v(D) ≈ 9.65 - 10.3·exp(-0.6·D_mm)（m/s，D 为直径 mm）；
-## 这里取各档速度区间，避免在 shader 里做开方/指数。
+## 四档粒径谱：每项独立粒子层、终端速度、宽度、softness、数量占比。速度取各档区间
+## （经验式 v(D) ≈ 9.65 - 10.3·exp(-0.6·D_mm)），避免 shader 里做开方/指数。
 const RAIN_CLASSES := [
 	{"name": "Large", "d_min": 2.6, "d_max": 4.6, "v_min": 8.2, "v_max": 9.6,
 		"fraction": 0.06, "width": 0.013, "softness": 0.12, "distance": 55.0},
@@ -337,9 +321,8 @@ var _dof_attributes: CameraAttributesPractical
 var _dof_previous_attributes: CameraAttributes
 var _dof_applied := false
 
-## 每帧都要写几十个 shader uniform / Environment 属性的函数按低频节流。
-## 这些值以秒级变化（雨量、风向、灯光、雾），10/20 Hz 的更新肉眼无法分辨，
-## 但能省掉雨系统在干燥天气下也要做的固定 CPU 工作。
+## 每帧写几十个 uniform 的函数按低频节流：雨量/风向/灯光/雾以秒级变化，10/20 Hz 肉眼无差别，
+## 却省下干燥天气时的固定 CPU 开销。
 const WEATHER_POLL_S := 0.2
 const LIGHT_UPDATE_S := 0.1
 const PARTICLE_UPDATE_S := 0.2
@@ -438,9 +421,8 @@ func _process(delta: float) -> void:
 	if _parameters_dirty:
 		_apply_parameters()
 
-	# 干地（无雨、无湿度）不需要每帧重写 40 个雨 shader uniform、雾和湿材质。
-	# 进入干地时完整跑一次收尾，把粒子/雾/湿材质恢复到干燥状态，之后直接
-	# 返回；天气一变回湿/雨，下面的常规路径会自动恢复。
+	# 干地（无雨无湿度）不逐帧重写 uniform：进入时完整收尾一次（粒子/雾/湿材质归干）后直接返回，
+	# 天气转湿时常规路径自动恢复。
 	var dry := rain_amount <= 0.001 and ground_wetness <= 0.001
 	if dry:
 		if not _dry_settled:
@@ -719,9 +701,8 @@ func _find_environment() -> void:
 				return
 	_world_env = WorldEnvironment.new()
 	_world_env.name = "RainEnvironment"
-	# 没有现成环境时也复用工程默认环境（天空 shader / ACES / glow / 雾），
-	# 不要退回裸 ProceduralSkyMaterial——那会让独立挂 RainSystem 的场景
-	# 变成另一套画面。
+	# 无现成环境时复用工程默认 Environment（天空 shader / ACES / glow / 雾），
+	# 不退回裸 ProceduralSkyMaterial，否则独立挂 RainSystem 的场景画面会不一致。
 	var base := load("res://game_environment.tres") as Environment
 	var env: Environment
 	if base != null:
@@ -921,11 +902,8 @@ func _apply_dof() -> void:
 			_dof_attributes = null
 			_dof_previous_attributes = null
 		return
-	# 可选低品质 CameraAttributes DOF：Mobile 走光栅化 bokeh；默认关闭。
-	# 这里只用于近景虚化，不是逐滴 DOF；低配建议保持关闭。
-	#
-	# 只在第一次申请资源，之后调参复用同一个 CameraAttributes，避免每次
-	# `_apply_parameters`（雨量变化时会频繁触发）都 new 一个 Resource。
+	# 可选低品质 CameraAttributes DOF（Mobile 光栅化 bokeh，仅近景虚化、非逐滴）：默认关，低配建议保持关。
+	# 只第一次申请资源，后续调参复用同一个 CameraAttributes，避免雨量变化时反复 new Resource。
 	if not _dof_applied:
 		_dof_previous_attributes = _camera.attributes
 		_dof_attributes = CameraAttributesPractical.new()
@@ -945,10 +923,8 @@ func _apply_viewport_quality(tier: int) -> void:
 	var viewport := get_viewport()
 	if viewport == null:
 		return
-	# 3D 分辨率现在只有一个主人（DisplayPipeline）：这里把“雨量画质档位”
-	# 翻译成一个上限交过去。旧实现直接写 `scaling_3d_scale`，和
-	# DisplayPipeline 的动态分辨率互相覆盖，谁最后写谁生效 —— 结果移动端
-	# 从来没真正跑过动态分辨率，桌面全屏也时不时被打回固定比例。
+	# 3D 分辨率只归 DisplayPipeline 管：这里把雨量画质档位翻译成上限交过去。
+	# 旧实现直接写 `scaling_3d_scale` 会与动态分辨率互相覆盖，导致移动端从没真正跑过动态分辨率。
 	var low_end := RenderTier.is_low_end() or mobile_low_end
 	var cap := 1.0
 	match tier:
@@ -1021,9 +997,8 @@ func _update_particles() -> void:
 func _update_lighting() -> void:
 	if _rain_layers.is_empty():
 		return
-	# 灯光发现是场景树遍历，不能每帧做。没有太阳/局部灯的场景（车库、夜晚）
-	# 会让旧逻辑每帧全树 find_children；这里改成到期才重扫，同时让行驶中
-	# 最近的 3 盏灯能随位置更新。
+	# 灯光发现是全树遍历，到期才重扫；车库/夜晚无灯场景不必每帧 find_children。
+	# 行驶中最近的 3 盏灯随位置更新。
 	if _time >= _next_light_scan:
 		_next_light_scan = _time + LIGHT_SCAN_INTERVAL_S
 		if not _light_is_usable(_sun):
@@ -1173,24 +1148,19 @@ func _update_wetness() -> void:
 		var wet := clampf(ground_wetness, 0.0, 1.0)
 		material.albedo_color = base_albedo.darkened(0.22 * wet)
 		if forward_plus:
-			# 桌面有 SSR + 天空反射：湿沥青可以做到较低的粗糙度，让远处的
-			# 护栏/天空在路面上形成拉长的高光，而不是只有一层均匀的灰。
+			# 桌面有 SSR + 天空反射：粗糙度压低让护栏/天空拉出长高光；湿沥青是电介质，
+			# metallic 压到 0.12（某些路面材质 0.85 会把低角度太阳反成过曝白斑）。
 			material.roughness = maxf(lerpf(base_roughness, 0.30, 0.85 * wet), 0.24)
-			# 湿沥青是电介质：保留/提高介电高光，但绝不能沿用某些反射类路面
-			# 材质的 metallic=0.85——那会把低角度太阳反射成一整团过曝白斑。
 			material.metallic = minf(material.metallic, 0.12)
-			# 路面类材质的介电高光在加载时被压成 0（避免 AC envmap 缺失导致
-			# 纯白反光）；湿路面必须把它找回一部分，否则 SSR 没有高光可反射。
-			# 0.12 已足够让湿润表面接住天空/护栏的反射；再高会在低太阳角度
-			# 把太阳反射成一整团过曝白斑（Forward+ 的 bloom 会把它放大）。
+			# 路面介电高光加载时被压成 0（防 AC envmap 缺失导致纯白反光），湿路面须找回一部分
+			# SSR 才有高光可反射；0.12 足够接住反射，再高会被 bloom 放大成白斑。
 			var base_specular: Variant = entry.get("metallic_specular")
 			if base_specular != null:
 				material.set("metallic_specular",
 					lerpf(float(base_specular), 0.10, wet))
 		else:
-			# Mobile 无 SSR：靠低粗糙度 + 天空/环境 cubemap 反射近似湿感。
-			# 粗糙度 0.22~0.24、介电高光 0.20：能看到路面拉长的天光，但
-			# 比桌面（0.24 粗糙度 + SSR）保守，避免低端 GPU 过曝白斑。
+		# Mobile 无 SSR：靠低粗糙度 + cubemap 近似湿感。粗糙度 0.22~0.24、介电高光 0.20，
+		# 比桌面（0.24 + SSR）保守，避免低端 GPU 过曝白斑。
 			material.roughness = maxf(lerpf(base_roughness, 0.24, 0.72 * wet), 0.22)
 			material.metallic = minf(material.metallic, 0.08)
 			var base_specular: Variant = entry.get("metallic_specular")
@@ -1202,8 +1172,7 @@ func _update_wetness() -> void:
 func _update_atmosphere() -> void:
 	if _environment == null:
 		return
-	# 值没变就不碰 Environment：每次赋值都会把环境标脏并重算一堆 uniform。
-	# 雨量/湿度以秒级变化，2e-3 的死区足够跳过浮点抖动与无意义重写。
+	# 值没变就不碰 Environment（赋值会标脏并重算 uniform）；2e-3 死区跳过浮点抖动。
 	if absf(rain_amount - _atmo_rain) < ATMOSPHERE_EPSILON \
 			and absf(ground_wetness - _atmo_wet) < ATMOSPHERE_EPSILON:
 		return
@@ -1221,8 +1190,8 @@ func _update_atmosphere() -> void:
 		_environment.set("fog_height", 0.0)
 		_environment.set("fog_height_density", lerpf(0.0, 0.08, rain))
 	if forward_plus:
-		# 湿路面 + 雨幕需要屏幕空间反射和体积雾才能“像湿的”：SSR 提供拉长的
-		# 护栏/天空高光，体积雾把雨丝的远景层次压出来。晴天/干地不付这笔钱。
+		# 湿路面 + 雨幕才开 SSR / 体积雾：SSR 给拉长高光，体积雾压出雨丝远景层次；
+		# 晴天/干地不付这笔开销。
 		_environment.ssr_enabled = rain > 0.02 or wet > 0.05
 		_environment.volumetric_fog_enabled = rain > 0.05 or wet > 0.2
 		if _environment.volumetric_fog_enabled:

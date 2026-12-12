@@ -216,9 +216,7 @@ pub struct SegmentPlan {
     pub advance: Option<u32>,
 }
 
-/// 一节最早什么时候能开始。
-///
-/// 两个字段都是**下界**，同时写就是「两个都满足」：
+/// 一节最早什么时候能开始。两个字段都是下界，同时写取较晚者：
 ///
 /// | 写法 | 含义 |
 /// | --- | --- |
@@ -227,8 +225,8 @@ pub struct SegmentPlan {
 /// | `at = "..."` | 不早于某个绝对时刻（预约开赛） |
 /// | 两个都写 | 取**较晚**的那个 |
 ///
-/// 「较晚的那个」是有意的：真实赛程里正赛预约 14:00，前面排位拖了 10 分钟，
-/// 正赛跟着顺延到 14:10；反过来排位提前结束，也不会在 14:00 之前开赛。
+/// 正赛预约 14:00 而排位拖 10 分钟，正赛就顺延到 14:10；排位提前结束也不会
+/// 早于 14:00 开赛。
 ///
 /// ```toml
 /// [session.start]
@@ -291,10 +289,8 @@ impl StartRule {
     }
 }
 
-/// 一节的运行窗口（**上界**）。
-///
-/// [`StartRule`] 说的是「最早什么时候能开」，这里说「最晚什么时候必须结束」。
-/// 两个合起来才是完整的时刻表：
+/// 一节的运行窗口（上界）：[`StartRule`] 管最早开赛，这里管最晚结束，合起来
+/// 才是完整时刻表：
 ///
 /// ```toml
 /// [session.start]
@@ -304,8 +300,7 @@ impl StartRule {
 /// close = "2026-12-05T16:00:00+08:00"   # 16:00 前必须结束
 /// ```
 ///
-/// 到点由赛会挥格旗，按**当时**的名次结算——这也是真实赛事的做法（转播窗口
-/// 到了、天要黑了、赛道要关闭，比赛就提前结束）。
+/// 到点由赛会挥格旗，按当时名次结算（转播窗口、日落或闭赛都会提前结束比赛）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowRule {
     /// 必须在这个时刻之前结束，Unix 秒（UTC）。
@@ -636,10 +631,9 @@ impl WeekendPlan {
         self.sessions.iter().find(|session| session.id == id)
     }
 
-    /// 语义摘要：改一个圈数、换一个赛制、改发车格来源都会变；改 `name` 不会。
-    ///
-    /// 算法与 `race-control` 的 `RuleSet::digest` 相同（FNV-1a 64），
-    /// 但两个 crate 各自实现——共享 10 行哈希不值得扩大公开 API。
+    /// 语义摘要：改圈数、赛制或发车格来源都会变，改 `name` 不会。算法与
+    /// `race-control` 的 `RuleSet::digest` 相同（FNV-1a 64），但两个 crate
+    /// 各自实现——共享 10 行哈希不值得扩大公开 API。
     pub fn digest(&self) -> u64 {
         let mut hash = Fnv1a::new();
         hash.write(self.id.as_bytes());
@@ -779,10 +773,9 @@ impl WeekendPlan {
     }
 }
 
-/// 开赛时机：`at` 必须在合理范围内，分段会话不能只在第一段设时间。
-///
-/// 第一节写 `after_s` 是合法的——基准是「周末开始」，用来表达「整点开工、留
-/// 十分钟热身」。所以这里不报错，只在 `WEEKEND.md` 里说清基准是什么。
+/// 开赛时机：`at` 必须在合理范围内，分段会话不能只在第一段设时间。第一节
+/// 写 `after_s` 合法（基准是周末开始，可表达「整点开工、留十分钟热身」），
+/// 不报错，基准见 `WEEKEND.md`。
 fn check_start(at: &str, session: &SessionPlan) -> Vec<String> {
     let mut issues = Vec::new();
     let rule = session.start;

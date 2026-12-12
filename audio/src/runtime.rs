@@ -1,15 +1,16 @@
 //! 直接调用 FMOD Core API 播放 AC bank 内嵌采样的音频引擎。
 //!
-//! AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树，
-//! `Studio::getBus()` / 事件实例在 AC bank 上不可用。因此这里只用 Core API：
+//! AC1 是 FMOD Studio 1.08.12，`.bank` 是 Studio bank；但没有 kunos 的
+//! `common.bank` / `common.strings.bank` 就没有 master bus 与路径表，
+//! `Studio::getBus()` / 事件实例不可用；因此只用 Core API：
 //!
 //! 1. `System::create()` / `init()` 启动 FMOD Engine 2.02.22；
-//! 2. 从 `.bank` 里切出 FSB5，按采样名给每条采样分配角色；
-//! 3. 用 `ChannelGroup` + `Limiter` 做分层混音；
-//! 4. 每帧把车辆状态（rpm/throttle/挡位…）映射成各层的音量与音高。
+//! 2. 从 `.bank` 切出 FSB5，按采样名分配角色；
+//! 3. `ChannelGroup` + `Limiter` 分层混音；
+//! 4. 每帧把 rpm / throttle / 挡位映射成各层音量与音高。
 //!
-//! 链接方式：动态链接，SDK 二进制不入库；本地 SDK 由主工程 `scripts/fetch_fmod.py`
-//! 拉到 `.cache/fmod/`，build.rs 只做定位与 `-l` 链接。
+//! 动态链接，SDK 二进制不入库；本地 SDK 由 `scripts/fetch_fmod.py` 拉到
+//! `.cache/fmod/`，build.rs 只定位并链接。
 
 #[cfg(fmod_sdk_found)]
 mod engine;

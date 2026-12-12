@@ -1,14 +1,11 @@
-//! AC `.bank` 里 FMOD Studio 的 **autopitch 根转速**。
+//! AC `.bank` 里 FMOD Studio 的 autopitch 根转速。
 //!
-//! 为什么需要它：FSB5 fallback 用 `pitch = rpm / reference_rpm` 播放采样，
-//! `reference_rpm` 原来只能猜（从采样名里的 `6halfK` / `14Kish` 解析，解析不出
-//! 就按层均分）。Studio bank 其实把答案写在 RIFF 的 `INST` 块里：每个乐器
-//! （instrument）带一个 autopitch 参数 GUID 和它的根值，`PMLB` 再把乐器映射
-//! 到「参数区间 + 采样」。有了它，fallback 的 pitch 和 FMOD 自己播放时逐点
-//! 一致，而不是靠名字碰运气。
+//! FSB5 fallback 用 `pitch = rpm / reference_rpm`；原先只能从采样名
+//! （`6halfK` / `14Kish`）猜，猜不出就按层均分。Studio bank 把答案写在 RIFF
+//! `INST` 块：乐器带 autopitch 参数 GUID + 根值，`PMLB` 再把乐器映射到
+//! 「参数区间 + 采样」。解析出的 pitch 与 FMOD 自身播放一致。
 //!
-//! 这里只做**只读解析**，不依赖 FMOD SDK，也不解码音频；拿不到就返回空表，
-//! 调用方退回原来的启发式。
+//! 只读解析，不依赖 FMOD SDK、不解码音频；拿不到返回空表，调用方退回启发式。
 //!
 //! 结构参考（FMOD Studio bank，little-endian）：
 //!
@@ -19,8 +16,7 @@
 //! - `WAIB`：`乐器 GUID(16) | 波形 GUID(16)`
 //! - `WAV `：`波形 GUID(16) | ... | subsound index u16 @22`
 //!
-//! 这些偏移是 AC 用的 FMOD 版本（Studio 1.x / 2.0x）实测值；字段不匹配时
-//! 整条跳过，不做「尽力猜」。
+//! 偏移来自 AC 使用的 Studio 1.x / 2.0x 实测；字段不匹配则整条跳过。
 
 /// 一个 bank 里，按 FSB5 子采样序号索引的转速信息。
 #[derive(Debug, Clone, Copy, PartialEq)]

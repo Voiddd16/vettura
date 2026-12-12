@@ -1,6 +1,7 @@
 //! Assetto Corsa 车模音频：bank 发现 + FSB5 采样分层混音。
 //!
-//! AC 的 `sfx/<car>.bank` 是 FEV/Designer 容器，没有 FMOD Studio 的 `bus:/`
+//! AC1 是 FMOD Studio 1.08.12，`sfx/<car>.bank` 是 Studio bank；但没有 `common.bank`
+//! （master bus）时拿不到 `bus:/`
 //! 混音树，Studio 事件在 AC bank 上起不来。因此这个 crate 直接：
 //!
 //! 1. 读 `sfx/GUIDs.txt`，拿到事件名与 GUID（[`guids`]）；

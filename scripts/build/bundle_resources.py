@@ -156,9 +156,8 @@ def _resolve(selection: Selection) -> Path | None:
     target_dir = BUNDLE_DIR / selection.category
     if source == target_dir.resolve() or target_dir.resolve() in source.parents:
         return source
-    # 同名再打一次 = **刷新**这份资源，不是"再加一份"。以前直接走 `_unique_dir`
-    # 会建出 `daytona_2017-2`：包里两条同名赛道 → 游戏里列表出现两份、
-    # 玩家以为"赛道打重复了"，`bundled/` 还会一次比一次胖。
+    # 同名再打一次 = 刷新：`_unique_dir` 会建出 `daytona_2017-2`，让游戏里出现
+    # 两份同名赛道，也让 `bundled/` 越打越大。
     existing = target_dir / source.name
     if existing.exists():
         shutil.rmtree(existing)
@@ -170,11 +169,11 @@ def _resolve(selection: Selection) -> Path | None:
     return target
 
 
-# 操作系统的目录元数据，不是资源。放进来只会让 build_id 随 Finder 心情变，
-# 还会在玩家 `user://mods/` 里多出一堆没用文件。
+# 系统目录元数据不是资源：会让 build_id 随 Finder 变动，并在 `user://mods/` 里
+# 多出无用文件。
 JUNK_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", ".gitkeep"})
 # Godot 编辑器给 `bundled/` 里的文件生成的侧车文件（`*.uid` / `*.import`）。
-# 它们不是 mod 内容，而且 `RIM.dds.uid` 会干扰涂装贴图的"去扩展名"匹配
+# 侧车文件不是 mod 内容；`RIM.dds.uid` 会干扰涂装贴图的"去扩展名"匹配
 # （见 `godot/kn5/src/cache.rs::Livery::scan`），必须挡在包外。
 JUNK_SUFFIXES = (".uid", ".import")
 

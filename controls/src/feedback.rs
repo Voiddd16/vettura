@@ -15,9 +15,8 @@
 //!
 //! # 共享执行器的硬约束
 //!
-//! FFB 与 LFE 抢同一个电机，所以 [`TorqueBudget`] 先算"还剩多少扭矩"，触觉只能
-//! 在剩余空间里发声，且 `|FFB + LFE| <= 上限`。不做这件事的后果不是"手感差"，
-//! 是**直驱轮会超出玩家设定**——属于安全问题，不只是调校问题。
+//! FFB 与 LFE 抢同一个电机，[`TorqueBudget`] 先算"还剩多少扭矩"，触觉只在剩余空间发声，
+//! 且 `|FFB + LFE| <= 上限`；否则会超出玩家设定，属安全问题。
 
 use serde::{Deserialize, Serialize};
 
@@ -313,7 +312,7 @@ pub const CAP_RUMBLE: u32 = 1 << 3;
 /// 实现者只负责"把这一帧交出去"，不做合成、不做限幅——那些已经在
 /// [`FeedbackFrame::compose`] 里做完了。这样厂商后端不可能各自发明一套限幅规则。
 ///
-/// # 接 Wheel LFE 要做什么
+/// 接入 Wheel LFE 的步骤：
 ///
 /// 1. 实现本 trait，`capabilities()` 返回 [`CAP_TACTILE_VENDOR`]（有 FFB 再加
 ///    [`CAP_FFB`]）；

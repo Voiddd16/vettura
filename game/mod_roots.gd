@@ -1,44 +1,30 @@
 extends Node
-## 模组根目录（Android 共享存储 / 桌面自选目录）：一层薄封装，负责
-## 「用户选一个空文件夹当软件根目录 → 在其中创建 `mods/` → 持久化」。
+## 模组根目录（Android 共享存储 / 桌面自选目录）：用户选一个空文件夹当软件根目录，
+## 在其中创建 `mods/` 并持久化。
 ##
-## 为什么移动端必须这样：
-## - `user://` 在 Android 上是 `/data/data/<包名>/files`，文件管理器进不去，
-##   几 GB 的车模/赛道根本放不进来；
-## - SAF（`content://`）只有 Godot 自己能读，Rust 侧的 `std::fs`（KN5/ACD/INI
-##   解析、JNI 之外的贴图读取）完全进不去，所以**必须拿真实路径**；
-## - 真实路径读取共享存储需要「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`）。
-##   没有它时只能引导用户去系统设置里打开，见 `permission_state()`。
+## 移动端必须拿到真实路径：`user://` 在 Android 是 `/data/data/<包名>/files`，文件管理器进不去；
+## SAF 的 `content://` 只有 Godot 能读，Rust 侧 `std::fs`（KN5/ACD/INI、JNI 外的贴图）进不去；
+## 读共享存储需要「所有文件访问」（`MANAGE_EXTERNAL_STORAGE`），没有时引导去系统设置，见 `permission_state()`。
 ##
-## 选目录本身用**系统选择器**（`pick_root()` → `DisplayServer.file_dialog_show`）：
-## Android 上就是 SAF 的「选择文件夹」界面，桌面是原生对话框。Android 拿到的是
-## `content://.../tree/primary%3Avettura`，`resolve_selected_path()` 再把它翻回
-## `/storage/emulated/0/vettura` 这种 Rust 读得懂的真实路径。
+## `pick_root()` 用系统选择器（Android = SAF，桌面 = 原生对话框）；Android 拿到的
+## `content://.../tree/primary%3Avettura` 由 `resolve_selected_path()` 翻回 `/storage/emulated/0/vettura`。
+## 桌面端无此约束：`ModLibrary` 仍自动发现 `res://mods`、`user://mods` 和可执行文件旁的 `mods/`，
+## 这里设置的根目录只是额外多一个扫描根。
 ##
-## 桌面端没有这条约束：`ModLibrary` 仍会自动发现 `res://mods`、`user://mods`
-## 和可执行文件旁的 `mods/`；这里设置的根目录只是**额外**多加一个扫描根。
-##
-## 约定：
-## - 根目录本身必须是**空文件夹**（或已经是当前根目录、或里面只有 `mods/`），
-##   避免用户误选 `Download` 这种塞满东西的目录，让扫描跑到无关文件上；
-## - 游戏只往根目录里写三个子目录：
-##   `mods/`（导入的车模落 `mods/imported_cars/`）、
-##   `logs/`（日志 / 崩溃转储 / 诊断包）、
-##   `config/`（玩家可编辑的 `weekends/` 与 `rulesets/`）。
-##   不建其它文件，用户随时可以整个目录搬走。
+## 约定：根目录必须是空文件夹（或已是当前根目录、或只含 `mods/`），避免误选 `Download`；
+## 游戏只写 `mods/`（导入车模落 `mods/imported_cars/`）、`logs/`、`config/`（玩家可编辑的
+## `weekends/` 与 `rulesets/`）三个子目录，不建其它文件，便于整个目录搬走。
 
 signal root_changed(path: String)
-## 系统选择器回来时发一次：`apply_selected_path()` 的结果，用户取消时
-## `code == CODE_CANCELED`。用信号而不是让调用方传 Callable——选择器开着的时候
-## 面板可能已经被关掉，回调绑在 autoload 上才不会打到已释放的对象。
+## 系统选择器回来时发一次：`apply_selected_path()` 的结果，取消时 `code == CODE_CANCELED`。
+## 用信号而非 Callable：选择器开着时面板可能已关闭，回调绑在 autoload 上才不会打到已释放对象。
 signal root_pick_finished(result: Dictionary)
 
 const SECTION := "mods"
 const KEY_ROOT := "root"
 const MODS_DIR_NAME := "mods"
 const IMPORT_DIR_NAME := "imported_cars"
-## 日志目录名。日志默认落在软件根目录下的 `logs/`（与 `mods/` 同级），
-## 因为移动端 `user://` 用户进不去。校验根目录时必须把它算作"自己的目录"。
+## 日志默认落在根目录下的 `logs/`（移动端 `user://` 用户进不去），校验根目录时算作自己的目录。
 const LOGS_DIR_NAME := "logs"
 ## 玩家可编辑配置的目录名（`config/weekends` / `config/rulesets`）。
 const CONFIG_DIR_NAME := "config"
@@ -58,8 +44,8 @@ const GRANT_ACTIONS := [
 	"android.settings.APPLICATION_DETAILS_SETTINGS",
 ]
 
-## `validate_root()` / `set_root()` 的结果码。UI 用 `describe()` 翻成人话。
-## 结果码：成功。名字不能叫 `OK`——那是内置的 `Error.OK`，会撞车。
+## `validate_root()` / `set_root()` 的结果码，UI 用 `describe()` 翻成人话。
+## 成功码不能叫 `OK`——内置的 `Error.OK` 会撞车。
 const CODE_OK := ""
 const ERR_NOT_ABSOLUTE := "not_absolute"
 const ERR_MISSING := "missing"
@@ -128,12 +114,9 @@ func ensure_mods_dir() -> String:
 	return "" if base.is_empty() else ensure_mods_dir_for(base)
 
 
-## 建好根目录下本程序用的**数据子目录**（幂等）：`logs/`、`config/weekends`、
-## `config/rulesets`。
-##
-## 为什么不"用到再建"：移动端这些目录是玩家唯一进得去的地方，空目录本身就是
-## 说明书——他一眼看到 `config/rulesets/` 才知道可以往这儿丢赛规。Rust 侧第一
-## 次用到时也会建，但那时候玩家已经看不到"可以放"这件事了。
+## 建好根目录下本程序用的数据子目录（幂等）：`logs/`、`config/weekends`、`config/rulesets`。
+## 开局就建而非用到再建：移动端这些是玩家唯一进得去的目录，空目录本身就是说明书
+## （看到 `config/rulesets/` 才知道能丢赛规）；Rust 首次用到时再建玩家就看不到了。
 func ensure_user_dirs() -> void:
 	ensure_user_dirs_for(root())
 
@@ -210,10 +193,8 @@ func start_dir() -> String:
 
 # ---------------------------------------------------------------- 系统选择器
 
-## 打开**系统**的文件夹选择器（Android = SAF「选择文件夹」，桌面 = 原生对话框）。
-##
-## 结果不走 Callable，而是发 `root_pick_finished`（见上面的说明）。返回值只表示
-## 「有没有弹出来」；用户取消时同样会发信号，`code == CODE_CANCELED`。
+## 打开系统文件夹选择器（Android = SAF，桌面 = 原生对话框）。
+## 结果发 `root_pick_finished`；返回值只表示有没有弹出来，取消时同样发信号（`CODE_CANCELED`）。
 func pick_root() -> bool:
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG):
 		# 只有极少数平台（无原生对话框的嵌入式环境）会走到这里。
@@ -247,16 +228,11 @@ func _on_system_dir_picked(ok: bool, paths: PackedStringArray, _filter_index: in
 	root_pick_finished.emit(apply_selected_path(paths[0]))
 
 
-## 把系统选择器的返回值翻成**真实文件系统路径**：
-## - 桌面 / 编辑器：本来就是 `/Users/...` 这样的绝对路径，原样返回；
-## - Android：SAF 回的是 `content://.../tree/<document-id>`，document-id 形如
-##   `primary:vettura/cars`（内部存储）或 `1A2B-3C4D:foo`（SD 卡），
-##   按卷标映射回 `/storage/...`；
-## - 映射不出来（第三方网盘等没有卷标的 provider）返回空字符串。
-##
-## 一个 URI 可能对应多个候选路径（见 `candidate_paths()`），这里优先返回
-## 磁盘上真的存在的那个，全都存在不了时退回第一个候选——让后面的校验去报
-## 「文件夹不存在」，而不是在这里猜。
+## 把系统选择器的返回值翻成真实文件系统路径：桌面原样返回 `/Users/...`；
+## Android 的 SAF 返回 `content://.../tree/<document-id>`（形如 `primary:vettura/cars` 或
+## SD 卡 `1A2B-3C4D:foo`），按卷标映射回 `/storage/...`；映射不出来返回空字符串。
+## 一个 URI 可能有多个候选（见 `candidate_paths()`），优先返回磁盘上存在的那个，
+## 否则退回第一个，由后续校验报「文件夹不存在」。
 func resolve_selected_path(raw: String) -> String:
 	var options := candidate_paths(raw)
 	if options.is_empty():
@@ -268,12 +244,9 @@ func resolve_selected_path(raw: String) -> String:
 
 
 ## 一个选择结果可能对应的所有真实路径（按可信度排序）。
-##
-## 为什么要多候选：SAF 的 tree id 除了标准的 `primary:vettura`，有的 provider /
-## 有的机型会把它再包一层，回成
-## `tree/primary%3Avettura/document/primary%3Avettura`；按整串映射会得到
-## `/storage/emulated/0/vettura/document/primary:vettura` 这种不存在的路径。
-## 与其猜规则，不如把「原样」和「在 `/document/` 处截断」都试一遍。
+## SAF 的 tree id 有的 provider 会再包一层，回成
+## `tree/primary%3Avettura/document/primary%3Avettura`；整串映射会得到不存在的路径，
+## 所以把「原样」和「在 `/document/` 处截断」都试一遍。
 func candidate_paths(raw: String) -> PackedStringArray:
 	var options: PackedStringArray = PackedStringArray()
 	var value := _strip_scheme(raw)
@@ -308,9 +281,8 @@ func candidate_paths(raw: String) -> PackedStringArray:
 	if volume == "primary":
 		base = _primary_storage()
 	elif volume == "downloads":
-		# 「下载」provider（系统选择器的默认落脚点之一）：tree id `downloads:foo`
-		# 对应 `<内部存储>/Download/foo`。老版本这里直接拒绝，结果玩家在下载目录
-		# 新建的文件夹怎么选都不生效。
+		# 「下载」provider（选择器默认落脚点）：tree id `downloads:foo` 对应 `<内部存储>/Download/foo`；
+		# 早期版本拒绝它，导致下载目录新建的文件夹选不中。
 		base = _primary_storage().path_join("Download")
 	elif volume == "home":
 		# DocumentsUI 的「文档」根。
@@ -384,10 +356,8 @@ func validate_root(path: String) -> Dictionary:
 	var dirs: PackedStringArray = DirAccess.get_directories_at(target)
 	var files: PackedStringArray = DirAccess.get_files_at(target)
 	var total := dirs.size() + files.size()
-	# 允许三种情况：空目录、已经是当前根目录（里面自然有 mods/）、
-	# 或只含**本程序自己会创建**的子目录（`mods/` 与 `logs/`）——最后这条很实际：
-	# 日志默认落在 `<根目录>/logs`，不认它的话，用户清掉设置后重选同一个目录
-	# 会被判"非空"，指着自家生成的两个文件夹骂人。
+	# 允许空目录、已是当前根目录、或只含本程序自建子目录（`mods/`、`logs/`、`config/`）：
+	# 日志默认落在 `<根目录>/logs`，不认它会让用户清掉设置后重选同一目录被判「非空」。
 	var only_ours := files.size() == 0 and dirs.size() > 0
 	for name in dirs:
 		if name != MODS_DIR_NAME and name != LOGS_DIR_NAME and name != CONFIG_DIR_NAME:
@@ -411,8 +381,7 @@ func set_root(path: String) -> Dictionary:
 		# 文件夹本身能写（验证时探针成功）却建不出 mods/：单独报，别和权限混在一起。
 		return _result(ERR_MODS_DIR, int(result.get("entries", 0)),
 				int(result.get("dirs", 0)), int(result.get("files", 0)))
-	# 顺手把 `logs/`、`config/weekends`、`config/rulesets` 建出来，玩家一眼能看到
-	# 该往哪儿放东西。
+	# 顺手建好 `logs/`、`config/weekends`、`config/rulesets`，玩家能看到该往哪儿放东西。
 	ensure_user_dirs_for(target)
 	GameSettings.set_value(SECTION, KEY_ROOT, target)
 	GameSettings.save()
@@ -461,10 +430,8 @@ func describe(result: Dictionary) -> String:
 # ---------------------------------------------------------------- Android 权限
 
 ## 共享存储可读可写吗：`granted` / `denied`（非 Android 恒为 granted）。
-##
-## 判定以**真实写入**为准：我们真正需要的是「能在共享存储里建目录 / 写文件」，
-## 「目录能不能列出来」并不等价——Android 11+ 未授权时也可能列出一部分目录，
-## 老实现因此会把「没权限」误判成「已授权」，玩家选完目录才发现建不出 `mods/`。
+## 判定以真实写入为准：Android 11+ 未授权时也能列出部分目录，按「可列出」判断
+## 会把「没权限」误判为「已授权」，玩家选完目录才发现建不出 `mods/`。
 func permission_state() -> String:
 	if not is_android():
 		return STATE_GRANTED
@@ -512,19 +479,13 @@ func request_permission() -> String:
 
 
 ## 拉起系统的「所有文件访问」授权页；返回实际使用的 action（空字符串 = 全部失败）。
-##
-## 三个坑（都在真机上踩过 / 从 `java_class_wrapper.cpp` 里确认过）：
-## 1. `OS.shell_open("package:…")` 在 Android 上必失败——Godot 把它包成
-##    `Intent(ACTION_VIEW)`，`package:` 没有 Activity 能处理；
-## 2. `JavaClassWrapper` 生成方法表用的是 `getDeclaredMethods()`（**只含本类声明的
-##    方法**），但 `JavaObject::callp()` 会沿父类链查找，所以
-##    `activity.startActivity(intent)` 能走到 `ContextWrapper.startActivity`；
-## 3. 静态入口必须是类自己声明的：`Godot.getInstance(Context)` 是 public static，
-##    拿到 Godot 实例后再 `getActivity()` 就是**真正的 Activity**——和官方写法一致。
-##    用 Application 起 Activity 还得自己加 `FLAG_ACTIVITY_NEW_TASK`，而且部分 ROM
-##    会把它开在别的任务里，这就是「点了没反应」的由来。
-##
-## 降级链和官方 Kotlin 一致：精确页 → 「所有应用」列表页 → 应用详情页。
+## 三个真机坑（见 `java_class_wrapper.cpp`）：
+## 1. `OS.shell_open("package:…")` 必失败——Godot 包成 `Intent(ACTION_VIEW)`，没有 Activity 处理 `package:`；
+## 2. `JavaClassWrapper` 用 `getDeclaredMethods()` 建方法表（只含本类方法），但 `JavaObject::callp()`
+##    沿父类链查找，所以 `activity.startActivity(intent)` 能走到 `ContextWrapper.startActivity`；
+## 3. 静态入口必须是类自己声明的：`Godot.getInstance(Context)` 是 public static，再 `getActivity()` 拿到真正的
+##    Activity。用 Application 起 Activity 还需 `FLAG_ACTIVITY_NEW_TASK`，部分 ROM 会开到别的任务里（点了没反应）。
+## 降级链同官方 Kotlin：精确页 → 「所有应用」列表 → 应用详情页。
 func open_storage_settings() -> String:
 	_grant_trace.clear()
 	if not is_android():
@@ -743,11 +704,9 @@ func _wrap_class(java_class: String) -> Variant:
 	return wrapped if wrapped != null else null
 
 
-## 构造一个 Java 实例。
-##
-## 坑：`JavaClass` 的方法表是**动态**的，`has_method()` 看不到里面的 Java 方法，
-## 而且 4.7 把构造器注册在**类简名**下（`Intent`、`Uri`），不是老文档里的 `new`。
-## 之前用 `has_method("new")` 当守门，结果一个 Java 调用都没执行过（按钮点了没反应）。
+## 构造一个 Java 实例。`JavaClass` 方法表是动态的，`has_method()` 看不到 Java 方法；
+## 4.7 把构造器注册在类简名下（`Intent`、`Uri`），不是老文档里的 `new`
+## （曾因用 `has_method("new")` 守门导致所有 Java 调用都没执行）。
 func _new_java(class_path: String) -> Variant:
 	var java_class: Variant = _wrap_class(class_path)
 	if java_class == null:
@@ -800,11 +759,9 @@ func _result(code: String, entries: int, dirs: int, files: int) -> Dictionary:
 			"dirs": dirs, "files": files}
 
 
-## 在指定根目录（而不是当前根目录）里补建 mods/；`set_root()` 用。
-##
-## 以**磁盘结果**为准：`make_dir_recursive_absolute()` 在 Android 上对某些路径会
-## 返回 OK 却没真建出来（分区存储 / 权限不足时尤其常见），所以建完一定回读确认，
-## 失败再换一种写法（从父目录单步 `make_dir()`）。
+## 在指定根目录（而非当前根目录）里补建 `mods/`；`set_root()` 用。
+## 以磁盘结果为准：`make_dir_recursive_absolute()` 在 Android 上可能返回 OK 却没真建出来
+## （分区存储 / 权限不足），建完回读确认，失败再从父目录单步 `make_dir()`。
 func ensure_mods_dir_for(base: String) -> String:
 	var target := _normalize(base)
 	if target.is_empty():

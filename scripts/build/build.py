@@ -753,8 +753,8 @@ def check() -> None:
     check_print_hygiene()
 
 
-# 非冒烟 `print(` 的基线。只提示、不失败——这条不是为了禁止 print（临时调试该用
-# 就用），而是防止「报障时需要的信息」被悄悄写进 print，包一关就没了。
+# 非冒烟 `print(` 的基线。只提示、不失败：防止「报障时需要的信息」被悄悄写进
+# print，包一关就没了。
 PRINT_BASELINE = 36
 
 

@@ -1,8 +1,7 @@
-//! 自定义事件格式：给每条记录打上 `seq` 与相对会话时间，并顺手检测乱序。
+//! 自定义事件格式：给每条记录打上 `seq` 与相对会话时间，并检测乱序。
 //!
-//! 为什么用「包一层 `FormatEvent`」而不是换掉整个格式化器：`fmt::Layer` 那套
-//! 字段 / span / 线程名 / file:line 的输出已经很够用，只需要在最前面插一段
-//! 前缀。这样既不丢现有信息，也不用手写 `Visit` 来序列化字段。
+//! 包一层 [`FormatEvent`] 即可在 `fmt::Layer` 现有字段 / span / 线程名 /
+//! `file:line` 输出前插入前缀，无需替换格式化器或手写 `Visit`。
 
 use std::fmt;
 
@@ -14,15 +13,11 @@ use tracing_subscriber::registry::LookupSpan;
 
 use super::clock;
 
-/// 采样层：**必须排在所有 sink 之前**。
+/// 采样层：必须排在所有 sink 之前。
 ///
-/// `Layered` 的 `on_event` 是 inner 先执行（见 `tracing-subscriber` 的
-/// `layered.rs`），而 `registry().with(a).with(b)` 里 `a` 是 inner——所以把这一层
-/// 放在第一个 `.with()` 上，它就会先跑，把 `(seq, mono)` 写进 thread-local，
-/// 后面所有 sink 读到同一个值。
-///
-/// 不做这事会怎样：同一条日志在文件里 `seq=41`、在控制台里 `seq=42`、在环形
-/// 缓冲里 `seq=43`，按 seq 合并三个来源时会错位成三条不同的事件。
+/// `Layered::on_event` 是 inner 先执行，首个 `.with()` 的层先把 `(seq, mono)`
+/// 写进 thread-local，后续 sink 读同一个值；否则各 sink 会拿到不同 seq，
+/// 按 seq 合并时错位成多条事件。
 pub struct ClockLayer;
 
 impl<S: Subscriber> Layer<S> for ClockLayer {

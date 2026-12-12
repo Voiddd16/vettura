@@ -26,8 +26,8 @@ const DEFAULT_STEP_BUDGET: usize = 64;
 ///     var car := builder.root()
 /// ```
 ///
-/// `start()` 只做“展开任务列表”（读文件 + 解析，几毫秒），贴图与几何在
-/// `step()` 里按需生成，所以首帧就能拿到进度，且不会出现长卡顿。
+/// `start()` 展开任务列表（读文件 + 解析，几毫秒），贴图与几何在 `step()` 按需
+/// 生成，首帧即可拿到进度。
 #[derive(GodotClass)]
 #[class(base = RefCounted, init)]
 pub struct Kn5SceneBuilder {

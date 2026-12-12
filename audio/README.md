@@ -2,7 +2,8 @@
 
 AC 车模音频：bank 发现 + **FSB5 采样分层混音**。
 
-AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（实测
+AC1 用的是 **FMOD Studio 1.08.12**，`.bank` 是 Studio bank，容器是 `RIFF….FEV `；
+没有配套的 `common.bank` / `common.strings.bank` 时拿不到 master bus（实测
 `Bank::getBusCount() == 0`，事件实例几帧后变 invalid），Studio 事件在这类 bank
 上永远无声。所以这一层不走 Studio：切出 bank 内嵌的 FSB5，按采样名分配角色，
 用 Core API 的 channel 自己混音。

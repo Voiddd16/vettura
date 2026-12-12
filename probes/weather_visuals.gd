@@ -1,8 +1,7 @@
 extends Node3D
 ## 天气视觉系统：把 `vettura-track` 的天气参数映射成 Godot 场景视觉。
 ##
-## 物理侧（Rust）已经有完整的 `Weather`（湿度/雨/雾/日照/风），但以前只影响
-## 抓地力，画面上什么都没有。这个节点补齐表现层：
+## 物理侧（Rust）已有完整 `Weather`（湿度/雨/雾/日照/风），本节点补齐表现层：
 ##   - 天空：`game/render/sky.gdshader`（大气渐变 + 太阳/月亮 + 云 + 星）；
 ##   - 太阳：DirectionalLight3D，能量/色温/体积雾贡献随日照；赛道网格只接收
 ##     阴影不投射（见 `ext/sim/src/world/track_models.rs`），避免大面积路面的
@@ -12,9 +11,8 @@ extends Node3D
 ##   - 雾：深度雾 + 高度雾，雨/雾天叠加体积雾（Forward+）；
 ##   - 雨：没有 RainSystem 时用 GPUParticles3D 雨丝兜底（跟随相机、强度随
 ##     rain）；有 RainSystem（group `vettura_rain`）的场景由它负责；
-##   - 干湿路面层：AC 赛道把干/湿两套路面放在完全相同的坐标上（Daytona 有
-##     396 个 `_WET` 网格），以前两套一起画导致起跑线地面 z-fighting 闪烁。
-##     z-fighting 已在 `godot/kn5/src/mesh.rs` 用湿层下移 3 mm 根治。
+##   - 干湿路面层：AC 赛道把干/湿两套路面放在相同坐标（Daytona 396 个 `_WET`
+##     网格）；湿层下移 3 mm 避免 z-fighting（见 `godot/kn5/src/mesh.rs`）。
 ##
 ## 用法（在任意场景里实例化 weather_visuals.tscn，或 add_child 脚本节点）：
 ##   $WeatherVisuals.preset_clear()

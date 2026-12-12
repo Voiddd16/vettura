@@ -13,7 +13,7 @@
 //! 三件事都不回答"设备是谁"：设备发现属于平台层（GDScript 侧或原生后端），
 //! 这里只吃 [`aggregate::RawSample`]。
 //!
-//! # 写死的约定（改之前先看测试）
+//! # 写死的约定
 //!
 //! - `steering` 正值 = **左**（与 `physics::Controls`、AC 数据一致）；
 //! - `throttle`/`brake`/`clutch` 都在 `0..=1`，**倒车靠 [`ShiftIntent`] 与油门方向
@@ -22,7 +22,7 @@
 //! - 反馈里 `|FFB + LFE| <= 设备上限`，由 [`TorqueBudget`] 保证；失联/暂停必须
 //!   `release()` 回中。
 //!
-//! # 后续接 Wheel LFE 的空间在哪
+//! # 接 Wheel LFE 的扩展点
 //!
 //! 七轨触觉（[`TactileChannels`]）是**语义**，不是传输方式。同一个 `tactile`
 //! 可以内联进扭矩（任何一台有 FFB 的轮）、投成手柄双马达、或走厂商私有通道

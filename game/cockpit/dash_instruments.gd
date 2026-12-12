@@ -1,18 +1,11 @@
 extends Node3D
-## 座舱仪表驱动（Phase 12）：让三维仪表动起来。
-##
-## **节点名驱动，不跑 CSP Lua**：`godot/kn5` 把 KN5 节点名原样 `set_name`，
-## 所以 `RPM_NEEDLE` / `TAG_0` / `DISPLAY_SPEED` 这类名字可以直接按名寻址。
-## `mods/imitate/acc-lua-examples/cars/dash_display_8100/dash_display_8100.lua`
-## 只当**规则来源**（读它的命名与映射语义），不引入 Lua 运行时。
-##
-## **数据源唯一**：读数全部来自 `VehicleBody.telemetry()`——与 HUD 的
-## `RaceHudState` 是同一份快照，仪表不另开一套接口（`shift_light` / `redline_rpm`
-## 都在那份字典里）。
-##
-## **无元数据时按约定降级**：本地车模里没有 `digital_instruments.ini` 一类声明
-## 文件，所以不依赖数据文件，全靠节点名约定。**识别不到就安静不动**——不报错、
-## 不黑屏，座舱退回「只有 HUD 可读」的状态。
+## 座舱仪表驱动：让三维仪表动起来。
+## 节点名驱动、不跑 CSP Lua：`godot/kn5` 把 KN5 节点名原样 `set_name`，`RPM_NEEDLE` /
+## `TAG_0` / `DISPLAY_SPEED` 可直接寻址；`acc-lua-examples` 的 lua 只当命名/映射规则来源。
+## 数据源唯一：读数全来自 `VehicleBody.telemetry()`，与 HUD 的 `RaceHudState` 同一份快照
+## （`shift_light` / `redline_rpm` 都在里面），不另开接口。
+## 无 `digital_instruments.ini` 一类元数据，全靠节点名约定；识别不到就安静不动、不报错不黑屏，
+## 座舱退回「只有 HUD 可读」。
 
 const DashLcd := preload("res://game/cockpit/dash_lcd.gd")
 
@@ -35,9 +28,9 @@ const LED_SMOOTH_RATE := 10.0
 ## 18 的时间常数约 55 ms：能滤掉这种抖，转向响应又不明显迟滞。
 const STEERING_SMOOTH_RATE := 18.0
 
-## 方向盘转角 = 前轮转角 × 转向比。赛车约 12:1（前轮 ±30° ↔ 方向盘 ±360°）。
-## 用 `steer`（物理侧的实际前轮角，弧度）而不是 `steering` 输入值：输入是
-## 转到底的意图，实际前轮角有速率限制，直接跟输入会转得比车快。
+## 方向盘转角 = 前轮转角 × 转向比（赛车约 12:1，前轮 ±30° ↔ 方向盘 ±360°）。
+## 用物理侧实际前轮角 `steer` 而非 `steering` 输入：输入是转到底的意图，实际前轮角有速率限制，
+## 直接跟输入会转得比车快。
 const STEERING_RATIO := 12.0
 
 ## 是否启用（识别不到任何可动件时为 `false`，`update()` 直接返回）。

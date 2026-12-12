@@ -1,21 +1,14 @@
 extends Node
-## 渲染档位：按后端给默认环境打开/关闭屏幕空间特性。
-##
-## 工程在桌面用 Forward+、移动端用 Mobile（`project.godot` 的
-## `rendering/renderer/rendering_method.mobile`）。SSAO / SSIL / SSR / 体积雾
-## 只有 Forward+ 支持；如果把它们直接写进 `game_environment.tres`，Android
-## 启动时引擎会对每个属性打印 “only available when using the Forward+
-## renderer” 警告。所以静态资源里保持关闭，由这个 autoload 在桌面打开。
-##
-## 时序：autoload 的 `_ready()` 早于主场景；改的是 `game_environment.tres`
-## 的共享实例，之后 `weather_rig.gd` / `weather_visuals.gd` / `rain_system.gd` 再
-## duplicate 时会继承这些开关。移动端不打开，保持零额外 pass。
+## 渲染档位：按后端给默认环境开关屏幕空间特性。桌面 Forward+、移动端 Mobile
+## （`project.godot` 的 `rendering/renderer/rendering_method.mobile`）。SSAO / SSIL / SSR / 体积雾
+## 只 Forward+ 支持，写进 `game_environment.tres` 会让 Android 启动时逐属性告警，故静态资源保持关、
+## 由本 autoload 在桌面打开。
+## 时序：`_ready()` 早于主场景，改的是共享实例，`weather_rig` / `rain_system` 后续 duplicate 继承；
+## 移动端不打开，保持零额外 pass。
 
-## 云层 uniform 的写入频率。天空材质的 uniform 一旦变化，Godot 就会把
-## radiance cubemap 标脏并重新渲染；每帧写 `cloud_offset` 等于每帧重算 256²
-## 的天空辐射图。云本身只有 0.012/s 的漂移，10 Hz 写入时单步位移约
-## 0.0012（噪声纹理上不到 1 像素），肉眼完全看不出跳格，却把辐射图更新
-## 从“每帧”降到“每秒 10 次”，所有平台都省下一块稳定的 GPU 时间。
+## 云层 uniform 写入频率：变化会标脏 radiance cubemap 并重渲 256² 天空辐射图。
+## 云漂移仅 0.012/s，10 Hz 下单步位移约 0.0012（噪声纹理不到 1 像素）看不出跳格，
+## 却把辐射图更新从每帧降到 10 Hz，各平台都省稳定 GPU 时间。
 const CLOUD_UPDATE_HZ := 10.0
 
 ## 全屏自动分辨率：3D 内部目标宽度约 1440 px，按实际窗口宽度换算初始比例，
@@ -139,10 +132,8 @@ func is_adaptive() -> bool:
 	return DisplayPipeline.is_dynamic()
 
 
-## 窗口尺寸变化 / 全屏切换后重设 3D 放大策略。
-##
-## 分辨率/上采样/VRS 全部交给 DisplayPipeline；这里只负责 MSAA、屏幕空间
-## AA、去色带和后处理性能档位——这些和“用哪种上采样器”是两件事。
+## 窗口尺寸 / 全屏切换后重设放大策略。分辨率、上采样、VRS 归 DisplayPipeline；
+## 这里只管 MSAA、屏幕空间 AA、去色带与后处理档位。
 func _apply_fullscreen_profile() -> void:
 	var viewport := get_viewport()
 	if viewport == null:
@@ -151,8 +142,7 @@ func _apply_fullscreen_profile() -> void:
 	var fullscreen := GameSettings.is_fullscreen()
 
 	if mobile:
-		# 移动端：3D 分辨率由 DisplayPipeline 做动态分辨率（像素预算 + 帧率
-		# 反馈），RainSystem 的档位只通过 `set_scale_cap()` 给上限。
+		# 移动端 3D 分辨率由 DisplayPipeline 动态控制，`RainSystem` 档位只经 `set_scale_cap()` 给上限。
 		_call_render_fx(false)
 		_apply_frame_cap()
 		DisplayPipeline.apply_profile()
@@ -188,14 +178,9 @@ func _call_render_fx(performance: bool) -> void:
 	if fx != null and fx.has_method("set_performance_mode"):
 		fx.call("set_performance_mode", performance)
 
-## 抗锯齿/去色带也按后端选：桌面 MSAA 4x + debanding；移动端见下。
-##
-## 移动端取舍：
-## - 中高端 2x MSAA + 关 FXAA：草的 alpha-to-coverage 边缘只有 MSAA 能修，
-##   MSAA 之后再来一遍 FXAA 是白花钱（还把车缝磨糊）。
-## - 低端关 MSAA 只留 FXAA（带宽优先）。
-## - debanding 留着：天空/雾是纯渐变，8 bit 手机上不抖色就是一圈圈色带，
-##   这一步比 glow 便宜一个数量级。
+## 抗锯齿/去色带按后端选：桌面 MSAA 4x + debanding。移动端：
+## 中高端 2x MSAA + 关 FXAA（草的 alpha-to-coverage 边缘只有 MSAA 能修，叠 FXAA 白花钱还磨糊车缝）；
+## 低端关 MSAA 只留 FXAA（带宽优先）；debanding 保留（天空/雾纯渐变在 8 bit 上会出色带，比 glow 便宜一个数量级）。
 func _apply_viewport_quality(forward_plus: bool) -> void:
 	var viewport := get_viewport()
 	if viewport == null:
@@ -220,8 +205,8 @@ func _apply_frame_cap() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var cap := RenderTier.fps_cap()
-	# 用户显式要求更高帧率时尊重设置：-1 = 跟随显示器（不限），正数按 FPS。
-	# 默认 0 才用平台档位 —— 既保住“别把手机烧了”，又不堵死 120 Hz 屏。
+	# 显式设置优先：-1 = 跟随显示器（不限），正数按 FPS，默认 0 用平台档位
+	# （既别把手机烧了，也不堵死 120 Hz 屏）。
 	var requested := float(GameSettings.get_value("video", "dynamic_target_fps", 0))
 	if requested < 0.0:
 		cap = 0

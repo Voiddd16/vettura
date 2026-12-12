@@ -1,20 +1,11 @@
 extends Node
-## 全屏镜头后处理（autoload `RenderFX`）。
-##
-## 在 3D 场景之后、HUD 之前挂一层 `CanvasLayer(layer = -100)`：
-## - 桌面：`post_fx.gdshader`，暗角 / 径向色散 / 胶片颗粒 / 轻锐化；
-## - 移动端：`post_fx_vignette.gdshader`，只做一层不读屏幕纹理的廉价暗角。
-## 参考 `mods/imitate/acc-weatherfx-base` 的 ppfilter（pp_final.fx）配方，
-## 但移动端不付全屏 screen texture 读写的带宽。
-##
-## 为什么是 autoload：
-## - 大厅、车库、赛道、各个冒烟场景都应该有同一层“相机感”，逐个场景挂节点
-##   容易漏；
-## - CanvasLayer 层号 -100 在 UI（默认 0）之下，所以不会给按钮/文字做暗角；
-##   雨系统的 9/10 层仍叠在最上面，互不干扰。
-##
-## 需要更强/更弱时改 `PRESETS` 或运行期调 `set_parameters()`；也可以在
-## `user://settings.cfg` 里把 `video/post_fx` 关掉。
+## 全屏镜头后处理（autoload `RenderFX`）。在 3D 之后、HUD 之前挂 `CanvasLayer(layer = -100)`：
+## 桌面用 `post_fx.gdshader`（暗角 / 径向色散 / 胶片颗粒 / 轻锐化），移动端用
+## `post_fx_vignette.gdshader`（不读屏幕纹理的廉价暗角）。配方参考
+## `mods/imitate/acc-weatherfx-base` 的 ppfilter（pp_final.fx），移动端不付全屏读写带宽。
+## autoload 让大厅/车库/赛道/冒烟场景都有同一层「相机感」，逐个挂节点容易漏；
+## 层号 -100 在 UI（默认 0）之下，不给按钮/文字做暗角，雨系统 9/10 层仍叠在最上。
+## 调整：改 `PRESETS` 或运行期 `set_parameters()`；也可在 `user://settings.cfg` 关掉 `video/post_fx`。
 
 const SHADER := preload("res://game/render/post_fx.gdshader")
 const MOBILE_SHADER := preload("res://game/render/post_fx_vignette.gdshader")

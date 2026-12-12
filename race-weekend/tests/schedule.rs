@@ -317,8 +317,7 @@ duration_s = 300
 [session.start]
 after_s = 60
 "#;
-    // 注意：`[session.start]` 写在分段后面，仍然是「节」的属性——语义上说不通，
-    // 因为段是连着的。
+    // `[session.start]` 写在分段后面仍是节属性，但段是连着的，语义上说不通。
     let error = WeekendPlan::from_toml(text).expect_err("分段会话不该有时间约束");
     assert!(error.to_string().contains("段是连着的"), "{error}");
 }

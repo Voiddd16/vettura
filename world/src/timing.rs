@@ -1,9 +1,8 @@
 //! Lap and sector timing on top of a parsed AI spline.
 //!
-//! A race timer has to answer three questions every step: where the car is on
-//! the lap, which sector it is in, and whether the lap should count. This
-//! module keeps that state outside [`World`] and outside [`AiDriver`] so the
-//! same timer works for a player car, a replay, or an AI car.
+//! Every step the timer answers where the car is on the lap, which sector it is
+//! in, and whether the lap counts. State lives outside [`World`] and [`AiDriver`],
+//! so the same timer works for the player, replays and AI.
 //!
 //! ```ignore
 //! let mut timer = LapTimer::new(line, track.sections());
@@ -15,11 +14,10 @@
 //! }
 //! ```
 //!
-//! The timer projects the car onto the racing line. Without a `sections.ini`
-//! the lap is a single sector, so only start/finish crossings are reported.
-//! Reversing more than [`BACKWARD_TOLERANCE_M`] invalidates the lap being
-//! driven, which is the cheap approximation of a track-limit check that most
-//! tracks do not author data for.
+//! The car is projected onto the racing line; without `sections.ini` the lap is
+//! one sector and only start/finish crossings are reported. Reversing more than
+//! [`BACKWARD_TOLERANCE_M`] invalidates the lap, a cheap stand-in for track limits
+//! most tracks do not author.
 
 use glam::Vec3;
 

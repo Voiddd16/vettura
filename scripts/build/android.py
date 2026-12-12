@@ -115,10 +115,8 @@ def default_godot() -> Path:
     for candidate in candidates:
         if candidate.exists():
             return candidate
-    # 找不到**不在这里炸**：check / test / 只编库都不需要 Godot，只有导出要。
-    # 以前这里直接 SystemExit，于是 CI 上跑 `build.py check` 会因为"没装 Godot"
-    # 失败——而它压根不导出。返回占位路径，由 `require_godot()` 在导出前给出
-    # 清晰错误。
+    # 这里不报错：check / test / 只编库都不需要 Godot，只有导出要；返回占位路径，
+    # 由 `require_godot()` 在导出前给出清晰错误。
     return Path("godot")
 
 

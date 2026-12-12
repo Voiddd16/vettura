@@ -4,15 +4,13 @@
 //! 判罚状态机（`RaceControl`）随后挂在这套规则之上——所以这里刻意不含任何物理、
 //! Godot、Jolt 依赖，服务端 `cargo build -p vettura-race-control` 只拉 `serde` / `toml`。
 //!
-//! # 三个版本号，别混
+//! 三个版本号含义不同：
 //!
 //! | 名字 | 位置 | 变了意味着 |
 //! | --- | --- | --- |
 //! | `SCHEMA_VERSION` | 本 crate 常量 | 规则文件的**结构**变了，旧文件要靠 `migrate` 升级 |
 //! | `revision` | 规则文件里 | 同一份赛规的**内容**修订（改阈值也升），摘要随之变化 |
 //! | crate 版本 | `Cargo.toml` | 代码语义变化，见 `RULESET.md` 的升级手册 |
-//!
-//! # 摘要（digest）做什么
 //!
 //! [`RuleSet::digest`] 对**语义字段**做规范化 JSON 再取 FNV-1a 64，`name` 这类展示字段
 //! 不参与——改个显示名不该让客户端和服务端握手失败。摘要进 [`RulesetStamp`]，

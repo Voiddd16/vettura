@@ -1,12 +1,11 @@
 extends Node3D
 ## AI 遥控整圈探针：验证「赛道 AI 线 → AiDriver → 物理 → 计时 → 遥测」全链路。
 ##
-## 与 baseline.tscn 的差别：baseline 只验「车能不能被推着走 20 秒」，本场景
-## 让 `WorldBody.ai_controls()`（fast_lane.ai 纯追踪控制器）遥控一台真车跑
-## **完整一圈**，期间遥测（`user://telemetry.cfg`，UDP）与日志（`user://logs/`）
-## 全程开着，供外部脚本/录屏分析。声效走 `FmodSystem`：按视角循环播放车模的
-## engine_ext / engine_int，并把 rpm / 油门 / 车速 与 3D 听者每帧喂给 FMOD；
-## 没编 `--features fmod`、没 bank 或声效缺失时只警告，不影响圈速验证。
+## 相比 baseline 的「推着走 20 秒」，这里用 `WorldBody.ai_controls()`（fast_lane.ai
+## 纯追踪控制器）遥控真车跑完整一圈；遥测（`user://telemetry.cfg`, UDP）与日志
+## （`user://logs/`）全程开着。声效走 `FmodSystem`，按视角循环播放 engine_ext /
+## engine_int，每帧喂给 FMOD rpm / 油门 / 车速与 3D 听者；无 `--features fmod`、
+## 无 bank 或声效缺失只警告，不影响圈速验证。
 ##
 ## 用法（macOS；Godot 4.7）：
 ##
@@ -33,15 +32,13 @@ extends Node3D
 ##     --resolution 1920x1080 --fps 30 --view chase
 ## ```
 ##
-## 不要直接 `--write-movie` 后交付：MovieWriter 只录 Godot 混音总线，而 FMOD
-## 走独立输出，AVI 自带的那条 PCM 音轨必然是静音。脚本会额外用
-## `VETTURA_AUDIO_WAV` 让 FMOD 写 WAV（每物理帧 `step_audio()`，长度≈圈速），
-## 再按圈速对齐混进 mp4，并在结尾做一次电平检查（静音直接报错）。
+## 不直接用 `--write-movie` 交付：MovieWriter 只录 Godot 总线，FMOD 走独立输出，
+## AVI 的 PCM 轨必然静音。脚本用 `VETTURA_AUDIO_WAV` 让 FMOD 写 WAV（每物理帧
+## `step_audio()`，长度≈圈速），按圈速对齐混进 mp4 并做电平检查。
 ##
-## Movie Maker 按**根视口**尺寸录制：工程 `stretch/mode=canvas_items` 时根视口
-## 固定 1280×720，所以脚本会临时写 `override.cfg` 把 viewport 设成目标分辨率
-## 并关掉拉伸（跑完删除）——场景内再改 content_scale_size 来不及，MovieWriter
-## 在首帧之前就按初始视口尺寸初始化了。
+## Movie Maker 按根视口尺寸录制：`stretch/mode=canvas_items` 时根视口固定
+## 1280×720，且 MovieWriter 在首帧前就初始化。脚本临时写 `override.cfg` 设置
+## 目标分辨率并关拉伸（跑完删除），场景内改 content_scale_size 已来不及。
 ##
 ## 环境变量：AI_LAP_MAX_S（圈时上限/最长跑动秒数）、AI_LAP_LAPS（目标圈数）、
 ## AI_LAP_CAM=1（窗口模式下加相机+日光）、AI_LAP_REQUIRE_LAP=0（短跑录视频
@@ -79,11 +76,9 @@ const TRACK_DIR := "res://mods/daytona_2017"
 const TRACK_LAYOUT := "roadcourse"
 
 ## 驾驶位相机的默认眼睛位置。AC 的 `DRIVEREYES` 相对车辆 CG、+X 为左、+Z 为前；
-## 物理帧 X/Z 取反、Y 要加 CG 高度。默认按 Porsche 992 GT3 R：
-## DRIVEREYES=(0.367, 0.910, -0.157)，CG=0.320（前轮半径 0.340 + BASEY -0.020），
-## 即真实眼位约 1.23 m。曾经取 1.000 再配 70° FOV，看出去车顶内衬和防滚架
-## 占了画面上半部、仪表挤在角落——眼位太低 + 视角太广。降到 0.93 收窄到
-## 58°，构图才像坐在车里往前看。换车时可用 AI_LAP_EYE_X/Y/Z 覆盖。
+## 物理帧 X/Z 取反、Y 加 CG 高度。默认按 Porsche 992 GT3 R：DRIVEREYES=(0.367,
+## 0.910, -0.157)、CG=0.320，真实眼位约 1.23 m；1.000 配 70° FOV 会让车顶内衬
+## 占上半屏，因此取 0.93 / 58°。换车可用 AI_LAP_EYE_X/Y/Z 覆盖。
 const EYE_X_DEFAULT := -0.367
 const EYE_Y_DEFAULT := 0.93
 const EYE_Z_DEFAULT := 0.157
@@ -127,7 +122,7 @@ const DEFAULT_AI_SKILL := 100
 
 ## FMOD 声效事件：AC 车模通用命名，驾驶位用车内声，其余视角用车外声。
 
-## 全程 ABS / TC 开：验的是「链路」，不是物理边界。
+## 全程 ABS / TC 开：只验链路。
 const ABS_ON := true
 const TC_ON := true
 

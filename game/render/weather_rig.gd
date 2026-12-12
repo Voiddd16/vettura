@@ -1,29 +1,14 @@
 extends WorldEnvironment
-## 天气渲染状态机（P0）。
-##
-## 单一 `wetness ∈ [0,1]` 是全场唯一天气标量：
-##   WeatherRig.wetness
-##     -> RenderingServer.global_shader_parameter_set("wetness", w)
-##     -> rain_drop / grass_blade / wet_road shader
-##     -> Environment / DirectionalLight3D / glow / fog / ReflectionProbe
-##     -> RainSystem（rain_amount / ground_wetness 由本节点派生写入）
-##
-## 8 秒渐变：target_wetness 用 move_toward(delta / 8.0) 逼近，不瞬切、不叠
-## 全屏 ColorRect。dry / drizzle / storm 三个 preset 只定义目标 wetness 和
-## 插值端点。
-##
-## 用法：
-##   $WeatherRig.set_weather("storm")
-##   $WeatherRig.debug_set_wetness(0.65)
-##   $WeatherRig.sync_from_world($WorldBody)   # WeatherFX 自动接入
-##
-## 反射亮源：
-## - 桌面 Forward+：SSR + ReflectionProbe；
-## - 移动 Mobile：显式关闭 SSR，使用同一个 ReflectionProbe 的烘焙 cubemap。
-## - 雨天把发光材质 / Light3D 能量提高，配合 glow 溢出；湿路面才能看到
-##   灯杆/车灯的拉长倒影。
-##
-## 注意：SSAO/SSIL/SSR/体积雾是 Forward+ 专用；Mobile 显式走 probe 分支。
+## 天气渲染状态机。单一 `wetness ∈ [0,1]` 是全场唯一天气标量：
+## `WeatherRig.wetness` → 全局 shader 参数 `wetness` → rain_drop / grass_blade / wet_road shader
+## → Environment / DirectionalLight3D / glow / fog / ReflectionProbe
+## → RainSystem（`rain_amount` / `ground_wetness` 由本节点派生写入）。
+## 8 秒渐变（`move_toward(delta / 8.0)`），不瞬切、不叠全屏 ColorRect；dry / drizzle / storm
+## 三个 preset 只定义目标 wetness 与插值端点。
+## 用法：`set_weather("storm")` / `debug_set_wetness(0.65)` / `sync_from_world($WorldBody)`（WeatherFX 自动接入）。
+## 反射亮源：桌面 Forward+ 用 SSR + ReflectionProbe；移动 Mobile 关 SSR、用同一 probe 的烘焙 cubemap。
+## 雨天提高发光材质 / Light3D 能量配合 glow，湿路面才有拉长倒影。
+## SSAO/SSIL/SSR/体积雾是 Forward+ 专用，Mobile 走 probe 分支。
 
 const BASE_ENV := "res://game_environment.tres"
 const WET_ROAD_SHADER := preload("res://game/render/wet_road.gdshader")
@@ -57,9 +42,8 @@ const DRY := {
 }
 
 const STORM := {
-	# 1.18 而不是 1.30：1.30 会把座舱深色塑料一起提亮，仪表面板发白、
-	# 白字对比度掉下来。雨天的暗应该靠天空/雾和低 sun_energy 表现，
-	# 不该靠把整体曝光拉高。
+	# 曝光 1.18 而非 1.30：后者连座舱深色塑料一起提亮，仪表面板发白、白字对比度下降。
+	# 雨天的暗靠天空/雾/低 sun_energy，而非拉高整体曝光。
 	"tonemap_exposure": 1.18,
 	"tonemap_agx_white": 8.0,
 	"tonemap_agx_contrast": 1.0,

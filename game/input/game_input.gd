@@ -1,26 +1,19 @@
 extends Node
 ## 全局输入层：键鼠 / 手柄 / 触屏 / 陀螺仪 + 可重绑按键 + 返回栈。
-##
-## 设计目标：
-## - 场景只读 `Input` 动作，不把键位硬编码在逻辑里；设置页可重绑并持久化；
-## - 键鼠、手柄、触屏、体感共用同一套动作，手柄热插拔后自动识别；
-## - “返回”统一走 `push_nav_handler()`：模态面板先消费，没有面板时场景兜底；
-##   支持 Esc / 手柄 Start（菜单）、手柄 B / 鼠标右键 / Android 返回键（返回）。
-##
-## 动作在运行时注册（`project.godot` 不写死键位），绑定存在
-## `user://controls.cfg`。`GameSettings` 负责音量/画面/体感开关等持久化。
+## 场景只读 `Input` 动作，不硬编码键位；各设备共用同一套动作，手柄热插拔自动识别。
+## “返回”统一走 `push_nav_handler()`：模态面板先消费，没有面板时场景兜底
+## （Esc / Start = 菜单，B / 右键 / Android 返回键 = 返回）。
+## 动作在运行时注册（`project.godot` 不写死键位），绑定存 `user://controls.cfg`；
+## `GameSettings` 负责音量/画面/体感开关等持久化。
 
 signal nav_requested(kind: String)
 signal device_changed(device: String)
 signal gyro_changed(available: bool, enabled: bool)
 
 const BINDINGS_PATH := "user://controls.cfg"
-## 存档格式版本：只有"进档的字段"变了才升。
-##
-## v3 起按**动作**记"玩家改过没有"：没改过的动作不写进档、加载时直接用当前
-## `_defaults()`。这是为了修 v2 的老毛病——v2 是一整套快照覆盖，某一版默认键位
-## 里少了手柄 A/十字键/LB，那个按钮就永远回不到老用户手上（新加的默认绑定同理）。
-## 顺带的好处：新增动作、调整默认键位都不用再升版本号。
+## 存档格式版本：只有「进档的字段」变了才升。v3 起按动作记「玩家改过没有」：没改过的动作
+## 不写进档、加载直接用 `_defaults()`。修 v2 整档快照覆盖的毛病——某版默认键位少了手柄
+## A/十字键/LB 时，那些按钮永远回不到老用户手上；新增动作/调整默认键位也无需升版本。
 const BINDINGS_VERSION := 3
 ## 认得的旧版本：按内容逐动作判断"玩家改的"还是"旧版默认快照"，然后升到 v3。
 const LEGACY_BINDINGS_VERSION := 2
@@ -60,11 +53,8 @@ const JOY_AXIS_LABELS := {
 	JOY_AXIS_TRIGGER_LEFT: "左扳机", JOY_AXIS_TRIGGER_RIGHT: "右扳机",
 }
 
-## 每个动作的输入死区。
-##
-## 驾驶动作必须小：`0.18`（菜单动作的默认值）套在摇杆上等于"前 18% 行程不响应"，
-## 玩家感觉是"转向不线性、有延迟"。引擎会把死区之外重新铺满行程，所以死区越大，
-## 中位附近越"空"，而满舵区越陡。
+## 每个动作的输入死区。驾驶动作必须小：`0.18`（菜单默认值）套摇杆上等于前 18% 行程不响应，
+## 玩家会觉得转向不线性、有延迟。引擎在死区外重新铺满行程，死区越大中位越“空”、满舵区越陡。
 const ACTION_DEADZONES := {
 	"game_throttle": 0.02,
 	"game_brake": 0.02,
@@ -91,16 +81,14 @@ var _capture_input := false
 var _device := "keyboard"
 var _touch_device := false
 
-## 陀螺仪 / 体感：
-## - `gyro_look_delta`：本帧应加到相机上的角度增量（角速度积分）；
-## - `tilt`：重力方向换算出的绝对倾斜舵量（-1..1），已过速度/死区/饱和；
-## - `tilt_raw` / `tilt_angle_deg`：同一帧的未平滑值，设置页实时预览用。
+## 体感状态：`gyro_look_delta` = 本帧相机角度增量（角速度积分）；`tilt` = 重力换算的倾斜舵量
+## （-1..1，已过速度/死区/饱和）；`tilt_raw` / `tilt_angle_deg` = 同帧未平滑值，设置页预览用。
 var gyro_available := false
 var gyro_enabled := false
 
-## 体感模式（Phase 14）：四选一，互斥与叠加都是枚举取值，不再靠两个 bool 自由组合。
-## `gyro_steer_enabled` / `gyro_look_enabled` 保留为**只读派生**，供设置页/外部查询，
-## 唯一写入口是 `set_gyro_mode()`——这保证"关"时传感器不被读、选"转向"时视角增量为零。
+## 体感模式四选一（互斥/叠加都是枚举值，不靠两个 bool 自由组合）。`gyro_steer_enabled` /
+## `gyro_look_enabled` 是只读派生，唯一写入口 `set_gyro_mode()`：「关」时传感器不被读、
+## 「转向」时视角增量为零。
 const GYRO_MODE_OFF := "off"
 const GYRO_MODE_STEER := "steer"
 const GYRO_MODE_LOOK := "look"
@@ -156,10 +144,9 @@ var _gyro_steer_saturation := 1.0
 
 
 func _ready() -> void:
-	# 驾驶页暂停（设置弹窗）时，Esc / 手柄 Start / B / Android 返回仍要能工作。
+	# 暂停（设置弹窗）时 Esc / Start / B / Android 返回仍要工作。
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	# `VETTURA_FORCE_TOUCH=1` 让桌面上也能看到移动端控件（触屏踏板/滑杆/安全区），
-	# 否则移动端布局只能靠真机调。它只改"是否按触摸设备处理"，不改任何手感参数。
+	# `VETTURA_FORCE_TOUCH=1` 让桌面也能看到移动端控件（否则只能真机调），只改「是否按触摸设备处理」。
 	_touch_device = OS.has_feature("mobile") \
 			or DisplayServer.is_touchscreen_available() \
 			or OS.get_environment("VETTURA_FORCE_TOUCH") == "1"
@@ -209,12 +196,9 @@ func _process(delta: float) -> void:
 		_reset_tilt()
 
 
-## 重力方向 → 倾斜舵量。
-##
-## Godot 的 Android 输入层会按 `Surface.ROTATION_*` 把三轴传感器（加速度/重力/
-## 陀螺仪）重排到“当前屏幕方向”坐标系，所以横屏下 `gravity.x` 依然是左右倾斜、
-## `gravity.y` 是前后俯仰，这里不用自己按屏幕方向换轴。
-## 用单位向量 + `asin` 而不是原始 m/s²：设备量程/单位不同也得到同样的角度。
+## 重力方向 → 倾斜舵量。Godot 的 Android 输入层已按 `Surface.ROTATION_*` 把传感器
+## 重排到当前屏幕坐标系（横屏 `gravity.x` = 左右倾斜，`gravity.y` = 俯仰），不用自己换轴。
+## 用单位向量 + `asin` 而非原始 m/s²：设备量程不同也得到同样角度。
 func _update_tilt(delta: float) -> void:
 	var raw_gravity := _current_gravity()
 	if raw_gravity.length_squared() < 0.5:
@@ -231,10 +215,8 @@ func _update_tilt(delta: float) -> void:
 
 
 ## 重力向量 → 相对中位的横向倾角（度）。纯函数，便于回归测试。
-##
-## 只看 `x` 分量：横屏左右倾斜落在 x 上，前后俯仰落在 y 上（Godot 已把传感器
-## 换算到屏幕方向坐标系），所以俯仰不会误判成转向；用单位向量归一化，设备
-## 报 1g 还是 9.8 m/s² 都得到同样的角度。
+## 只看 `x`（横屏左右倾斜在 x、俯仰在 y，Godot 已换算到屏幕坐标系），俯仰不会误判成转向；
+## 单位向量归一化让设备报 1g 还是 9.8 m/s² 都得同样角度。
 static func lean_from_gravity(gravity: Vector3, zero_dir: Vector3) -> float:
 	if gravity.length_squared() < 0.5:
 		return 0.0
@@ -244,11 +226,8 @@ static func lean_from_gravity(gravity: Vector3, zero_dir: Vector3) -> float:
 
 
 ## 倾斜转向映射：倾角（度）→ 舵量（-1..1）。纯函数，便于回归测试。
-##
-## - 灵敏度：多少度打满舵（100% = 30°），越大越灵敏；
-## - 死区：中位附近不响应的比例（按满舵行程算），防手抖；
-## - 饱和度：满舵输出的上限（<100% 时永远打不满，转向更柔和）；
-## - 反转：左右互换。
+## 灵敏度 = 多少度打满舵（100% = 30°）；死区 = 中位附近不响应比例（按满舵行程算，防手抖）；
+## 饱和度 = 满舵输出上限（<100% 永远打不满、转向更柔和）；反转 = 左右互换。
 static func steer_from_lean(lean_deg: float, sensitivity: float, deadzone: float,
 		saturation: float, inverted: bool = false) -> float:
 	var full_lock := GYRO_STEER_FULL_LOCK_DEG / maxf(sensitivity, 0.01)
@@ -705,12 +684,10 @@ func _load_legacy(config: ConfigFile) -> void:
 	_drop_moved_defaults(defaults)
 
 
-## 旧档里"这个按钮当时是 A 动作的默认，现在成了 B 动作的默认"——当前默认赢。
-##
-## 实例：`LB` 以前是「切换视角」，现在是「车辆库」。迁移后两边都拿着 LB，
-## 一按同时切视角 + 开车辆库。规则：只保留"在本动作当前默认里"的那一份；
-## 被挪走的那条丢掉，动作随之退回当前默认（所以视角键会补回 Y，而不是只剩 C）。
-## 运行期不会有这种重复——`rebind()` 会主动把冲突从对方身上摘掉。
+## 旧档里「某按钮当时是 A 的默认、现在是 B 的默认」——当前默认赢。
+## 例：`LB` 从「切换视角」挪到「车辆库」，迁移后两边都拿着它，一按同时触发。
+## 规则：只保留在本动作当前默认里的那份，被挪走的丢掉、动作退回当前默认（视角键补回 Y）。
+## 运行期不会重复——`rebind()` 会主动摘掉对方冲突。
 func _drop_moved_defaults(defaults: Dictionary) -> void:
 	for action in ACTIONS:
 		var own: Array = defaults.get(action, [])
@@ -756,11 +733,9 @@ func _saved_bindings(config: ConfigFile, action: String) -> Array:
 	return cleaned
 
 
-## 每一条都能在当前默认里找到 → 判为"旧版默认值快照"，不是玩家自定义。
-##
-## 反方向不成立（少几条不算自定义）：这正是要修的 bug —— v2 存下来的默认快照
-## 会比当前默认少（新增了手柄按钮），少的那几条必须补回来。玩家真正改成默认
-## 里没有的键时，这里返回 false，原样保留。
+## 每条都能在当前默认里找到 → 判为「旧版默认快照」，非玩家自定义。
+## 反方向不成立（少几条不算自定义）：v2 快照比当前默认少时，少的按钮必须补回；
+## 玩家真改成默认里没有的键时返回 false、原样保留。
 func _looks_like_legacy_default(saved: Array, defaults: Array) -> bool:
 	for item in saved:
 		if not _is_default_of(item, defaults):
@@ -800,10 +775,9 @@ func _add_ui_event_once(action: String, candidate: InputEvent) -> void:
 
 # ---------------------------------------------------------------- 陀螺仪
 
-## 移动端传感器是否在项目设置里被启用。Godot 4.4 起 `enable_gravity` /
-## `enable_gyroscope` 默认 false，关闭时读传感器只会拿到零向量（Debug 构建下
-## 引擎才打一条 `WARN_PRINT`），所以自己先问一句，别让 UI 谎报“可用”。
-## 这两个开关只在 Android 上有意义，桌面恒为“没有传感器”。
+## 传感器是否在项目设置里启用。Godot 4.4 起 `enable_gravity` / `enable_gyroscope` 默认 false，
+## 关闭时读数恒为零向量（仅 Debug 打 `WARN_PRINT`），故先自查，别让 UI 谎报「可用」。
+## 这两个开关只在 Android 有意义，桌面恒为「没有传感器」。
 static func sensors_configured() -> bool:
 	return bool(ProjectSettings.get_setting(SENSOR_GRAVITY_SETTING, false)) \
 			and bool(ProjectSettings.get_setting(SENSOR_GYROSCOPE_SETTING, false))
@@ -814,9 +788,8 @@ static func mobile_sensors_available() -> bool:
 	return OS.has_feature("mobile") and sensors_configured()
 
 
-## 传感器“开关开了却一直没数据”是移动端最隐蔽的一种失效（设置漏配、
-## 或机型真的没有重力传感器）：不打日志的话玩家只看到“倾斜转向已启用”
-## 却毫无反应，也无从排查。只在移动端计时，且只报一次。
+## 传感器「开了却没数据」（漏配或机型无重力传感器）最隐蔽：玩家看到「已启用」却毫无反应。
+## 只在移动端计时，且只报一次。
 func _track_missing_sensor(delta: float) -> void:
 	if not OS.has_feature("mobile"):
 		return
@@ -832,8 +805,7 @@ func _track_missing_sensor(delta: float) -> void:
 
 
 func _init_gyro() -> void:
-	# 别再用 `OS.has_feature("mobile")` 直接当“有陀螺仪”：Android 的传感器
-	# 默认是关的，漏了项目设置就等于宣称可用但永远读不到数据。
+	# 不能用 `OS.has_feature("mobile")` 当「有陀螺仪」：Android 传感器默认关，漏配项目设置就永远读不到。
 	gyro_available = false
 	_gyro_device = -1
 	_gyro_no_data_time = 0.0
@@ -859,9 +831,8 @@ func _init_gyro() -> void:
 			float(GameSettings.get_value("input", "gyro_steer_saturation", 1.0)),
 			GYRO_STEER_SATURATION_RANGE.x, GYRO_STEER_SATURATION_RANGE.y)
 	gyro_enabled = bool(GameSettings.get_value("input", "gyro_enabled", true)) and gyro_available
-	# 老配置（两个 bool）→ 四选一的迁移在 `GameSettings._load()` 里做：那里能
-	# 区分"配置里真没有 gyro_mode"与"默认值回落"，放在这里会被默认值骗过去。
-	# 这里只负责读取已经合法的模式。
+	# 老配置两个 bool → 四选一的迁移在 `GameSettings._load()` 做（那里能区分「真没有 gyro_mode」与默认值回落）。
+	# 这里只读取已合法的模式。
 	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", GYRO_MODE_BOTH))
 	gyro_mode = saved_mode if GYRO_MODES.has(saved_mode) else GYRO_MODE_BOTH
 	_apply_gyro_mode()

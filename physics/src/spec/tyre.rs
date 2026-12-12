@@ -337,13 +337,10 @@ impl TyreSpec {
     /// behind the contact-patch centre, so `Mz = Fy · trail` and it always
     /// rotates the wheel back towards the direction of travel.
     ///
-    /// Past the peak the contact patch's pressure centre keeps moving back: the
-    /// moment collapses, crosses zero at roughly twice the peak slip, and then
-    /// becomes *de*-aligning (the real tyre's Mz curve). Modelling that with a
-    /// smooth angle-only shape leaves the pre-peak feel untouched — which is
-    /// what the steering wheel actually communicates in normal driving — but
-    /// stops the model from pretending the wheel still self-centres when the
-    /// tyre is sliding.
+    /// Past the peak the pressure centre keeps moving back: the moment crosses
+    /// zero near twice the peak slip, then becomes *de*-aligning (real Mz curve).
+    /// The smooth angle-only shape keeps the pre-peak steering feel while not
+    /// claiming self-centring once the tyre is sliding.
     pub fn aligning_torque_nm(&self, slip_angle_rad: f32, lateral_force_n: f32) -> f32 {
         if self.pneumatic_trail_m <= 0.0 || !lateral_force_n.is_finite() {
             return 0.0;
