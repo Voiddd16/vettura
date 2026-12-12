@@ -22,6 +22,24 @@ AC 从不发布这两个文件；它自己的 FMOD Ex event system 直接读 FEV
 
 唯一能出声的路径：从 bank 里切出 FSB5，按角色分层，用 Core API 自己混音。
 
+### AC EVO 是另一套（官方文档已确认）
+
+[AC EVO 音频模组管线](https://wiki.acmods.cn/evo/car/audio/)（FMOD Studio 2.03.13）
+给的是 `master_bank.bank` + `master_bank.strings.bank` 两个文件，事件在编辑器里
+按**类型**绑定（`EngineInt` / `EngineExt` …，事件名自由，官方例子叫
+`engine_int_ks_modded_car`）。所以：
+
+- **格式**：EVO = Studio bank（`*.strings.bank` 是配套的字符串表）；AC1 = 单个
+  FEV 容器。`SoundManifest::discover()` 会检查文件头 `RIFF….FEV `，不是就直接报
+  `UnsupportedBank`（同目录有 `*.strings.bank` 时提示"AC EVO / FMOD Studio 布局"），
+  而不是静默没声音。
+- **绑定方式**：两边都是"按事件**类型**绑，事件名自由"，所以 `event_guid_for_type()`
+  接受 `engine_ext` / `engine_ext_xxx` / `xxx_engine_ext` 三种写法，不再要求名字
+  完全相等。
+- 本文档其余部分（PMLB、FSB5、混音规则、录制转速）只适用于 **AC1 的 FEV bank**；
+  EVO 的 bank 还没解析，要支持得另写 Studio bank 的读取（事件/参数/自动化都在
+  Studio 自己的元数据里，跟 FEV 的 `PMLB` 完全不是一回事）。
+
 ## 版本与链接
 
 | 项目 | 锁定 |

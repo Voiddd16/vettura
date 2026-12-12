@@ -1165,7 +1165,7 @@ fn build_engine_sets(
 ) -> Result<(EngineSet, EngineSet)> {
     let mut sets = Vec::new();
     for event in ["engine_ext", "engine_int"] {
-        let Some(guid) = manifest.event_guid(event) else {
+        let Some(guid) = manifest.event_guid_for_type(event) else {
             sets.push(EngineSet::default());
             continue;
         };

@@ -17,6 +17,11 @@ pub const SFX_DIR: &str = "sfx";
 pub const GUIDS_NAME: &str = "GUIDs.txt";
 /// 不参与“自动挑选 bank”检测的公共 bank。
 pub const COMMON_BANK: &str = "common.bank";
+/// AC1 的 bank 是 FMOD **Designer** 容器：`RIFF....FEV FMT `。
+///
+/// AC EVO 换成了 FMOD **Studio**（`master_bank.bank` + `master_bank.strings.bank`），
+/// 文件头不是这个，core system 也打不开，所以在发现阶段就说清楚。
+const FEV_FORM: &[u8; 4] = b"FEV ";
 
 /// 一台车的声音清单。
 #[derive(Debug, Clone)]
@@ -46,6 +51,7 @@ impl SoundManifest {
         // `sfx/<id>.bank` decides the final car id: the directory name is only a
         // hint, and a fallback single bank can legitimately rename it.
         let (bank_path, bank_car_id) = find_bank(&sfx_dir, &car_id)?;
+        ensure_designer_bank(&bank_path)?;
         let car_id = if car_id_dir_matches_bank(&root, &bank_car_id) {
             car_id
         } else {
@@ -94,12 +100,42 @@ impl SoundManifest {
             .collect()
     }
 
-    /// 按事件名查 GUID。
+    /// 按事件名**精确**查 GUID。
     pub fn event_guid(&self, event: &str) -> Option<&str> {
         self.events
             .iter()
             .find(|candidate| candidate.name == event)
             .map(|event| event.guid.as_str())
+    }
+
+    /// 按事件**类型**查 GUID（`engine_ext` / `engine_int` / `gear_ext` …）。
+    ///
+    /// AC 的官方管线里，车模绑的是"事件类型"（编辑器里那一栏 `EngineInt` /
+    /// `EngineExt` …），事件名本身是自由的 —— 官方文档给的例子就叫
+    /// `engine_int_ks_modded_car`。所以这里不要求名字完全相等，按类型匹配：
+    ///
+    /// 1. 完全相等；
+    /// 2. `engine_ext_xxx`（类型 + 后缀，官方模板的命名）；
+    /// 3. `xxx_engine_ext`（类型当后缀）；
+    /// 4. 名字里带 `_engine_ext_` 这一段。
+    ///
+    /// 找不到就返回 `None`，由调用方决定退回什么。
+    pub fn event_guid_for_type(&self, event_type: &str) -> Option<&str> {
+        if let Some(guid) = self.event_guid(event_type) {
+            return Some(guid);
+        }
+        let wanted = event_type.to_ascii_lowercase();
+        let mut fallback = None;
+        for candidate in &self.events {
+            let name = candidate.name.to_ascii_lowercase();
+            let matched = name.starts_with(&format!("{wanted}_"))
+                || name.ends_with(&format!("_{wanted}"))
+                || name.contains(&format!("_{wanted}_"));
+            if matched && fallback.is_none() {
+                fallback = Some(candidate.guid.as_str());
+            }
+        }
+        fallback
     }
 
     /// 是否存在这个事件。
@@ -161,6 +197,40 @@ fn find_bank(sfx_dir: &Path, car_id: &str) -> Result<(PathBuf, String)> {
     }
 }
 
+/// 确认 bank 是 AC1 的 Designer 容器；否则给出可读的错误而不是"没有声音"。
+fn ensure_designer_bank(path: &Path) -> Result<()> {
+    use std::io::Read;
+
+    let mut head = [0u8; 12];
+    let mut file = std::fs::File::open(path)?;
+    let read = file.read(&mut head)?;
+    if read == head.len() && &head[0..4] == b"RIFF" && &head[8..12] == FEV_FORM {
+        return Ok(());
+    }
+
+    // 同目录有 `*.strings.bank` 就是 AC EVO（FMOD Studio）的两文件布局。
+    let studio = path
+        .parent()
+        .is_some_and(|dir| {
+            std::fs::read_dir(dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(".strings.bank"))
+                })
+            })
+        });
+    Err(AudioError::UnsupportedBank(
+        path.to_path_buf(),
+        if studio {
+            "AC EVO / FMOD Studio 布局"
+        } else {
+            "文件头不是 RIFF/FEV"
+        },
+    ))
+}
+
 /// 规则：车目录名优先；只有当 bank 名能反推出更合理的车 ID 时才替换。
 ///
 /// 这样 `sfx/<id>.bank` 按车目录命名时不会为了一个不存在的同名 bank 把事件过滤
@@ -172,6 +242,16 @@ fn car_id_dir_matches_bank(root: &Path, bank_car_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{COMMON_BANK, SFX_DIR, SoundManifest};
+
+    /// 最小的 AC1 bank 头：`RIFF` + 长度 + `FEV FMT `。
+    fn fev_head() -> Vec<u8> {
+        let mut head = Vec::new();
+        head.extend_from_slice(b"RIFF");
+        head.extend_from_slice(&64u32.to_le_bytes());
+        head.extend_from_slice(b"FEV ");
+        head.extend_from_slice(b"FMT ");
+        head
+    }
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -219,7 +299,7 @@ mod tests {
             "{79aba212-4247-42af-b172-d4388280680f} event:/cars/cim_2008_ferrari/engine_ext\n\
              {a1d9afa6-0a0c-4ff0-b82b-43edeba0bf8f} event:/cars/other/skid_ext\n",
         );
-        dir.write(&format!("{SFX_DIR}/cim_2008_ferrari.bank"), b"binary-bytes");
+        dir.write(&format!("{SFX_DIR}/cim_2008_ferrari.bank"), fev_head());
 
         let manifest = SoundManifest::discover(dir.path())
             .expect("discover should work")
@@ -233,6 +313,48 @@ mod tests {
         );
         assert!(manifest.has_event("engine_ext"));
         assert!(!manifest.has_event("skid_ext"));
+    }
+
+    #[test]
+    fn binds_events_by_type_not_exact_name() {
+        let dir = TempDir::new("event-type");
+        dir.write(
+            &format!("{SFX_DIR}/GUIDs.txt"),
+            "{79aba212-4247-42af-b172-d4388280680f} event:/cars/cim_2008_ferrari/engine_ext_ks_modded_car\n\
+             {06f2ac60-cb9b-4127-8ca9-8e2b1845542f} event:/cars/cim_2008_ferrari/engine_int\n",
+        );
+        dir.write(&format!("{SFX_DIR}/cim_2008_ferrari.bank"), fev_head());
+
+        let manifest = SoundManifest::discover(dir.path())
+            .expect("discover should work")
+            .expect("car should have sound");
+        // 官方管线绑的是"事件类型"，事件名是自由的（`engine_ext_ks_modded_car`）。
+        assert_eq!(
+            manifest.event_guid_for_type("engine_ext"),
+            Some("{79aba212-4247-42af-b172-d4388280680f}")
+        );
+        assert_eq!(
+            manifest.event_guid_for_type("engine_int"),
+            Some("{06f2ac60-cb9b-4127-8ca9-8e2b1845542f}")
+        );
+        // 精确名查不到自由命名的那个，类型查询才行。
+        assert!(manifest.event_guid("engine_ext").is_none());
+        assert!(manifest.event_guid_for_type("gear_ext").is_none());
+    }
+
+    #[test]
+    fn evo_studio_layout_is_reported_not_silent() {
+        let dir = TempDir::new("evo");
+        dir.write(&format!("{SFX_DIR}/master_bank.bank"), b"RIFF-not-fev-at-all");
+        dir.write(&format!("{SFX_DIR}/master_bank.strings.bank"), b"strings");
+
+        let error = SoundManifest::discover(dir.path()).expect_err("must reject");
+        match error {
+            super::AudioError::UnsupportedBank(_, reason) => {
+                assert_eq!(reason, "AC EVO / FMOD Studio 布局");
+            }
+            other => panic!("expected UnsupportedBank, got {other:?}"),
+        }
     }
 
     #[test]
