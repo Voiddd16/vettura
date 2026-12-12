@@ -53,13 +53,6 @@ const BACKFIRE_VOLUME: f32 = 0.45;
 /// 物理正确（6 缸点火频率 ∝ 转速）；夹到 0.6 会把低转拉高一个八度以上。
 const ENGINE_PITCH_MIN: f32 = 0.32;
 const ENGINE_PITCH_MAX: f32 = 1.60;
-/// 回火窗口，取官方 `data/sounds.ini` 的 `[BACKFIRE]` 默认值：
-/// `MINRPM=3500` / `MAXRPM=15000` / `MAXGAS=0.4` / `TRIGGERGAS=0.8`。
-/// 含义是"油门先抬过 0.8，再掉到 0.4 以下，且转速在窗口内"才回火。
-const BACKFIRE_MIN_RPM: f32 = 3500.0;
-const BACKFIRE_MAX_RPM: f32 = 15000.0;
-const BACKFIRE_MAX_GAS: f32 = 0.4;
-const BACKFIRE_TRIGGER_GAS: f32 = 0.8;
 /// 换挡过渡层（`upsh*` / `dwsh*`）的发声窗口，按 60 Hz 帧计。
 const SHIFT_HOLD_FRAMES: u32 = 14;
 /// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
@@ -448,9 +441,9 @@ impl FmodEngine {
 
     /// 把车辆状态应用到混音并推进 FMOD。每帧调用一次，参数只在这里消费：
     /// 之前由 `set_vehicle_parameters` 逐次调用会让 rpm 平滑被重复执行。
-    pub(super) fn update(&mut self) -> Result<()> {
+    pub(super) fn update(&mut self, sound: &crate::sound::SoundConfig) -> Result<()> {
         if let Some(fallback) = self.fallback.as_mut() {
-            fallback.update(&self.system, self.cockpit, self.params);
+            fallback.update(&self.system, self.cockpit, self.params, sound);
         }
         self.system.update().map_err(fmod_error)
     }
@@ -728,7 +721,13 @@ impl FallbackAudio {
     ///
     /// 关键点：Core API 的 `Channel::set_frequency` 单位是 Hz，不是倍率；
     /// 这里必须用 `set_pitch`（1.0 = 原速）。
-    fn update(&mut self, system: &System, cockpit: bool, params: VehicleParams) {
+    fn update(
+        &mut self,
+        system: &System,
+        cockpit: bool,
+        params: VehicleParams,
+        sound: &crate::sound::SoundConfig,
+    ) {
         let rpm_target = params.rpm.max(0.0);
         let rpm = match self.last_rpm {
             Some(previous) => {
@@ -778,25 +777,57 @@ impl FallbackAudio {
             );
         }
 
+        // 风 / 胎 / 打滑的**曲线形状**取 `data/sounds.ini`，绝对电平仍用我们自己的
+        // 分层配比（`GAIN_*`）——官方给的是各自总线上的比例，直接当总线增益会把
+        // 风噪放大近 5 倍。
+        let speed_ms = params.speed.max(0.0) / 3.6;
+        let wind_shape = if sound.wind_volume_gain > 0.0 {
+            sound.wind_volume(speed_ms) / sound.wind_volume_gain
+        } else {
+            0.0
+        };
         if let Some(wind) = &self.wind {
             let volume = if wind.usable(cockpit, rpm) {
-                GAIN_WIND * speed_norm.powf(1.4)
+                GAIN_WIND * wind_shape
             } else {
                 0.0
             };
-            apply(wind.channel, Some(0.9 + 0.3 * speed_norm), volume);
+            let pitch = sound.speed_pitch(
+                speed_ms,
+                sound.wind_pitch_reference,
+                sound.wind_pitch_gain,
+            );
+            apply(wind.channel, Some(pitch), volume);
         }
+
+        let tyre_shape = if sound.tyre_volume_gain > 0.0 {
+            sound.tyre_volume(speed_ms) / sound.tyre_volume_gain
+        } else {
+            0.0
+        };
         if let Some(tyre) = &self.tyre {
             let volume = if tyre.usable(cockpit, rpm) {
-                GAIN_TYRE * speed_norm
+                GAIN_TYRE * tyre_shape
             } else {
                 0.0
             };
-            apply(tyre.channel, Some(0.85 + 0.4 * speed_norm), volume);
+            let pitch = sound.speed_pitch(
+                speed_ms,
+                sound.tyre_pitch_reference,
+                sound.tyre_pitch_gain,
+            );
+            apply(tyre.channel, Some(pitch), volume);
         }
         if let Some(skid) = &self.skid {
+            // 官方 `ENTRY_POINT` 判的是**轮胎载荷**，我们手上只有 slip，语义不同；
+            // 这里只取 `MIX_VOLUME` 做电平、`PITCH_BASE/GAIN` 做随速度变调。
             let slip_norm = ((slip - 0.05) / 0.30).clamp(0.0, 1.0);
-            apply(skid.channel, None, GAIN_SKID * slip_norm);
+            let pitch = sound.skid_pitch_base + sound.skid_pitch_gain * speed_norm;
+            apply(
+                skid.channel,
+                Some(pitch.clamp(0.3, 2.0)),
+                GAIN_SKID * slip_norm * sound.skid_mix_volume,
+            );
         }
         if let Some(turbo) = &self.turbo {
             // 有真实增压压力时直接跟它（含涡轮迟滞）；0 时退回原来的
@@ -857,9 +888,9 @@ impl FallbackAudio {
 
         // 松油门回火：阈值照官方 sounds.ini 的默认值，不再用"0.35 → 0.10 且 rpm>5000"
         // 这套拍脑袋的数（那套在 3500–5000 rpm 区间永远不响）。
-        if self.last_throttle > BACKFIRE_TRIGGER_GAS
-            && throttle < BACKFIRE_MAX_GAS
-            && (BACKFIRE_MIN_RPM..=BACKFIRE_MAX_RPM).contains(&rpm)
+        if self.last_throttle > sound.backfire_trigger_gas
+            && throttle < sound.backfire_max_gas
+            && (sound.backfire_min_rpm..=sound.backfire_max_rpm).contains(&rpm)
         {
             let sounds = self.backfire.clone();
             self.play_one_shot(system, &sounds, BACKFIRE_VOLUME, 1.0, cockpit);

@@ -506,11 +506,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vettura-acdata"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "vettura-audio"
 version = "0.0.1"
 dependencies = [
  "libfmod",
  "thiserror",
+ "vettura-acdata",
 ]
 
 [[package]]

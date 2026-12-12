@@ -56,12 +56,15 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 
 ### P1 数据化收尾（不依赖 AC 安装）
 
-- [ ] **`sounds.ini` 进 `VehicleSpec`**：`[BACKFIRE]` 四个阈值、`[SKIDS] ENTRY_POINT /
-      MIX_VOLUME`、`[ENGINE] POSITION`。注意 992 的 `data` 是 `data.acd` 打包的，
-      解析要走 `vettura-acdata`，**由 `assets` 侧解析后塞进 `VehicleSpec`，
-      `audio` 只吃结构体**（audio 不新增 crate 依赖）。
-- [ ] **`VehicleParams` 增 `air_pressure` 与 `tyre_load`**：`ext/sim` 从物理透传；
-      物理没有就先给 1.0 / 0.0，别假装有。
+- [x] **`sounds.ini` 进 `SoundConfig`**（落在 `audio`，不污染 `VehicleSpec`）：
+      `SoundConfig::for_car_dir()` 先读 `data/`、再从 `data.acd` 解密取，解析
+      `[SKIDS] [WIND] [TYRE_ROLLING] [BACKFIRE] [BODY_WORK] [GEAR_EXT] [ENGINE]`；
+      风/胎用官方速度曲线，打滑用 `MIX_VOLUME`/`PITCH_*`，回火用 `MINRPM/MAXRPM/
+      MAXGAS/TRIGGERGAS`。992 实测：`MINRPM=6500 MAXRPM=12000`、风噪只有线性项。
+- [ ] **`VehicleParams` 增 `air_pressure` 与 `tyre_load`**：只在真的要用时才加。
+      官方 `sounds.ini` 的 `[WIND]` 用的是 **速度**（`SPEED_GAIN_0/1`，m/s），不是
+      文档里说的 air_pressure，所以风噪这条**不需要** AP；打滑的 `ENTRY_POINT`
+      判的是轮胎载荷，才需要 `tyre_load`。
 - [ ] **风噪由 `air_pressure` 驱动**（官方 v1.9：AP<1 = 尾流），速度只做底噪；
       `wind_draft` 采样走尾流判定而不是被 `draft→Ignored` 吃掉。
 - [ ] **打滑由 `tyre_load` 的 `ENTRY_POINT` 判定**，`slip` 保留为兜底。

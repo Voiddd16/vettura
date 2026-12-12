@@ -6,8 +6,9 @@
 //!
 //! 1. 读 `sfx/GUIDs.txt`，拿到事件名与 GUID（[`guids`]）；
 //! 2. 定位 `sfx/<car_id>.bank`（[`manifest`]）；
-//! 3. 从 bank 里切出 FSB5 采样，按名字分配角色（`runtime::roles`）；
-//! 4. 用 FMOD Core API 的 channel 分层混音，rpm/throttle/挡位驱动音量与音高。
+//! 3. 从 bank 里切出 FSB5 采样，按事件参数表分层（`bank`）与名字兜底（`runtime::roles`）；
+//! 4. `data/sounds.ini` 的音量/音高/触发阈值（[`sound`]）；
+//! 5. 用 FMOD Core API 的 channel 分层混音，rpm/throttle/挡位驱动音量与音高。
 //!
 //! SDK 版本（`docs/audio.md`）：
 //!
@@ -22,8 +23,10 @@ pub mod error;
 pub mod guids;
 pub mod manifest;
 pub mod runtime;
+pub mod sound;
 
 pub use error::{AudioError, Result};
 pub use guids::{SoundEvent, parse_events, parse_events_for};
 pub use manifest::{GUIDS_NAME, SFX_DIR, SoundManifest};
 pub use runtime::{AudioEngine, VehicleParams};
+pub use sound::{EnginePosition, SoundConfig};

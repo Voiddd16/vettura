@@ -67,6 +67,8 @@ impl Default for VehicleParams {
 pub struct AudioEngine {
     #[cfg(fmod_sdk_found)]
     engine: Option<FmodEngine>,
+    /// `data/sounds.ini`：风/胎/打滑/回火 的音量、音高与触发阈值。
+    sound: crate::sound::SoundConfig,
 }
 
 impl AudioEngine {
@@ -83,6 +85,7 @@ impl AudioEngine {
         {
             Ok(Self {
                 engine: Some(FmodEngine::start(max_channels)?),
+                sound: crate::sound::SoundConfig::default(),
             })
         }
         #[cfg(not(fmod_sdk_found))]
@@ -131,6 +134,16 @@ impl AudioEngine {
         }
     }
 
+    /// 设置 `data/sounds.ini` 解析出来的配置（在 `load_car` 之前或之后都行）。
+    pub fn set_sound_config(&mut self, config: crate::sound::SoundConfig) {
+        self.sound = config;
+    }
+
+    /// 当前生效的 `sounds.ini` 配置。
+    pub fn sound_config(&self) -> &crate::sound::SoundConfig {
+        &self.sound
+    }
+
     /// FSB 解包临时文件的落点。Android 上必须传应用 cache 目录。
     pub fn set_cache_dir(&mut self, dir: impl AsRef<Path>) {
         #[cfg(fmod_sdk_found)]
@@ -147,6 +160,7 @@ impl AudioEngine {
 
     /// 加载一个车模的 `.bank`，并建立 FSB 混音层。
     pub fn load_manifest(&mut self, manifest: &SoundManifest) -> Result<()> {
+        self.sound = crate::sound::SoundConfig::for_car_dir(manifest.root());
         #[cfg(fmod_sdk_found)]
         {
             let engine = self.engine.as_mut().ok_or(AudioError::NotLinked)?;
@@ -161,7 +175,8 @@ impl AudioEngine {
 
     /// 从车目录发现声音并立即加载。
     pub fn load_car(&mut self, car_root: impl AsRef<Path>) -> Result<Option<String>> {
-        let manifest = SoundManifest::discover(car_root)?;
+        let manifest = SoundManifest::discover(&car_root)?;
+        self.sound = crate::sound::SoundConfig::for_car_dir(&car_root);
         match manifest {
             Some(manifest) => {
                 self.load_manifest(&manifest)?;
@@ -214,7 +229,7 @@ impl AudioEngine {
         #[cfg(fmod_sdk_found)]
         {
             let engine = self.engine.as_mut().ok_or(AudioError::NotLinked)?;
-            engine.update()
+            engine.update(&self.sound)
         }
         #[cfg(not(fmod_sdk_found))]
         {

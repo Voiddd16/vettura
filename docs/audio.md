@@ -145,8 +145,17 @@ Bank 字节 ──► fsb_chunks()            切出 bank 内所有 FSB5
 - 没有事件参数表的老 bank（或 `VETTURA_AUDIO_LEGACY=1`）退回旧路径：按名字分
   idle/on/off 三层 + 等功率 on/off 交叉。
 
-非引擎层（风/胎/打滑/涡轮/传动）仍按角色分增益（风 0.20、胎 0.22、打滑 0.55、
-传动 0.07……），车辆总线 `MASTER_GAIN = 1.5`（+3.5 dB）。limiter（ceiling **-1 dB**）
+非引擎层（风/胎/打滑/涡轮/传动）的音量曲线、音高与触发阈值**来自车模自己的
+`data/sounds.ini`**（`SoundConfig::for_car_dir`：先读未打包的 `data/`，否则从
+`data.acd` 解密取；读不到用官方默认值）。分工是：**曲线形状取官方值，绝对电平仍用
+我们的分层配比**（官方给的是各自总线上的比例，直接当总线增益会把风噪放大近 5 倍）。
+
+实测 992 的 `sounds.ini` 与官方默认不同：`[SKIDS] MIX_VOLUME=0.65`、
+`[WIND] VOLUME_GAIN=0.70 / SPEED_GAIN_1=0`（只保留线性项）、
+`[TYRE_ROLLING] VOLUME_GAIN=0.80`、`[BACKFIRE] MINRPM=6500 / MAXRPM=12000`、
+`[ENGINE] POSITION=rear`。所以回火窗口按车走，不再是我们拍的 3500–15000。
+
+其余配比（风 0.20、胎 0.22、打滑 0.55、传动 0.07……），车辆总线 `MASTER_GAIN = 1.5`（+3.5 dB）。limiter（ceiling **-1 dB**）
 挂在 **master channel group** 上而不是车辆总线：挂在车辆总线上时，group 音量会在
 限幅之后再把信号抬 6 dB，实测拉转整段顶到 0 dBFS 削波。
 一次性音效**暂停态起播**，设好 pitch/音量再放，回火不会"啪"一下。

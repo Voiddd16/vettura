@@ -129,6 +129,19 @@ fn main() {
         }
     }
 
+    let sound = engine.sound_config();
+    println!(
+        "sounds.ini: skid={:.2} wind={:.3}/{:.1} tyre={:.2} backfire={}..{}rpm gas<{:.2} trigger>{:.2} engine={:?}",
+        sound.skid_mix_volume,
+        sound.wind_volume_gain,
+        sound.wind_speed_gain_1,
+        sound.tyre_volume_gain,
+        sound.backfire_min_rpm,
+        sound.backfire_max_rpm,
+        sound.backfire_max_gas,
+        sound.backfire_trigger_gas,
+        sound.engine_position,
+    );
     println!(
         "layers: {}",
         engine
