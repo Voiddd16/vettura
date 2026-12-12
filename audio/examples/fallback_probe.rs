@@ -31,6 +31,8 @@ fn main() {
         .nth(3)
         .and_then(|value| value.parse::<f32>().ok())
         .unwrap_or(0.5);
+    // 第四个参数：`int` = 座舱视角（走 engine_int 那套层），默认车外。
+    let cockpit = std::env::args().nth(4).is_some_and(|view| view == "int");
 
     // SAFETY: 单线程诊断程序，启动 FMOD 前设置。
     unsafe { std::env::set_var("VETTURA_AUDIO_WAV", &out) };
@@ -43,7 +45,7 @@ fn main() {
     };
     engine.set_cache_dir(std::env::temp_dir());
     println!("loaded car: {:?}", engine.load_car(&car));
-    engine.set_view(false);
+    engine.set_view(cockpit);
 
     let steps: Vec<f32> = (1..=8).map(|step| step as f32 * 1000.0).collect();
     for rpm in &steps {

@@ -1,7 +1,16 @@
-//! AC bank 采样的统一解析器。
+//! AC bank 采样的**兜底**分类器。
 //!
-//! 这里的规则只依赖 AC 通用命名、采样时长和 `ext/int` 视角，不包含任何具体
-//! 车型分支。音色永远是 mod 自己的采样；本模块只回答“这个采样是什么角色”。
+//! 主线已经换成"按 bank 的事件参数表建层"（`engine.rs::build_engine_set`）：
+//! 引擎的 idle / on / off、区间、归属全部由 `PMLB` 给出，不经过这里。
+//!
+//! 剩下两类还依赖本模块：
+//!
+//! 1. **没有参数表的容器事件**（回火 / 打滑 / 涡轮 / 喇叭…）：这些采样在 bank 里
+//!    只挂在容器乐器上，成员列表还没解析出来，只能按名字 + 时长归池；
+//! 2. **老 bank 兜底**：没有事件参数表（或 `VETTURA_AUDIO_LEGACY=1`）时，
+//!    引擎仍按这里的 idle/on/off 三层走。
+//!
+//! 规则只依赖 AC 通用命名、采样时长和 `ext/int` 视角，不含任何车型分支。
 #![allow(dead_code)]
 
 /// 循环层至少这么长；更短的按一次性音效处理。
@@ -125,6 +134,9 @@ fn role_token(name: &str) -> Option<RoleToken> {
 }
 
 /// 统一的采样分类入口。switch 先按名字取 token，再按时长过滤。
+///
+/// 引擎相关分支（`Idle` / `EngineOn` / `EngineOff` / `Transmission`）只服务
+/// 老 bank 兜底路径；有事件参数表时这些角色不会被用到。
 pub(super) fn classify(name: &str, duration_ms: u32) -> SampleRole {
     let name = name.to_ascii_lowercase();
     match role_token(&name) {

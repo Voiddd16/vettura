@@ -25,6 +25,7 @@ use super::roles::{
     SamplePosition, SampleRole, SampleView, band_rpm, classify, reference_rpm, sample_position,
     sample_view,
 };
+use crate::bank::{ParameterSheet, sheets_for_event};
 use crate::error::{AudioError, Result};
 use crate::manifest::SoundManifest;
 
@@ -41,12 +42,19 @@ const GAIN_SKID: f32 = 0.55;
 const GAIN_TURBO: f32 = 0.22;
 const GAIN_TRACTION: f32 = 0.30;
 const GAIN_TRANSMISSION: f32 = 0.07;
+/// 事件驱动引擎层的统一增益。层内已做等功率归一，所以不再按 on/off 分增益；
+/// AC 的原始设计是"收油层常驻 + 给油层按油门叠加"，不是互斥交叉。
+const GAIN_ENGINE: f32 = 0.62;
 const ONE_SHOT_VOLUME: f32 = 0.50;
 const BACKFIRE_VOLUME: f32 = 0.45;
 /// 引擎层允许的变调范围（相对采样录制转速）。AC 的 autopitch 本来就是宽范围，
 /// 之前夹到 0.75–1.20 会让高转听起来"上不去"。
-const ENGINE_PITCH_MIN: f32 = 0.60;
+/// 变调范围。`decel` 这类一条覆盖 1000–7200 的老采样，低转需要 0.24 左右才算
+/// 物理正确（6 缸点火频率 ∝ 转速）；夹到 0.6 会把低转拉高一个八度以上。
+const ENGINE_PITCH_MIN: f32 = 0.32;
 const ENGINE_PITCH_MAX: f32 = 1.60;
+/// 换挡过渡层（`upsh*` / `dwsh*`）的发声窗口，按 60 Hz 帧计。
+const SHIFT_HOLD_FRAMES: u32 = 14;
 
 /// 真正的 FMOD 实现：只在 build.rs 找到本地 SDK 时编译。
 #[derive(Debug)]
@@ -106,11 +114,81 @@ struct OneShot {
     view: SampleView,
 }
 
+/// 引擎层：事件参数表（`rpms`）里的一条。
+///
+/// 与 [`LoopSample`] 的区别是"谁决定它存在"：这里每条层都由 bank 的
+/// `<event> → rpms` 表给出，区间、油门门控、归属都不靠采样名猜。
+#[derive(Debug)]
+struct EngineLayer {
+    name: String,
+    channel: Channel,
+    start_rpm: f32,
+    end_rpm: f32,
+    /// 录制转速（`pitch = rpm / root_rpm`）。
+    root_rpm: f32,
+    /// `throttle` 参数表给的门控窗口；`None` = 整个 rpm 区间常驻。
+    throttle: Option<(f32, f32)>,
+    /// 换挡过渡层（`upsh*` / `dwsh*`）：只在换挡窗口内发声。
+    transition: bool,
+    position: SamplePosition,
+}
+
+impl EngineLayer {
+    /// 变调倍数。FEV 的 `INST` 没有 autopitch 根，真正的 pitch 曲线在
+    /// `CTRL`/`CURV` 里（还没解出来），所以录制转速只能从区间推：
+    ///
+    /// - 区间锚在 0（怠速录音，0..1200）→ 取**上界**：它是在怠速转速录的，
+    ///   取中点 600 会让怠速永远以 1.6 倍速播放（之前最明显的"尖"就是它）；
+    /// - 其余取区间中点，和 AC 的分层录音习惯一致。
+    fn root_rpm(start_rpm: f32, end_rpm: f32) -> f32 {
+        if start_rpm <= 1.0 {
+            end_rpm.max(1.0)
+        } else {
+            ((start_rpm + end_rpm) * 0.5).max(1.0)
+        }
+    }
+
+    fn pitch(&self, rpm: f32) -> f32 {
+        (rpm / self.root_rpm.max(1.0)).clamp(ENGINE_PITCH_MIN, ENGINE_PITCH_MAX)
+    }
+}
+
+/// 一个视角（车外 / 车内）的引擎层，来自该视角事件的参数表。
+#[derive(Debug, Default)]
+struct EngineSet {
+    event: String,
+    layers: Vec<EngineLayer>,
+}
+
+impl EngineSet {
+    fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    fn names(&self) -> String {
+        self.layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl Drop for EngineSet {
+    fn drop(&mut self) {
+        for layer in &self.layers {
+            let _ = layer.channel.stop();
+        }
+    }
+}
+
 /// 从 FSB 里收集到的一个采样。
 #[derive(Debug, Clone)]
 struct FsbSample {
     name: String,
     sound: Sound,
+    /// FSB 子采样序号：事件参数表就是按它挂采样的。
+    subsound: usize,
     view: SampleView,
     reference_rpm: Option<f32>,
     rpm_range: Option<(f32, f32)>,
@@ -152,6 +230,11 @@ struct FallbackAudio {
     _containers: Vec<Sound>,
     _temp_files: TempFiles,
     group: ChannelGroup,
+    /// 事件驱动的引擎层：车外（`engine_ext`）与车内（`engine_int`）各一套。
+    /// 两套都建好，`set_view` 只是切换用哪一套 —— 不再靠 `_ext` / `_int` 采样名。
+    engine_ext: EngineSet,
+    engine_int: EngineSet,
+    /// 老路径：bank 没有事件参数表（不是 FEV，或换过 FMOD 版本）时按名字分三层。
     engine_idle: Vec<LoopSample>,
     engine_on: Vec<LoopSample>,
     engine_off: Vec<LoopSample>,
@@ -167,9 +250,17 @@ struct FallbackAudio {
     next_one_shot: usize,
     last_gear: Option<i32>,
     shift_cooldown: u32,
+    /// 换挡过渡层的发声窗口（帧）：`upsh*` / `dwsh*` 只在换挡瞬间响。
+    shift_hold: u32,
     last_throttle: f32,
     /// 平滑后的 rpm：物理起步时 rpm 会瞬跳，采样 pitch 跟着跳会发出"啾"声。
     last_rpm: Option<f32>,
+}
+
+impl FallbackAudio {
+    fn uses_event_layers(&self) -> bool {
+        !self.engine_ext.is_empty() || !self.engine_int.is_empty()
+    }
 }
 
 impl Drop for FallbackAudio {
@@ -315,7 +406,7 @@ impl FmodEngine {
             self.group,
             &bank_bytes,
             self.cache_dir.as_deref(),
-            manifest.car_id(),
+            manifest,
         )?;
         self.fallback = Some(fallback);
         self.manifest = Some(manifest.clone());
@@ -350,8 +441,9 @@ impl FallbackAudio {
         group: ChannelGroup,
         bank_bytes: &[u8],
         cache_dir: Option<&Path>,
-        car_id: &str,
+        manifest: &SoundManifest,
     ) -> Result<Self> {
+        let car_id = manifest.car_id();
         let CollectedSamples {
             containers,
             samples,
@@ -359,6 +451,24 @@ impl FallbackAudio {
         } = collect_fsb_samples(system, bank_bytes, cache_dir, car_id)?;
         if samples.is_empty() {
             return Err(AudioError::UnknownEvent("FSB5 samples".to_owned()));
+        }
+
+        // 第一优先：bank 自己的事件参数表。`VETTURA_AUDIO_LEGACY=1` 可以强制
+        // 回到按名字分层的旧路径，方便 A/B 对比听感。
+        let legacy_forced = std::env::var("VETTURA_AUDIO_LEGACY")
+            .is_ok_and(|value| !value.is_empty() && value != "0");
+        let (engine_ext, engine_int) = if legacy_forced {
+            (EngineSet::default(), EngineSet::default())
+        } else {
+            build_engine_sets(system, group, bank_bytes, &samples, manifest)?
+        };
+        let event_layers = !engine_ext.is_empty() || !engine_int.is_empty();
+        if event_layers {
+            eprintln!(
+                "[vettura-audio] 引擎层来自事件参数表：ext=[{}] int=[{}]",
+                engine_ext.names(),
+                engine_int.names()
+            );
         }
 
         // 采样名里能解析出录制转速的（`6halfK` / `12halfK` / `14Kish`）优先；
@@ -414,7 +524,18 @@ impl FallbackAudio {
 
         for sample in &samples {
             let name = sample.name.to_ascii_lowercase();
-            match classify(&sample.name, sample.duration_ms) {
+            let role = classify(&sample.name, sample.duration_ms);
+            // 引擎层已经由事件参数表接管；同一条采样不要再建一条名字猜出来的
+            // channel（会白占声道，也可能和事件层叠两次）。
+            if event_layers
+                && matches!(
+                    role,
+                    SampleRole::Idle | SampleRole::EngineOn | SampleRole::EngineOff
+                )
+            {
+                continue;
+            }
+            match role {
                 SampleRole::Idle => {
                     engine_idle.push(loop_sample(system, group, sample, idle_ref)?);
                 }
@@ -481,7 +602,8 @@ impl FallbackAudio {
             layer.sort_by(|a, b| a.reference_rpm.total_cmp(&b.reference_rpm));
         }
 
-        if engine_idle.is_empty() && engine_on.is_empty() && engine_off.is_empty() {
+        let legacy_layers = !engine_idle.is_empty() || !engine_on.is_empty() || !engine_off.is_empty();
+        if !event_layers && !legacy_layers {
             return Err(AudioError::UnknownEvent("engine samples in FSB".to_owned()));
         }
 
@@ -509,6 +631,8 @@ impl FallbackAudio {
             _containers: containers,
             _temp_files: temp_files,
             group,
+            engine_ext,
+            engine_int,
             engine_idle,
             engine_on,
             engine_off,
@@ -524,6 +648,7 @@ impl FallbackAudio {
             next_one_shot: 0,
             last_gear: None,
             shift_cooldown: 0,
+            shift_hold: 0,
             last_throttle: 0.0,
             last_rpm: None,
         };
@@ -549,43 +674,41 @@ impl FallbackAudio {
         let speed_norm = (params.speed.max(0.0) / 250.0).clamp(0.0, 1.0);
         let slip = params.slip.max(0.0);
 
-        let idle_ref = self
-            .engine_idle
-            .first()
-            .map_or(1000.0, |sample| sample.reference_rpm)
-            .max(1.0);
+        let idle_ref = self.idle_reference();
         let rpm_norm = ((rpm - idle_ref) / (9000.0 - idle_ref).max(1.0)).clamp(0.0, 1.0);
 
-        // 怠速层：只在低转出现，并在 idle_ref 之上 45% 的窗口内淡出。
-        // 以前它一直以固定音量参与混音，高转时被拉成尖锐啸叫。
-        let idle_fade = 1.0 - ((rpm - idle_ref * 0.90) / (idle_ref * 0.45)).clamp(0.0, 1.0);
-        for sample in &self.engine_idle {
-            let volume = if sample.usable(cockpit, rpm) {
-                GAIN_IDLE * (0.55 + 0.45 * throttle) * idle_fade
-            } else {
-                0.0
-            };
-            let pitch = (rpm / sample.reference_rpm.max(1.0)).clamp(0.85, 1.20);
-            apply(sample.channel, Some(pitch), volume);
-        }
+        if self.uses_event_layers() {
+            self.mix_engine_set(cockpit, rpm, throttle);
+        } else {
+            // 老路径：bank 没有事件参数表时按名字分三层 + 等功率 on/off 交叉。
+            // 怠速层只在 idle_ref 之上 45% 的窗口内淡出，不参与高转混音。
+            let idle_fade = 1.0 - ((rpm - idle_ref * 0.90) / (idle_ref * 0.45)).clamp(0.0, 1.0);
+            for sample in &self.engine_idle {
+                let volume = if sample.usable(cockpit, rpm) {
+                    GAIN_IDLE * (0.55 + 0.45 * throttle) * idle_fade
+                } else {
+                    0.0
+                };
+                let pitch = (rpm / sample.reference_rpm.max(1.0)).clamp(0.85, 1.20);
+                apply(sample.channel, Some(pitch), volume);
+            }
 
-        // on/off 之间用等功率交叉：throttle=0 全是收油录音，=1 全是给油录音，
-        // 中间不会出现两层同时满音量的"糊"。
-        let half_pi = std::f32::consts::FRAC_PI_2;
-        let on_share = (throttle * half_pi).sin();
-        let off_share = (throttle * half_pi).cos();
-        Self::mix_layer(
-            &self.engine_on,
-            cockpit,
-            rpm,
-            GAIN_ON * on_share * (0.60 + 0.40 * rpm_norm),
-        );
-        Self::mix_layer(
-            &self.engine_off,
-            cockpit,
-            rpm,
-            GAIN_OFF * off_share * (0.35 + 0.65 * rpm_norm),
-        );
+            let half_pi = std::f32::consts::FRAC_PI_2;
+            let on_share = (throttle * half_pi).sin();
+            let off_share = (throttle * half_pi).cos();
+            Self::mix_layer(
+                &self.engine_on,
+                cockpit,
+                rpm,
+                GAIN_ON * on_share * (0.60 + 0.40 * rpm_norm),
+            );
+            Self::mix_layer(
+                &self.engine_off,
+                cockpit,
+                rpm,
+                GAIN_OFF * off_share * (0.35 + 0.65 * rpm_norm),
+            );
+        }
 
         if let Some(wind) = &self.wind {
             let volume = if wind.usable(cockpit, rpm) {
@@ -653,8 +776,11 @@ impl FallbackAudio {
             };
             self.play_one_shot(system, &sounds, ONE_SHOT_VOLUME, pitch, cockpit);
             self.shift_cooldown = 10;
+            // 换挡过渡层（`upsh*` / `dwsh*`）在这段时间里才允许发声。
+            self.shift_hold = SHIFT_HOLD_FRAMES;
         }
         self.last_gear = Some(params.gear);
+        self.shift_hold = self.shift_hold.saturating_sub(1);
 
         // 松油门时的高转回火。
         if self.last_throttle > 0.35 && throttle < 0.10 && rpm > 5000.0 {
@@ -662,6 +788,107 @@ impl FallbackAudio {
             self.play_one_shot(system, &sounds, BACKFIRE_VOLUME, 1.0, cockpit);
         }
         self.last_throttle = throttle;
+    }
+
+    /// 当前视角的怠速参考转速：优先用事件表里的 idle 层区间上界。
+    fn idle_reference(&self) -> f32 {
+        let set = if self.engine_int.is_empty() {
+            &self.engine_ext
+        } else {
+            &self.engine_int
+        };
+        set.layers
+            .iter()
+            .find(|layer| layer.start_rpm <= 1.0)
+            .map(|layer| layer.end_rpm)
+            .or_else(|| {
+                self.engine_idle
+                    .first()
+                    .map(|sample| sample.reference_rpm)
+            })
+            .unwrap_or(1200.0)
+            .max(1.0)
+    }
+
+    /// 事件驱动混音：区间覆盖 → 油门门控 → 换挡窗口 → 车尾优先 → 等功率归一。
+    ///
+    /// 和旧路径的关键区别：
+    /// 1. 不区分 on/off 互斥交叉 —— AC 的 bank 里"收油层常驻、给油层按油门叠加"
+    ///    （`engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 上）；
+    /// 2. 门控全空时不再"退回全层"，而是让所有不覆盖的层静音（区间就是权威）；
+    /// 3. 同一 rpm 覆盖多条时按等功率归一，而不是只取相邻两条。
+    fn mix_engine_set(&mut self, cockpit: bool, rpm: f32, throttle: f32) {
+        let (preferred, other) = if cockpit {
+            (&self.engine_int, &self.engine_ext)
+        } else {
+            (&self.engine_ext, &self.engine_int)
+        };
+        // 只有一套表时（有的 mod 只发布 engine_ext）两边都用它，别让座舱静音。
+        let (active, inactive) = if preferred.is_empty() {
+            (other, preferred)
+        } else {
+            (preferred, other)
+        };
+        for layer in &inactive.layers {
+            apply(layer.channel, None, 0.0);
+        }
+        if active.is_empty() {
+            return;
+        }
+
+        let shifting = self.shift_hold > 0;
+        let mut weights: Vec<f32> = active
+            .layers
+            .iter()
+            .map(|layer| {
+                let mut weight = coverage(layer.start_rpm, layer.end_rpm, rpm);
+                if weight <= 0.0 {
+                    return 0.0;
+                }
+                if let Some((low, high)) = layer.throttle {
+                    weight *= throttle_window(throttle, low, high);
+                }
+                if layer.transition && !shifting {
+                    return 0.0;
+                }
+                weight
+            })
+            .collect();
+
+        // 车外视角同时有车头/车尾录音时只留车尾：两组不同位置的录音叠在一起
+        // 会产生梳状滤波，听感明显变薄。
+        if !cockpit
+            && active
+                .layers
+                .iter()
+                .zip(&weights)
+                .any(|(layer, weight)| *weight > 0.0 && layer.position == SamplePosition::Rear)
+        {
+            for (layer, weight) in active.layers.iter().zip(weights.iter_mut()) {
+                if layer.position == SamplePosition::Front {
+                    *weight = 0.0;
+                }
+            }
+        }
+
+        let power: f32 = weights.iter().map(|weight| weight * weight).sum();
+        let scale = if power > 1e-6 {
+            power.sqrt().recip()
+        } else {
+            0.0
+        };
+        // 转速越高越响（和旧路径的 `0.55 + 0.45 × rpm_norm` 一个思路）：
+        // 归一化会把总功率压成 1，如果没有这条，低转多层反而比高转单层更响。
+        let rpm_gain = 0.55 + 0.45 * ((rpm - 900.0) / 7600.0).clamp(0.0, 1.0);
+        let loudness = (0.75 + 0.25 * throttle) * rpm_gain;
+        for (layer, weight) in active.layers.iter().zip(&weights) {
+            let volume = if *weight <= 0.0 {
+                0.0
+            } else {
+                GAIN_ENGINE * loudness * weight * scale
+            };
+            apply(layer.channel, Some(layer.pitch(rpm)), volume);
+        }
     }
 
     /// 把一层相邻转速的采样按等功率权重混合。
@@ -784,6 +1011,9 @@ impl FallbackAudio {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
+        fn names_of(set: &EngineSet) -> String {
+            set.names()
+        }
         fn one(sample: &Option<LoopSample>) -> String {
             sample
                 .as_ref()
@@ -796,6 +1026,24 @@ impl FallbackAudio {
             .map(|(gear, sample)| format!("{gear}:{}", sample.name))
             .collect::<Vec<_>>()
             .join(", ");
+        if self.uses_event_layers() {
+            return format!(
+                "engine: ext=[{}] ({}) int=[{}] ({}) wind={} tyre={} skid={} turbo={} traction={} transmission=[{}] gear_up={} gear_down={} backfire={}",
+                names_of(&self.engine_ext),
+                self.engine_ext.event,
+                names_of(&self.engine_int),
+                self.engine_int.event,
+                one(&self.wind),
+                one(&self.tyre),
+                one(&self.skid),
+                one(&self.turbo),
+                one(&self.traction),
+                transmission,
+                self.gear_up.len(),
+                self.gear_down.len(),
+                self.backfire.len(),
+            );
+        }
         format!(
             "idle=[{}] on=[{}] off=[{}] wind={} tyre={} skid={} turbo={} traction={} transmission=[{}] gear_up={} gear_down={} backfire={}",
             names(&self.engine_idle),
@@ -844,6 +1092,152 @@ fn pick<'a>(candidates: &[&'a FsbSample], preferred: &[&str]) -> Option<&'a FsbS
         })
 }
 
+/// 起一条常驻循环 channel：暂停态创建 → 设 loop → 设 0 音量 → 放开。
+///
+/// `Channel::set_loop_count(-1)` 要求采样 mode 带 `LOOP_NORMAL`；FSB 里的采样
+/// 默认不一定带循环点，先显式打开。
+fn start_loop_channel(system: &System, group: ChannelGroup, sound: Sound) -> Result<Channel> {
+    sound.set_mode(Mode::LOOP_NORMAL).map_err(fmod_error)?;
+    let channel = system
+        .play_sound(sound, Some(group), true)
+        .map_err(fmod_error)?;
+    channel.set_loop_count(-1).map_err(fmod_error)?;
+    channel.set_volume_ramp(true).map_err(fmod_error)?;
+    channel.set_volume(0.0).map_err(fmod_error)?;
+    channel.set_paused(false).map_err(fmod_error)?;
+    Ok(channel)
+}
+
+/// 建两套事件层：车外 `engine_ext` 与车内 `engine_int`。
+fn build_engine_sets(
+    system: &System,
+    group: ChannelGroup,
+    bank_bytes: &[u8],
+    samples: &[FsbSample],
+    manifest: &SoundManifest,
+) -> Result<(EngineSet, EngineSet)> {
+    let mut sets = Vec::new();
+    for event in ["engine_ext", "engine_int"] {
+        let Some(guid) = manifest.event_guid(event) else {
+            sets.push(EngineSet::default());
+            continue;
+        };
+        let sheets = sheets_for_event(bank_bytes, guid);
+        sets.push(build_engine_set(system, group, samples, &sheets, event)?);
+    }
+    let int = sets.pop().unwrap_or_default();
+    let ext = sets.pop().unwrap_or_default();
+    Ok((ext, int))
+}
+
+/// 用某个事件的参数表建引擎层。
+fn build_engine_set(
+    system: &System,
+    group: ChannelGroup,
+    samples: &[FsbSample],
+    sheets: &[ParameterSheet],
+    event: &str,
+) -> Result<EngineSet> {
+    let Some(rpm_sheet) = sheets.iter().find(|sheet| sheet.parameter == "rpms") else {
+        return Ok(EngineSet::default());
+    };
+    let throttle_sheet = sheets.iter().find(|sheet| sheet.parameter == "throttle");
+
+    // 同一条采样可以占多个 layer 槽（`idle`×5 / `decel_rear`×3）：按子采样归并，
+    // 区间取并集。
+    let mut bands: Vec<(usize, f32, f32)> = Vec::new();
+    for entry in &rpm_sheet.entries {
+        match bands
+            .iter_mut()
+            .find(|(subsound, _, _)| *subsound == entry.subsound)
+        {
+            Some((_, start, end)) => {
+                *start = start.min(entry.start);
+                *end = end.max(entry.end);
+            }
+            None => bands.push((entry.subsound, entry.start, entry.end)),
+        }
+    }
+    bands.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.2.total_cmp(&right.2)));
+
+    let mut layers = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (subsound, start, end) in bands {
+        let Some(sample) = samples.iter().find(|sample| sample.subsound == subsound) else {
+            continue;
+        };
+        // 同名的两条录音只留第一条：同一视角下同一段音色叠两遍只会变厚并互相
+        // 抵消，不是 AC 的设计意图。
+        if !seen.insert(sample.name.to_ascii_lowercase()) {
+            continue;
+        }
+        layers.push(EngineLayer {
+            name: sample.name.clone(),
+            channel: start_loop_channel(system, group, sample.sound)?,
+            start_rpm: start,
+            end_rpm: (end).max(start + 1.0),
+            root_rpm: EngineLayer::root_rpm(start, end.max(start + 1.0)),
+            throttle: throttle_sheet
+                .and_then(|sheet| {
+                    sheet
+                        .entries
+                        .iter()
+                        .find(|entry| entry.subsound == subsound)
+                        .map(|entry| (entry.start, entry.end))
+                }),
+            transition: is_shift_transition(&sample.name),
+            position: sample_position(&sample.name.to_ascii_lowercase()),
+        });
+    }
+
+    Ok(EngineSet {
+        event: event.to_owned(),
+        layers,
+    })
+}
+
+/// `upsh*` / `dwsh*` 是引擎 `rpms` 表里的**换挡过渡层**，换挡瞬间才发声。
+///
+/// 这是全链路唯一保留的采样名判定：它们和普通层一样只挂在 `rpms` 表上，FEV 里
+/// 没有单独的开关字段（`BEFB` / `LCNT` 那层还没解出来）。解出来后删掉这里。
+fn is_shift_transition(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("upsh") || name.contains("dwsh")
+}
+
+/// 区间覆盖率：区间内 1.0，**区间外**各 12%（至少 120 rpm）线性淡出。
+///
+/// 淡出必须朝外：朝内的话，相邻两层的交界点（A 的 end == B 的 start）会同时
+/// 变成 0，那一段直接塌掉（实测 7000 rpm 掉 5 dB）。朝外后交界处两层都是 1.0，
+/// 由等功率归一分配，过渡反而平滑。
+///
+/// 旧实现是"只播相邻两条 + 门控全空退回全层"：前者在重叠区间漏采样，后者会在
+/// 6200–7000 这种空档把五条完全不同音高的录音一起放出来。
+fn coverage(start: f32, end: f32, rpm: f32) -> f32 {
+    // 淡出宽度按区间宽度的 12% 取，但夹在 120–300 rpm：区间很宽的老采样
+    // （`decel` 一条覆盖 6200 rpm）如果按比例淡出，会在高转和下一层叠 900 rpm。
+    let fade = ((end - start) * 0.12).clamp(120.0, 300.0);
+    if rpm < start - fade || rpm > end + fade {
+        return 0.0;
+    }
+    if rpm < start {
+        return ((rpm - (start - fade)) / fade).clamp(0.0, 1.0);
+    }
+    if rpm > end {
+        return (((end + fade) - rpm) / fade).clamp(0.0, 1.0);
+    }
+    1.0
+}
+
+/// 参数窗口：[low, high] 内为 1，`low` 处 15% 宽度淡入。
+fn throttle_window(value: f32, low: f32, high: f32) -> f32 {
+    if value < low || value > high {
+        return 0.0;
+    }
+    let fade = ((high - low) * 0.15).max(0.03);
+    ((value - low) / fade).clamp(0.0, 1.0)
+}
+
 /// 把一个 FSB 子采样变成循环 channel，并挂到车辆总线上。
 fn loop_sample(
     system: &System,
@@ -851,17 +1245,7 @@ fn loop_sample(
     sample: &FsbSample,
     reference_rpm: f32,
 ) -> Result<LoopSample> {
-    // `Channel::set_loop_count(-1)` 要求采样 mode 带 LOOP_NORMAL；FSB 里的
-    // 采样默认不一定是循环点，先显式打开。
-    sample.sound.set_mode(Mode::LOOP_NORMAL).map_err(fmod_error)?;
-    // 以暂停态创建：设完 loop/音量/音量斜坡再放，避免装载瞬间全音量。
-    let channel = system
-        .play_sound(sample.sound, Some(group), true)
-        .map_err(fmod_error)?;
-    channel.set_loop_count(-1).map_err(fmod_error)?;
-    channel.set_volume_ramp(true).map_err(fmod_error)?;
-    channel.set_volume(0.0).map_err(fmod_error)?;
-    channel.set_paused(false).map_err(fmod_error)?;
+    let channel = start_loop_channel(system, group, sample.sound)?;
     Ok(LoopSample {
         name: sample.name.clone(),
         _sound: sample.sound,
@@ -913,7 +1297,8 @@ fn collect_fsb_samples(
             let sound = container.get_sub_sound(sub_index).map_err(fmod_error)?;
             // FSB 的子采样顺序就是 WAV 块里记的 index；先取走再判空名，
             // 否则跳过的采样会让后面的 root 错位。
-            let info = automation.get(subsound_index);
+            let subsound = subsound_index;
+            let info = automation.get(subsound);
             subsound_index += 1;
             let name = sound.get_name(256).unwrap_or_default();
             if name.is_empty() {
@@ -935,16 +1320,12 @@ fn collect_fsb_samples(
                 duration_ms,
                 name,
                 sound,
+                subsound,
             });
         }
         containers.push(container);
         temp_files.push(file);
     }
-
-    // 同一辆车的 FSB 里可能有重名采样（例如 Porsche 的 `idle` 出现两次），
-    // 保留第一个即可，避免创建重复 channel。
-    let mut seen = std::collections::HashSet::new();
-    samples.retain(|sample| seen.insert(sample.name.to_ascii_lowercase()));
 
     if !samples.is_empty() {
         eprintln!(

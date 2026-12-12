@@ -25,12 +25,18 @@ AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（�
 
 ## 混音要点
 
+- **引擎层来自 bank 的事件参数表**（`PMLB` 表头 `0x20` 就是事件 GUID）：
+  `engine_ext` / `engine_int` 各一套采样，`set_view()` 切换整套，不再按 `_ext`/`_int` 名字筛；
+- 覆盖权重按 rpm 区间算，**区间外**朝外淡出 120–300 rpm（朝内淡出会让交界处塌掉）；
+- `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 → 给油层随油门淡入、收油层常驻
+  （不是 on/off 互斥交叉）；`upsh*`/`dwsh*` 是换挡过渡层，只在换挡窗口内响；
+- 同一 rpm 多层覆盖时等功率归一，再乘转速增益；车外视角有车尾麦就丢车头麦；
+- 录制转速：区间锚在 0 取上界，其余取中点；pitch 0.32–1.60；
 - 车辆总线 `ChannelGroup("vettura-car")` → `Limiter(-1 dB)`，总增益 2.0；
-- 引擎层只混相邻两条采样，权重 **等功率**（cos/sin）；
-- `pitch = rpm / 录制转速`，范围 0.60–1.60；
-- rpm 区间做门控；怠速层只在低转淡出；
-- 一次性音效**暂停态起播**，设好参数再放；
-- 单条 channel 操作失败不打断整帧。
+- 一次性音效**暂停态起播**，设好参数再放；单条 channel 操作失败不打断整帧。
+
+没有事件参数表的老 bank 退回"按名字分三层 + on/off 交叉"，可用
+`VETTURA_AUDIO_LEGACY=1` 强制走这条路径做听感对照。
 
 细节与实测数据见 [`docs/audio.md`](../docs/audio.md)。
 
