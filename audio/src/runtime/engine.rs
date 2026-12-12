@@ -60,6 +60,8 @@ const SHIFT_HOLD_FRAMES: u32 = 14;
 /// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
 /// 不该盖过转速声）。
 const TRANSITION_WEIGHT: f32 = 0.7;
+/// 高转层（区间下界在 4000 rpm 以上）的录制转速取**下界**而不是中点。
+const HIGH_BAND_RPM: f32 = 4000.0;
 
 /// 真正的 FMOD 实现：只在 build.rs 找到本地 SDK 时编译。
 #[derive(Debug)]
@@ -172,10 +174,17 @@ impl EngineLayer {
     ///
     /// - 区间锚在 0（怠速录音，0..1200）→ 取**上界**：它是在怠速转速录的，
     ///   取中点 600 会让怠速永远以 1.6 倍速播放（之前最明显的"尖"就是它）；
-    /// - 其余取区间中点，和 AC 的分层录音习惯一致。
+    /// - 高转层（下界 ≥ 4000）→ 取**下界**：这些层是低转录的、靠变调拉到高转的
+    ///   （实测 `acc_rear_3` 的原始基频只相当于 ~6200 rpm，而表里给的区间是
+    ///   7000–9000）。取中点会让 pitch 在 7000–9000 停在 1.0 附近，**转速拉高
+    ///   音调不动**，升挡也就听不出掉音；取下界后这段才能继续往上走；
+    /// - 其余（跨中低转的宽带层，例如 `decel` 1000–7000）取区间中点 —— 这条
+    ///   已被实测验证：它的中点 4000 与录音基频推算出的转速一致。
     fn root_rpm(start_rpm: f32, end_rpm: f32) -> f32 {
         if start_rpm <= 1.0 {
             end_rpm.max(1.0)
+        } else if start_rpm >= HIGH_BAND_RPM {
+            start_rpm
         } else {
             ((start_rpm + end_rpm) * 0.5).max(1.0)
         }
@@ -1582,6 +1591,17 @@ mod tests {
         let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0);
         assert!((loud - TRANSITION_WEIGHT).abs() < 1e-4);
         assert!(quiet < loud * 0.35);
+    }
+
+    #[test]
+    fn root_rpm_follows_the_layer_kind() {
+        // 怠速层锚在 0：取上界，否则怠速永远 1.6 倍速。
+        assert_eq!(EngineLayer::root_rpm(0.0, 1200.0), 1200.0);
+        // 跨中低转的宽带层：取中点（已被实测验证）。
+        assert_eq!(EngineLayer::root_rpm(1000.0, 7000.0), 4000.0);
+        // 高转层：取下界，让它继续往上变调。
+        assert_eq!(EngineLayer::root_rpm(7000.0, 9000.0), 7000.0);
+        assert_eq!(EngineLayer::root_rpm(6800.0, 9000.0), 6800.0);
     }
 
     #[test]
