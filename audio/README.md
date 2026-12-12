@@ -19,6 +19,8 @@ AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（�
 | `runtime/roles.rs` | 采样分类（名字 + 时长 → 角色），不含车型分支，带单测 |
 | `examples/fallback_probe.rs` | rpm 台阶渲染 WAV，配合 ffmpeg 量峰值/RMS |
 | `examples/bank_roots.rs` | 不需要 SDK：打印真实 bank 的逐采样 rpm 区间 |
+| `examples/fsb_dump.rs` | 需要 SDK：逐子采样打印名字 / 时长 / 采样率 / rpm 区间（"这辆车有哪些声音"） |
+| `examples/sample_render.rs` | 需要 SDK：把每条子采样渲染成 WAV，用来单听某一条或量基频 |
 | `error.rs` | `AudioError`（含 `NotLinked`） |
 
 ## 混音要点
@@ -62,4 +64,8 @@ cargo test --manifest-path audio/Cargo.toml
 cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
   "mods/trr_porsche_992_gt3r" /tmp/fallback.wav 0.5      # 需 SDK + mods/ 真车
 godot --headless --path . res://probes/fmod_probe.tscn   # 需 --features fmod + 真车
+cargo run -q --manifest-path audio/Cargo.toml --example bank_roots -- \
+  "mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank"    # 区间表（无 SDK）
+cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fsb_dump -- \
+  "mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank"    # 采样清单（需 SDK）
 ```

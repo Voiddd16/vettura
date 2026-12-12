@@ -177,7 +177,8 @@ fn main() {
         iters as f64 / median.as_secs_f64(),
     );
 
-    // 60 fps + 600 Hz 固定步长：一帧最多 10 个物理子步，但默认上限是 8。
-    let per_frame = median.as_secs_f64() * 1e3 / iters as f64 * 8.0;
-    println!("8 substeps: {per_frame:.3} ms/frame");
+    // 60 fps + 600 Hz 固定步长：一帧 10 个物理子步，`max_substeps` 上限 16。
+    // 完整的帧预算（含 AI 与输入/快照开销）见 `benches/frame.rs`。
+    let per_frame = median.as_secs_f64() * 1e3 / iters as f64 * 10.0;
+    println!("10 substeps: {per_frame:.3} ms/frame");
 }

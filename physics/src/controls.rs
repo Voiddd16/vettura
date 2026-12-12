@@ -246,7 +246,10 @@ mod tests {
             ..ControlFrame::default()
         };
         let controls = Controls::from(&frame);
-        assert!(!controls.shift_up && !controls.shift_down, "不能把目标挡位猜成升挡");
+        assert!(
+            !controls.shift_up && !controls.shift_down,
+            "不能把目标挡位猜成升挡"
+        );
     }
 
     #[test]

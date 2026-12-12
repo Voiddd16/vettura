@@ -244,8 +244,15 @@ impl World {
             next_debris: 0,
             next_track_object: 0,
             ground_body,
-            fixed_dt: 1.0 / 240.0,
-            max_substeps: 8,
+            // 600 Hz：与 AI 回归、能力探针验证时用的步长一致。
+            //
+            // 实测步长对结果影响极大（同一份 AI、同一台车、3 圈）：
+            // 600 Hz → 132.6 s / 偏线 0.74 m；360 → 148.3 / 5.18；240（旧默认）
+            // → 227.8 / 33.2；480 直接跑不完。车模的弹簧（110–120 kN/m 轮端）
+            // 与轮胎力在 240 Hz 上积分会振，600 Hz 才稳。60 fps 下是每帧 10 个
+            // 子步，所以 `max_substeps` 必须 ≥ 10。
+            fixed_dt: 1.0 / 600.0,
+            max_substeps: 16,
             accumulator: 0.0,
             impacts: Vec::new(),
             groove: None,

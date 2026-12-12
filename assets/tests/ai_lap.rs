@@ -84,8 +84,23 @@ fn ai_lap_stays_on_track() {
     }
 
     let budget_s = env_f32("AI_LAP_MAX_S", 200.0);
+    // 跑几圈：`1` = 第一个计时圈（从发车格静止起步）；`2+` 时报告的是飞行圈。
+    let target_laps = std::env::var("AI_LAP_LAPS")
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|value| *value >= 1)
+        .unwrap_or(1);
     let max_lap_s = env_f32("AI_LAP_MAX_TIME_S", 175.0);
     let max_lateral_limit_m = env_f32("AI_LAP_MAX_LATERAL_M", 12.0);
+    let tc_on = !std::env::var("AI_LAP_TC").is_ok_and(|value| value == "0");
+    // AI 控制频率，Hz。游戏里在 `_physics_process` 调用，等于 Godot 的物理频率
+    // （默认 60）。这里调高它，用来回答「控制频率是不是瓶颈」。
+    let ai_hz = env_f32("AI_LAP_AI_HZ", 1.0 / AI_PERIOD_S);
+    let ai_period_s = 1.0 / ai_hz;
+    // 物理频率。默认 600 Hz（回归用的高精度口径）；游戏里 Godot 是 60 Hz，
+    // 用 `AI_LAP_PHYS_HZ=60` 可以复现游戏内的积分精度。
+    let phys_hz = env_f32("AI_LAP_PHYS_HZ", 1.0 / STEP_S);
+    let step_s = 1.0 / phys_hz;
     // 难度允许 0，所以不走 `env_f32` 的「>0」过滤。
     let skill = std::env::var("AI_LAP_SKILL")
         .ok()
@@ -98,10 +113,35 @@ fn ai_lap_stays_on_track() {
         .expect("open car folder")
         .vehicle_spec()
         .expect("map car data");
-    let line = track
+    let raw_line = track
         .load_fast_lane()
         .expect("parse fast_lane.ai")
         .expect("track ships fast_lane.ai");
+    // 与游戏内一致：默认在赛道宽度里重排一次赛车线（`WorldBody::load_track`
+    // 走的是同一条 `optimize_if_faster`）。`AI_LAP_OPTIMIZE=0` 可以关掉对比。
+    let line = if std::env::var("AI_LAP_OPTIMIZE").is_ok_and(|value| value == "0") {
+        raw_line
+    } else {
+        vettura_track::optimize_if_faster(
+            &raw_line,
+            &vettura_track::RacingLineConfig::default(),
+            &vettura_track::SpeedModel::default(),
+        )
+        .unwrap_or_else(|| raw_line.clone())
+    };
+    // 逐帧轨迹（60 Hz）：分析「AI 离物理极限多远」用。
+    let trace_path = std::env::var("AI_LAP_TRACE").ok();
+    let mut trace = trace_path
+        .as_ref()
+        .map(|path| std::fs::File::create(path).expect("create trace file"));
+    if let Some(file) = trace.as_mut() {
+        use std::io::Write as _;
+        writeln!(
+            file,
+            "t,along,lat,speed,throttle,brake,steer,curv,line_speed,lat_g,y,line_y"
+        )
+        .expect("write trace header");
+    }
     let spawn = track
         .spawn_poses(1, 8.0)
         .expect("select grid pose")
@@ -120,11 +160,22 @@ fn ai_lap_stays_on_track() {
     world
         .warm_up_vehicle(car)
         .expect("warm the car up before the lap");
+    // `AI_LAP_PACE`：外部配速倍率，用来检验「规划包络提高后控制律还撑不撑
+    // 得住」（M1 的验收就是包络 +7% 不再飞出赛道）。
+    let pace = env_f32("AI_LAP_PACE", 1.0);
     let tuning = AiDriverTuning {
         skill,
+        pace,
         ..AiDriverTuning::default()
     };
     let mut driver = AiDriver::with_tuning(line.clone(), tuning);
+    driver.set_update_dt(ai_period_s);
+    // 自标定起始包络：默认走 `AiDriver` 内部值（0.75，先保守再学）。
+    if let Ok(text) = std::env::var("AI_LAP_SEED")
+        && let Ok(value) = text.trim().parse::<f32>()
+    {
+        driver.seed_envelope(value);
+    }
     let mut timer = track
         .lap_timer()
         .expect("create lap timer")
@@ -159,23 +210,27 @@ fn ai_lap_stays_on_track() {
     let mut max_lateral_g = 0.0f32;
     let mut max_lateral_g_speed = 0.0f32;
     let mut impact_count = 0usize;
+    let mut trace_step = 0usize;
     let mut max_impact_mps = 0.0f32;
     let mut last_print_s = -1.0f32;
 
-    while elapsed_s < budget_s && timer.laps() == 0 {
+    while elapsed_s < budget_s && timer.laps() < target_laps {
         if elapsed_s + 1.0e-6 >= next_ai_s {
             input = {
                 let view = world.vehicle(car).expect("vehicle view");
                 driver.update_view(view)
             };
-            // The Godot probe drives with ABS/TC on; keep the comparison fair.
+            // ABS 一直开（AI 不模拟抱死）。TC 保持开：关掉之后 110 档圈速
+            // 一样（129.88 vs 129.84），但 100 档会失控（只跑完 1 圈）——
+            // AI 自己的 `traction_budget` 还替代不了车身 TC。
+            // `AI_LAP_TC=0` 可以关掉做对比。
             input.abs = true;
-            input.tc = true;
-            next_ai_s += AI_PERIOD_S;
+            input.tc = tc_on;
+            next_ai_s += ai_period_s;
         }
         world.set_input(car, input).expect("set AI input");
-        world.step_exact(STEP_S).expect("step world");
-        elapsed_s += STEP_S;
+        world.step_exact(step_s).expect("step world");
+        elapsed_s += step_s;
 
         for impact in world.drain_impacts() {
             if impact.a.vehicle().is_none() && impact.b.vehicle().is_none() {
@@ -200,7 +255,7 @@ fn ai_lap_stays_on_track() {
         let position = snapshot.reference_position;
         let contacts = snapshot.wheels.iter().filter(|wheel| wheel.contact).count();
         if contacts <= 1 {
-            airborne_s += STEP_S;
+            airborne_s += step_s;
             max_airborne_s = max_airborne_s.max(airborne_s);
         } else {
             airborne_s = 0.0;
@@ -214,6 +269,40 @@ fn ai_lap_stays_on_track() {
         let projection = driver.last_projection();
         if let Some(projection) = projection {
             max_lateral_m = max_lateral_m.max(projection.lateral_m.abs());
+        }
+        if let Some(file) = trace.as_mut() {
+            trace_step += 1;
+            if trace_step.is_multiple_of(10)
+                && let Some(projection) = projection
+            {
+                use std::io::Write as _;
+                let curvature = line
+                    .point_curvature()
+                    .get(projection.index)
+                    .copied()
+                    .unwrap_or(0.0);
+                let line_speed = line
+                    .sample_at_distance(projection.along_m)
+                    .and_then(|sample| sample.speed_mps)
+                    .unwrap_or(f32::NAN);
+                writeln!(
+                    file,
+                    "{:.3},{:.2},{:.3},{:.3},{:.3},{:.3},{:.4},{:.6},{:.2},{:.3},{:.3},{:.3}",
+                    elapsed_s,
+                    projection.along_m,
+                    projection.lateral_m,
+                    snapshot.forward_speed_mps,
+                    input.throttle,
+                    input.brake,
+                    input.steering,
+                    curvature,
+                    line_speed,
+                    lateral_g,
+                    snapshot.reference_position.y,
+                    projection.position.y,
+                )
+                .expect("write trace row");
+            }
         }
         timer.update(position, elapsed_s);
 
@@ -250,6 +339,12 @@ fn ai_lap_stays_on_track() {
 
     let lap_s = timer.last_lap_s().unwrap_or(f32::NAN);
     let best_s = timer.best_lap_s().unwrap_or(f32::NAN);
+    println!(
+        "[ai-lap-test] laps={} last={:.2} best={:.2} (飞行圈看 best)",
+        timer.laps(),
+        lap_s,
+        best_s
+    );
     let snapshot = world.snapshot(car).expect("final snapshot");
     println!(
         "[ai-lap-test] done t={:.1} laps={} lap={:.2} best={:.2} max_lat={:.2} m \
@@ -270,7 +365,7 @@ fn ai_lap_stays_on_track() {
 
     assert_eq!(
         timer.laps(),
-        1,
+        target_laps,
         "AI did not complete a lap in {budget_s} s (max lateral {max_lateral_m:.1} m)"
     );
     assert!(

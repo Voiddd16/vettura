@@ -69,7 +69,27 @@ fn full_car() -> Vec<(&'static str, &'static str)> {
              GEAR_3=1.4\n\
              FINAL=3.9\n",
         ),
-        ("aero.ini", "[WING_0]\nCHORD=0.6\nSPAN=1.8\nCD_GAIN=0.32\n"),
+        // AC 的翼面是「面积 + 攻角曲线 + 开关乘子」：`CdA`/`ClA` 是绝对量，
+        // `CD_GAIN`/`CL_GAIN` 只是乘子。WING_0 是车身（只有阻力）。
+        (
+            "aero.ini",
+            "[WING_0]\n\
+             CHORD=0.6\n\
+             SPAN=1.8\n\
+             CD_GAIN=1\n\
+             LUT_AOA_CD=body_cd.lut\n\
+             ANGLE=0\n\
+             [WING_1]\n\
+             NAME=FRONT\n\
+             CHORD=0.5\n\
+             SPAN=0.2\n\
+             CL_GAIN=1\n\
+             LUT_AOA_CL=front_cl.lut\n\
+             POSITION=0,-0.1,2.0\n\
+             ANGLE=5\n",
+        ),
+        ("body_cd.lut", "-10|0.80\n0|0.90\n10|1.02\n"),
+        ("front_cl.lut", "-10|-0.05\n0|0.12\n10|0.32\n"),
         ("power.lut", "0|100\n1000|300\n8000|320\n"),
     ]
 }
@@ -125,9 +145,23 @@ fn maps_a_full_ini_and_lut_set() {
     assert_eq!(spec.engine.torque_curve[1].torque_nm, 300.0);
     assert!(!spec.engine.turbo.is_enabled());
 
-    // 气动：CHORD×SPAN，CD_GAIN 直接映射。
-    assert_eq!(spec.frontal_area_m2, 0.6 * 1.8);
-    assert_eq!(spec.drag_coefficient, 0.32);
+    // 气动：`CdA` = Σ Cd(攻角) × CD_GAIN × 面积，存在
+    // `drag_coefficient` 里、面积取 1，运行期只取乘积。
+    // 车身：Cd(0°) = 0.90，面积 0.6×1.8 = 1.08 → CdA = 0.972。
+    assert_eq!(spec.frontal_area_m2, 1.0);
+    assert!(
+        (spec.drag_coefficient - 0.972).abs() < 1.0e-4,
+        "CdA = {}",
+        spec.drag_coefficient
+    );
+    // 前翼：ANGLE=5° 在 0°→0.12、10°→0.32 之间插值 → Cl = 0.22，
+    // 面积 0.5×0.2 = 0.1 → ClA = 0.022（旧实现会算成 CL_GAIN×面积 = 0.1）。
+    assert!(
+        (spec.aero.downforce_coeff - 0.022).abs() < 1.0e-4,
+        "ClA = {}",
+        spec.aero.downforce_coeff
+    );
+    assert!((spec.aero.front_bias - 1.0).abs() < 1.0e-6);
 
     // 轮胎：FRONT.DY0 优先。
     assert_eq!(spec.tyres.peak_friction, 1.2);

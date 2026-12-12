@@ -94,6 +94,23 @@ impl Default for VehicleSpec {
     }
 }
 
+/// 车体碰撞盒底面相对参考点（路面接触平面）的最小离地间隙，米。
+///
+/// 原本是 0.06 m：碰撞盒底面在路面之上 6 cm。这个值在直线和低速弯里没问题，
+/// 但高下压力车在 200 km/h 以上会把悬挂压下去几厘米，底盘就开始刮路面——
+/// 一旦碰撞盒和路面碰撞三角网重叠，Jolt 会用几十个接触点同时求解，把车以
+/// 50+ m/s 的相对速度弹出去。实测（Daytona oval × 992 GT3 R）：
+///
+/// | 离地间隙 | 5 圈结果 | 底盘-赛道接触 |
+/// | --- | --- | --- |
+/// | 0.06 | 3 圈后 205 km/h 被弹飞（54 m/s 冲击） | 60756 |
+/// | 0.10 | 5 圈干净 | 54900 |
+/// | 0.12 | 5 圈干净 | 54883 |
+///
+/// 0.12 m 给悬挂压缩与轮胎下沉留了余量，同时远低于任何护栏高度，不影响
+/// 撞墙判定。真实赛车的底板离地也就 5–10 cm，所以这是个偏保守的近似。
+const HULL_MIN_GROUND_CLEARANCE_M: f32 = 0.12;
+
 impl VehicleSpec {
     /// Half extents of the collider box the chassis is modelled with, in the
     /// physics frame: `(half width, half length, half height)`.
@@ -101,6 +118,7 @@ impl VehicleSpec {
     /// The inertia tensor and the Jolt collision hull read the same numbers, so
     /// a change of footprint stays consistent everywhere.
     pub fn chassis_half_extents(&self) -> (f32, f32, f32) {
+        // 注意 `half_h` 用的是下面的离地间隙常量，见它的文档。
         let half_w = self
             .wheels
             .iter()
@@ -115,7 +133,7 @@ impl VehicleSpec {
             .fold(0.0f32, f32::max)
             .max(0.3)
             + 0.05;
-        let half_h = (self.cg_height_m - 0.06).clamp(0.10, 0.55);
+        let half_h = (self.cg_height_m - HULL_MIN_GROUND_CLEARANCE_M).clamp(0.10, 0.55);
         (half_w, half_l, half_h)
     }
 

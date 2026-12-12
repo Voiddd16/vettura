@@ -1475,6 +1475,36 @@ impl WorldBody {
         let Some(view) = world.vehicle(handle) else {
             return PackedFloat32Array::new();
         };
+        // AI 司机必须看见其他车：把其余车辆的位置与世界速度喂给它（按距离
+        // 排序，`AiDriver` 只保留最近的一批）。以前这里从不调用 `set_traffic`，
+        // 多车同场时 AI 完全是瞎的——只会沿理想线开进前车。
+        let ego_position = view.snapshot.reference_position;
+        let mut traffic: Vec<vettura_world::AiTraffic> = Vec::with_capacity(self.vehicles.len());
+        for other in &self.vehicles {
+            let Some(other_handle) = other.bind().handle() else {
+                continue;
+            };
+            if other_handle == handle {
+                continue;
+            }
+            let Some(snapshot) = world.snapshot(other_handle) else {
+                continue;
+            };
+            traffic.push(vettura_world::AiTraffic::with_velocity(
+                snapshot.reference_position,
+                snapshot.linear_velocity,
+            ));
+        }
+        traffic.sort_by(|a, b| {
+            let da = a.position.distance_squared(ego_position);
+            let db = b.position.distance_squared(ego_position);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        // 避让横移与脱困计时按物理帧步长积分。
+        let ai_dt = 1.0
+            / godot::classes::Engine::singleton()
+                .get_physics_ticks_per_second()
+                .max(1) as f32;
         // 优先用这辆车自己的司机；旧场景（单 AI）或还没建 driver 时退回共享实例。
         let slot = index.max(0) as usize;
         let in_pit_mode =
@@ -1495,6 +1525,8 @@ impl WorldBody {
                 return PackedFloat32Array::new();
             };
             driver.set_surface_grip(surface_grip.max(0.8));
+            driver.set_update_dt(ai_dt);
+            driver.set_traffic(&traffic);
             let mut pit_input = driver.update_view(view);
             if view.snapshot.speed_mps > 14.0 {
                 pit_input.throttle = 0.0;
@@ -1521,6 +1553,8 @@ impl WorldBody {
                 return PackedFloat32Array::new();
             };
             driver.set_surface_grip(surface_grip);
+            driver.set_update_dt(ai_dt);
+            driver.set_traffic(&traffic);
             driver.update_view(view)
         };
         // 赛会限速：编队圈 / 黄旗 / VSC / 进站 / 完赛。

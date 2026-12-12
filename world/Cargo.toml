@@ -30,6 +30,11 @@ oxijolt = { version = "1.5.0", features = ["cross-platform-deterministic"] }
 name = "step"
 harness = false
 
+# 帧预算探针：一帧里的 AI + 物理子步 + 输入/快照开销，直接对 16.67 ms 比较。
+[[bench]]
+name = "frame"
+harness = false
+
 [dev-dependencies]
 # 复现真实车辆物理问题时直接读 mods/ 下的 AC 车目录。
 vettura-assets = { path = "../assets" }

@@ -74,6 +74,24 @@ pub struct AiDriverTuning {
     /// 小规划的横向包络、刹车减速度和 AI 线的授权速度——湿地里如果继续
     /// 按干地规划，AI 会带着干胎的速度冲进第一个弯。
     pub surface_grip: f32,
+    /// 偏航阻尼增益：每 1 rad/s 的「期望横摆角速度 − 实际横摆角速度」补多少
+    /// 份额的锁角。默认 `0.0`（关闭）。
+    ///
+    /// 期望角速度是 `v·κ`。车推头时它补锁，甩尾时它减锁——这是 Simplix
+    /// `SteerAngle` 里那个偏航项的作用。
+    ///
+    /// **实测在 Daytona roadcourse + 992 GT3 R 上，任何非零增益都让整圈
+    /// 结果变差且不可复现地跳变**（0.05 → 127.92 s；0.10 → 136.23 s 且偏线
+    /// 31 m；0.30 → 127.68 s；0.60 → 135.57 s 且只跑完一圈）。原因大概是它
+    /// 与航向/横向反馈共用同一份权限预算、且期望值是「曲率×车速」而不是
+    /// 车的实际横摆响应，在极限附近两个回路互相激励。保留接口而非删除，
+    /// 是为了以后配合「按位置自标定的包络」再试一次。
+    pub yaw_gain: f32,
+    /// 方向盘指令的速率上限，锁角份额/秒，默认 `2.5`；`0` 表示不限。
+    ///
+    /// 高速下一帧甩到底的方向盘既不真实，也会让前轮瞬间越过峰值侧偏角。
+    /// 上限随车速收紧（见 [`steer_rate_limit`]）。
+    pub steer_rate: f32,
 }
 
 impl Default for AiDriverTuning {
@@ -91,12 +109,14 @@ impl Default for AiDriverTuning {
             fallback_speed_mps: 30.0,
             traffic_lookahead_factor: 4.0,
             traffic_radius_m: 2.4,
-            traffic_max_shift_m: 2.2,
+            traffic_max_shift_m: 3.0,
             traffic_max_samples: 24,
             traffic_follow_gap_m: 6.0,
             skill: DEFAULT_AI_SKILL,
             pace: 1.0,
             surface_grip: 1.0,
+            yaw_gain: 0.0,
+            steer_rate: 2.5,
         }
     }
 }
@@ -105,8 +125,69 @@ impl Default for AiDriverTuning {
 /// side of the racing line.
 const TRAFFIC_CAR_HALF_WIDTH_M: f32 = 0.95;
 
-/// Target spacing between traffic samples along the lookahead corridor.
-const TRAFFIC_SAMPLE_SPACING_M: f32 = 3.0;
+/// Half the length of a car, metres.
+const TRAFFIC_CAR_HALF_LENGTH_M: f32 = 2.3;
+
+/// 横向安全余量，米：两车中心线之间除了车宽还要留的缝。
+const TRAFFIC_SIDE_MARGIN_M: f32 = 0.35;
+
+/// 纵向安全余量，米：前后车之间除了车长还要留的缝。
+const TRAFFIC_LENGTH_MARGIN_M: f32 = 1.0;
+
+/// 两车中心线的最小横向间距，米。低于它就算「并排挤在一起」。
+const TRAFFIC_MIN_LAT_M: f32 = 2.0 * TRAFFIC_CAR_HALF_WIDTH_M + TRAFFIC_SIDE_MARGIN_M;
+
+/// 两车中心的最小纵向间距，米。`|Δs|` 小于它就算「并排」。
+const TRAFFIC_MIN_LONG_M: f32 = 2.0 * TRAFFIC_CAR_HALF_LENGTH_M + TRAFFIC_LENGTH_MARGIN_M;
+
+/// 超车时目标横向位置比「刚好错开」再多留的余量，米。
+const TRAFFIC_PASS_EXTRA_M: f32 = 0.2;
+
+/// 车身边缘到赛道边缘的余量，米（与 `racing_line` 的边距同量级）。
+const TRAFFIC_EDGE_MARGIN_M: f32 = 0.35;
+
+/// 他车搜索距离的下限/上限，米。下限要能看见「静止障碍在前方几十米」——
+/// 视野只跟车速走的话，起步阶段看不见停着的车，等看见时已经来不及绕。
+const TRAFFIC_HORIZON_MIN_M: f32 = 60.0;
+const TRAFFIC_HORIZON_MAX_M: f32 = 120.0;
+
+/// 他车必须离「自车里程 + 纵向距离」处的线采样点这么近才算在同一条路上，米。
+/// 发夹弯对面的车直线距离很近，但离那个采样点很远。
+const TRAFFIC_PATH_TOLERANCE_M: f32 = 15.0;
+
+/// 至少要比前车快这么多才值得超车，m/s。
+const TRAFFIC_MIN_CLOSING_MPS: f32 = 0.5;
+
+/// 选边锁存时间，秒：目标车短暂离开视野时仍保持原侧，避免左右摇摆。
+const TRAFFIC_AVOID_LATCH_S: f32 = 1.5;
+
+/// 跟车时允许的减速度占规划减速度的比例，以及它的上下限，m/s²。
+const TRAFFIC_FOLLOW_DECEL_SHARE: f32 = 0.6;
+const TRAFFIC_FOLLOW_DECEL_MIN_MPS2: f32 = 3.0;
+const TRAFFIC_FOLLOW_DECEL_MAX_MPS2: f32 = 10.0;
+
+/// 脱困：判定「踩着油门却不动」的门槛。
+const RECOVERY_STUCK_SPEED_MPS: f32 = 0.5;
+const RECOVERY_STUCK_THROTTLE: f32 = 0.3;
+const RECOVERY_STUCK_S: f32 = 2.0;
+/// 脱困：车头与赛道方向夹角超过它就算「开反了」。
+const RECOVERY_WRONG_WAY_RAD: f32 = 2.1;
+/// 脱困：一次倒车持续多久、冷却多久，秒。
+const RECOVERY_REVERSE_S: f32 = 2.0;
+const RECOVERY_COOLDOWN_S: f32 = 4.0;
+/// 脱困：倒车的油门与方向量。
+const RECOVERY_THROTTLE: f32 = 0.7;
+const RECOVERY_STEER: f32 = 0.8;
+/// 脱困：速度超过它就算「动起来过」，起步前的静止不算卡死。
+const RECOVERY_MOVED_MPS: f32 = 3.0;
+/// 脱困：一直没动过也要允许脱困的等待时间，秒。
+const RECOVERY_NEVER_MOVED_S: f32 = 60.0;
+/// 脱困：司机刚创建的这段时间不判「开反了」，秒（发车格朝向的误差不该
+/// 在第一帧就触发急刹）。
+const RECOVERY_GRACE_S: f32 = 1.0;
+
+/// [`AiDriver::update`] 默认假定的时间步长，秒。
+const DEFAULT_UPDATE_DT_S: f32 = 1.0 / 60.0;
 
 /// Spacing of the speed-planning samples along the braking corridor, metres.
 /// 4 m keeps a 250 m horizon at 62 samples per call — trivial against the
@@ -158,15 +239,21 @@ const PLAN_DECEL_SAFETY: f32 = 0.85;
 const PLAN_LATERAL_HIGH_DF_SHARE: f32 = 0.38;
 const PLAN_LATERAL_HIGH_DF_MAX_G: f32 = 0.55;
 
-/// 普通车（GT3、房车、公路车）的横向抓地策略。
+/// 普通车（GT3、房车、公路车）的横向抓地策略：`(μ 使用份额, 基础上限 g)`。
 ///
 /// 同样的 0.38 / 0.55 g 用在一台 μ=1.67 的 GT3 上，只让 AI 用到车辆实际
-/// 横向能力的 42%：实测 Porsche 992 GT3 R 在 Daytona 能稳拉 1.9 g，而规划
-/// 上限只有 0.71 g，整圈 167 s；把基础项放到 1.25 g 后同一台车 137 s，
-/// 横向误差 0.98 m、零碰撞。GT3 没有 F1 那种「Jolt 交不出 μ」的问题，
-/// 所以按轮胎数据走：0.75 的 μ、上限 1.30 g。
-const PLAN_LATERAL_SHARE: f32 = 0.75;
-const PLAN_LATERAL_BASE_MAX_G: f32 = 1.30;
+/// 横向能力的 42%（Daytona 整圈 167 s）。GT3 没有 F1 那种「Jolt 交不出 μ」
+/// 的问题，所以按轮胎数据走。
+///
+/// 0.855（≈1.43 g）是**实测出来的**，不是猜的：定圆探针
+/// （`assets/tests/ai_skidpad.rs`）在这台车上量到稳态 1.35–1.43 g，把这个
+/// 份额开到这个值后，AI 在 60/100/200 m 圆上稳态 1.32–1.39 g、横向误差
+/// 0.01–0.10 m。0.75（1.25 g）配合速度余量只能兑现 1.17 g，白扔掉 10% 抓地。
+///
+/// 上限 1.45 g 比份额算出来的 1.43 g 留一点余量，只是不让封顶先咬住——真正
+/// 决定弯速的是份额与自标定。
+const PLAN_LATERAL_SHARE: f32 = 0.855;
+const PLAN_LATERAL_BASE_MAX_G: f32 = 1.45;
 
 /// 分流阈值：50 m/s 时下压力/重量超过 0.6 g 的车按高下压力档规划。
 ///
@@ -274,10 +361,16 @@ pub(crate) struct SkillProfile {
     pub feedforward: f32,
     /// 整体配速倍率：同时放大 AI 线标注的授权速度与规划横向包络。
     ///
-    /// 弯速约按 `√pace` 提升、直道按 `pace` 提升。100 档保持 1.0（原有
-    /// 行为）；110 档提高它，让「超人类」难度真正用满车辆能力，而不是
-    /// 只提高贴线精度。
+    /// 只在**低难度**用来压慢（0.85…1.0）。100 档及以上固定 1.0：包络已经
+    /// 由按位置的自标定学到车能受多少，再乘一个 >1 的配速只会被自标定
+    /// 抵消掉，还额外引入振荡。
     pub pace: f32,
+    /// 弯速规划余量倍率，乘在 [`PLAN_SPEED_MARGIN`] 上。默认 100 档 1.0、
+    /// 110 档 1.042（把 5% 的规划余量收到 1%）。
+    ///
+    /// 这是 100→110 之间**唯一**的包络差异：110 档贴着自标定出来的极限开，
+    /// 100 档留 5% 余量修正线路误差。
+    pub margin: f32,
 }
 
 /// 归一化难度：`0..=100` 平滑映射到 `0..=1`，`100..=110` 单独给一段
@@ -314,9 +407,16 @@ pub(crate) fn skill_profile(skill: f32) -> SkillProfile {
         recovery: between(1.5, 1.0, -0.15),
         throttle: between(0.65, 1.0, 0.08),
         feedforward: between(0.40, 1.0, 0.08),
-        // 100 档保持 1.0；110 档额外 +65% 配速，用来逼近人类圈速。低难度
-        // 反而压慢，保留明显的水平梯度。
-        pace: between(0.70, 1.0, 0.65),
+        // 低难度压慢；100/110 都是 1.0，不再额外压 5%。
+        //
+        // 0.95 是 aero 解析修好后临时加的：那时 `ClA` 从虚高的 4.0 降到
+        // 3.30，AI 的包络偏乐观，压 5% 才不冲出椭圆弯。后来查明真正的
+        // 原因是**底盘碰撞盒刮路面被弹飞**（底面离地只有 6 cm，见
+        // `HULL_MIN_GROUND_CLEARANCE_M`），抬高之后 1.0 也能干净跑完。
+        pace: between(0.81, 1.0, 0.0),
+        // 100 与 110 的规划余量相同——110 的优势放在控制精度上，不靠
+        // 「把余量再压薄」换速度：实测薄 4% 的余量会让 110 直接在椭圆弯出界。
+        margin: between(1.0, 1.0, 0.0),
     }
 }
 
@@ -344,6 +444,172 @@ const PREVIEW_MIN_M: f32 = 7.0;
 const PREVIEW_MAX_M: f32 = 28.0;
 /// 三点圆估算曲率时的采样间隔，米。
 const PREVIEW_SPAN_M: f32 = 5.0;
+
+// ---- 极限附近的油门/刹车/转向管理（参考 Simplix 的 FilterTrack /
+// ---- FilterTCL / FilterDrifting / FilterSteerSpeed） ----
+
+/// 跑宽容差，米。横向误差在这个范围内不算「跑宽」。
+///
+/// 必须是「车已经明显不在线上」的量级：实测贴线跑整圈的横向误差峰值就有
+/// 1.3 m，容差取 0.6 m 会让每一个弯都被判成跑宽、在弯中刹车，反而把车
+/// 甩出去。取 1.5 m 意味着只在真的失控边缘才介入。
+const WIDE_TOLERANCE_M: f32 = 1.5;
+
+/// 横向误差超出容差达到它就按最大折减处理，米。
+const WIDE_FULL_LIFT_M: f32 = 3.0;
+
+/// 横向误差的 outward 速率达到它时完全收油，m/s。
+const WIDE_RATE_FULL_MPS: f32 = 1.2;
+
+/// 车轮滑移率的「开始收油」与「完全收油」阈值，无量纲。
+///
+/// 超过峰值滑移率之后轮胎纵向力不再增长，继续给油只是在转空轮。滑移率
+/// 是从轮速与地面速度算出来的实测值，与车型/赛道无关。阈值取得偏松：这个
+/// 预算只在「明显已经在空转」时介入，正常出弯的滑移不该被它削掉。
+const SLIP_SOFT: f32 = 0.20;
+const SLIP_HARD: f32 = 0.55;
+
+/// 滑移感知介入的最低车速，m/s（低于它线性淡入到 0）。
+///
+/// 起步阶段驱动轮的滑移主要来自离合器打滑而不是轮胎空转，这时该管的是
+/// 离合器（车模线的事），司机收油只会把起步拖慢。
+const SLIP_MIN_SPEED_MPS: f32 = 6.0;
+const SLIP_FULL_SPEED_MPS: f32 = 14.0;
+
+/// 转向速率上限的低速/高速值，锁角份额/秒。
+///
+/// 低速允许 3.0（左右打满一次约 0.7 s），高速收到 1.5：200 km/h 下
+/// 一帧甩半把方向只会让前轮瞬间越过峰值侧偏角。
+const STEER_RATE_LOW: f32 = 3.0;
+const STEER_RATE_HIGH: f32 = 1.5;
+/// 速率从低速值过渡到高速值的车速区间，m/s。
+const STEER_RATE_SPEED_LO_MPS: f32 = 20.0;
+const STEER_RATE_SPEED_HI_MPS: f32 = 70.0;
+
+/// 跑宽时目标速度的下限，m/s。
+///
+/// 跑宽的处置是「别再加速、慢慢把速度降下来」，不是「停在这里」——留一条
+/// 下限保证车永远能自己爬回线上。
+const WIDE_MIN_TARGET_MPS: f32 = 6.0;
+
+/// 跑宽严重度为 1 时目标速度相对当前车速的折减比例。
+const WIDE_SPEED_CUT: f32 = 0.4;
+
+// ---- 包络自标定（参考 Simplix `LearnBraking`：按位置记录实际 vs 规划，
+// ---- 超阈值下调、连续偏慢再回调。全程是标量修正，没有神经网络） ----
+
+/// 自标定的位置分辨率，米。10 m 一段：Daytona 5.7 km 是 573 段，
+/// Nürburgring 20.8 km 是 2080 段（8 KB），都可以忽略不计。
+const ENVELOPE_BUCKET_M: f32 = 10.0;
+
+/// 学出来的横向包络系数上下限。
+///
+/// 下限 0.55：再低就意味着「这段连一半抓地都没有」，通常是车已经撞坏或
+/// 数据异常，继续往下学没有意义。
+const ENVELOPE_MIN: f32 = 0.55;
+const ENVELOPE_MAX: f32 = 1.0;
+
+/// 自标定的初始值：**先保守，再往上长**。
+///
+/// 手调的 `PLAN_LATERAL_SHARE = 0.75`（≈1.25 g）本身就是贴着车的极限
+/// （实测 1.34 g@低速），余量只有 7%。在这个余量上跑，几个厘米的走线误差
+/// 就能决定「过弯」还是「撞墙」——实测表现为同样的代码在 2 圈内干净、
+/// 第 3 圈突然在椭圆弯撞墙，且换一个常数就换一个结果。
+///
+/// 所以起始值取 0.75（≈0.94 g，只有车实际能力的 70%），让每一段都先用
+/// 有余量的包络跑，干净就慢慢长回 1.0。这样「哪里能用满、哪里必须收」
+/// 是学出来的，不是猜出来的。实测 0.80 / 0.85 起步时第三圈仍会撞墙，
+/// 0.75 起步三圈干净——这本身就是「手调余量不可靠、必须留足再往上长」
+/// 的证据。
+const ENVELOPE_START: f32 = 0.75;
+
+/// 跑宽时下调包络的速率（每秒、严重度为 1 时）。
+const ENVELOPE_DOWN_RATE: f32 = 0.6;
+
+/// 干净通过时回调包络的速率（每秒）。
+///
+/// 比下调慢一个数量级：学慢一点只会损失一点圈速，学快了会在「这弯能过」
+/// 与「这弯过不去」之间来回摆。
+const ENVELOPE_UP_RATE: f32 = 0.30;
+
+/// 下调时要连带处理的前方距离，米。
+///
+/// 跑宽总是「已经进弯之后」才被看见，而真正过不去的是前方几十米的弯心。
+const ENVELOPE_LEARN_AHEAD_M: f32 = 60.0;
+
+/// 判定「干净通过」的横向误差，米。
+const ENVELOPE_CLEAN_M: f32 = 0.35;
+
+/// 刹车自标定的上下限与速率（每秒）：一直「踩满刹车还超速」就往下学。
+const BRAKE_FACTOR_MIN: f32 = 0.6;
+const BRAKE_FACTOR_DOWN_RATE: f32 = 0.25;
+const BRAKE_FACTOR_UP_RATE: f32 = 0.02;
+/// 判定「刹不住」的超速比例与刹车量。
+const BRAKE_LEARN_OVERSPEED: f32 = 1.10;
+const BRAKE_LEARN_PEDAL: f32 = 0.5;
+
+/// 避让横移的「记忆」衰减速率，m/s。
+///
+/// 超车结束后司机要几秒才回到线上；这段时间里车相对 AI 线的偏离是超车
+/// 造成的，不是跑宽，不该收油。3 m 的横移按 1.5 m/s 衰减就是 2 s 的宽限。
+const WIDE_AVOID_DECAY_MPS: f32 = 1.5;
+
+/// 反馈权限的基础上限与「跑宽时追加」的上限，相对锁角。
+const FEEDBACK_CAP_BASE: f32 = 0.35;
+const FEEDBACK_CAP_WIDE: f32 = 0.30;
+
+/// 反馈权限开始放宽的横向误差尺度，米：误差到它就放到最大权限。
+///
+/// 与跑宽容差分开：这两个尺度各自有自己的物理含义（跑宽判定是「车已经
+/// 明显不在线上」，权限放宽是「需要更多修正量」），共用一个常数会互相
+/// 牵制。
+const FEEDBACK_OFF_LINE_M: f32 = 2.0;
+
+/// 实测车轮滑移给出的牵引力预算，`0..=1`。
+///
+/// 驱动轮转得比地面快（正滑移率）超过 [`SLIP_SOFT`] 就按比例收油，到
+/// [`SLIP_HARD`] 完全收油。AI 自己不开发动机 TC（`DriveInput::tc` 是驾驶员
+/// 输入），所以牵引力必须由司机自己管——这是 Simplix `FilterTCL` 的做法。
+fn traction_budget(snapshot: &VehicleSnapshot) -> f32 {
+    let mut worst = 0.0f32;
+    for wheel in &snapshot.wheels {
+        if wheel.contact {
+            worst = worst.max(wheel.slip_ratio);
+        }
+    }
+    let cut = (1.0 - (worst - SLIP_SOFT) / (SLIP_HARD - SLIP_SOFT)).clamp(0.0, 1.0);
+    let speed = snapshot.forward_speed_mps.abs();
+    let fade =
+        ((speed - SLIP_MIN_SPEED_MPS) / (SLIP_FULL_SPEED_MPS - SLIP_MIN_SPEED_MPS)).clamp(0.0, 1.0);
+    1.0 - (1.0 - cut) * fade
+}
+
+/// 跑宽严重度，`0..=1`（0 = 没跑宽）。
+///
+/// 两条触发：横向误差超过容差，以及车正在**继续往外**跑。正在往回修正的
+/// 车不该被按住——否则每一个弯的入弯都会被自己的修正动作砍掉油门。
+///
+/// `tolerance_m` 由调用方给：避让时司机自己要求让出几米，那段距离不算
+/// 跑宽。`outward_rate_mps` 是**相对虚拟线**的误差变化率乘误差符号——用
+/// 车相对路面的横向速度会把避让的横移本身误判成跑宽。
+fn wide_severity(lateral_error_m: f32, outward_rate_mps: f32, tolerance_m: f32) -> f32 {
+    let excess = (lateral_error_m.abs() - tolerance_m).max(0.0);
+    // 还在容差之内就不算跑宽——避让时虚拟线自己会移开，误差变化不是跑宽。
+    if excess <= 0.0 {
+        return 0.0;
+    }
+    // 超出量按 outward 速率放大：同样偏出 0.5 m，正在继续外抛比已经停住的
+    // 危险得多。乘而不是加，容差边界上才连续（不会一越界就压到最慢）。
+    let growth = 1.0 + (outward_rate_mps.max(0.0) / WIDE_RATE_FULL_MPS).clamp(0.0, 2.0);
+    (excess / WIDE_FULL_LIFT_M * growth).clamp(0.0, 1.0)
+}
+
+/// 方向盘速率上限，锁角份额/秒：低速 [`STEER_RATE_LOW`]，高速 [`STEER_RATE_HIGH`]。
+fn steer_rate_limit(speed_mps: f32) -> f32 {
+    let span = STEER_RATE_SPEED_HI_MPS - STEER_RATE_SPEED_LO_MPS;
+    let t = ((speed_mps - STEER_RATE_SPEED_LO_MPS) / span).clamp(0.0, 1.0);
+    STEER_RATE_LOW + (STEER_RATE_HIGH - STEER_RATE_LOW) * t
+}
 
 /// 路面横向单位向量：水平切线 × 路面法向。平坦路面就是 `+X`（右）。
 ///
@@ -446,12 +712,14 @@ impl AiDriverTuning {
         self.fallback_speed_mps = sane(self.fallback_speed_mps, 30.0, 0.0, self.max_speed_mps);
         self.traffic_lookahead_factor = sane(self.traffic_lookahead_factor, 1.5, 0.5, 4.0);
         self.traffic_radius_m = sane(self.traffic_radius_m, 2.4, 1.0, 8.0);
-        self.traffic_max_shift_m = sane(self.traffic_max_shift_m, 2.2, 0.0, 5.0);
+        self.traffic_max_shift_m = sane(self.traffic_max_shift_m, 3.0, 0.0, 5.0);
         self.traffic_max_samples = self.traffic_max_samples.clamp(2, 64);
         self.traffic_follow_gap_m = sane(self.traffic_follow_gap_m, 6.0, 1.0, 30.0);
         self.skill = sane(self.skill, DEFAULT_AI_SKILL, 0.0, MAX_AI_SKILL);
         self.pace = sane(self.pace, 1.0, 0.5, 3.0);
         self.surface_grip = sane(self.surface_grip, 1.0, 0.1, 1.5);
+        self.yaw_gain = sane(self.yaw_gain, 0.0, 0.0, 3.0);
+        self.steer_rate = sane(self.steer_rate, 2.5, 0.0, 10.0);
         self
     }
 }
@@ -467,6 +735,12 @@ pub struct AiTraffic {
     pub position: Vec3,
     /// Forward speed of the other car, metres per second.
     pub speed_mps: f32,
+    /// 物理帧下的世界速度，m/s。
+    ///
+    /// 零向量表示「不知道」（调用方只有标量车速时用 [`AiTraffic::new`]）：
+    /// 这时按「他车沿赛道切向以 `speed_mps` 行驶」处理，横向速度取 0。
+    /// 给了向量就能算出他车的横向速度，预测并排时的挤压才准。
+    pub velocity_mps: Vec3,
 }
 
 impl AiTraffic {
@@ -478,6 +752,21 @@ impl AiTraffic {
             } else {
                 0.0
             },
+            velocity_mps: Vec3::ZERO,
+        }
+    }
+
+    /// 带世界速度的构造函数：接近/横向挤压都按真实相对运动算。
+    pub fn with_velocity(position: Vec3, velocity_mps: Vec3) -> Self {
+        let velocity_mps = if velocity_mps.is_finite() {
+            velocity_mps
+        } else {
+            Vec3::ZERO
+        };
+        Self {
+            position,
+            speed_mps: velocity_mps.length(),
+            velocity_mps,
         }
     }
 }
@@ -502,23 +791,71 @@ pub struct AiDriver {
     tuning: AiDriverTuning,
     last_projection: Option<AiProjection>,
     traffic: Vec<AiTraffic>,
+    /// 避让横移的当前值，米，正 = 向右。带速率限制（见 [`Self::traffic_plan`]），
+    /// 所以让线/回线是连续动作，不会在目标车出现的同一帧把方向打到底。
+    avoid_offset_m: f32,
+    /// 选定的超车侧：`+1` 右、`-1` 左、`0` 未定。带迟滞，避免两辆慢车之间左右摇摆。
+    avoid_side: f32,
+    /// 避让锁存剩余时间，秒。目标车暂时离开视野时仍保持选边一小段时间。
+    avoid_latch_s: f32,
+    /// 脱困倒车剩余时间，秒。大于 0 时输出倒车 + 反打方向。
+    recovery_left_s: f32,
+    /// 距离上次脱困结束的时间，秒。冷却期内不再判卡死，避免来回抽搐。
+    recovery_cooldown_s: f32,
+    /// 「踩着油门却不动」持续了多久，秒。
+    stuck_s: f32,
+    /// 上一帧输出的油门，用来判断「想走却走不动」。
+    last_throttle: f32,
+    /// 是否已经动起来过。起步前的静止不算卡死。
+    has_moved: bool,
+    /// 累计运行时间，秒。一直没动过也允许在足够久之后脱困。
+    elapsed_s: f32,
+    /// 本次 [`Self::update`] 假定的时间步长，秒。
+    dt_s: f32,
+    /// 上一帧相对虚拟线的横向误差，米。用来算「是否还在继续往外跑」。
+    last_lateral_error_m: Option<f32>,
+    /// 避让横移的「记忆」，米。避让期间等于 `|shift|`，之后按
+    /// [`WIDE_AVOID_DECAY_MPS`] 衰减——跑宽检测靠它区分「超车造成的偏离」
+    /// 和「真的跑宽了」。
+    avoid_memory_m: f32,
+    /// 按位置学出来的横向包络系数，每 [`ENVELOPE_BUCKET_M`] 一段，初始 1.0。
+    ///
+    /// 这是把「这里实际能用多少横向抓地」变成可学量的地方：换车、换天气、
+    /// 换赛道都不需要改常数，也没有任何赛道相关的硬编码。
+    envelope: Vec<f32>,
+    /// 刹车能力的全局系数，`0.6..=1.0`。规划减速度乘它——刹不住的赛段
+    /// 会把它学低，AI 于是提前刹车。
+    brake_factor: f32,
+    /// 上一帧输出的方向盘指令，`-1..=1`（相对锁角）。转向速率限制用。
+    last_steering: Option<f32>,
 }
 
-/// The traffic car matched to one sample of the lookahead corridor.
+/// 一辆他车在「自车 + 赛道」坐标系里的相对量。
+///
+/// 参考 Speed Dreams `TOpponent::Update/Classify` 的做法：不按「他车离某个
+/// 采样点多近」判断，而是统一换算成纵向距离、横向距离和沿赛道的速度，
+/// 于是并排、追尾、让线都能用同一套几何判断。
 #[derive(Clone, Copy, Debug)]
-struct BlockedCar {
-    /// Index of the line sample the car was matched to.
-    sample_index: usize,
-    /// Offset of the car from the line, signed.
-    lateral_m: f32,
-    /// Offset of the car along the sample tangent, metres.
-    longitudinal_m: f32,
-    /// Distance from the driver to the sample, metres.
-    gap_m: f32,
-    /// The driver's own offset from the line.
-    ego_lateral_m: f32,
-    /// How close the blocking point is, `1` at the driver's nose.
-    proximity: f32,
+struct Opponent {
+    /// 沿赛道方向的距离，米，正 = 在自车前方。
+    long_m: f32,
+    /// 相对自车的横向距离，米，正 = 在自车右侧。
+    lat_m: f32,
+    /// 他车相对 AI 线的横向偏移，米，正 = 右。
+    offset_m: f32,
+    /// 他车沿赛道方向的速度，m/s。
+    speed_long_mps: f32,
+    /// 他车横向速度，m/s。预测「到达它身边时它在哪」要用。
+    speed_lat_mps: f32,
+}
+
+/// 一次交通决策的结果。
+#[derive(Clone, Copy, Debug, Default)]
+struct TrafficPlan {
+    /// 虚拟线的横向偏移，米，正 = 向右。已带速率限制。
+    offset_m: f32,
+    /// 目标速度上限，m/s；`None` = 不限。
+    speed_cap: Option<f32>,
 }
 
 impl AiDriver {
@@ -527,12 +864,53 @@ impl AiDriver {
     }
 
     pub fn with_tuning(line: AiSpline, tuning: AiDriverTuning) -> Self {
+        // 自标定按位置分段，长度取线的总里程。
+        let envelope = {
+            let length = line.lap_length_m().max(1.0);
+            vec![ENVELOPE_START; ((length / ENVELOPE_BUCKET_M).ceil() as usize).max(1)]
+        };
         Self {
             line,
             tuning: tuning.clamped(),
             last_projection: None,
             traffic: Vec::new(),
+            avoid_offset_m: 0.0,
+            avoid_side: 0.0,
+            avoid_latch_s: 0.0,
+            recovery_left_s: 0.0,
+            recovery_cooldown_s: 0.0,
+            stuck_s: 0.0,
+            last_throttle: 0.0,
+            has_moved: false,
+            elapsed_s: 0.0,
+            dt_s: DEFAULT_UPDATE_DT_S,
+            last_lateral_error_m: None,
+            avoid_memory_m: 0.0,
+            envelope,
+            brake_factor: 1.0,
+            last_steering: None,
         }
+    }
+
+    /// 设置 [`Self::update`] 假定的时间步长，秒（默认 `1/60`）。
+    ///
+    /// 避让横移、脱困计时都按它积分。调用方若不是 60 Hz，应在每帧调用前设置。
+    pub fn set_update_dt(&mut self, dt_s: f32) {
+        self.dt_s = if dt_s.is_finite() {
+            dt_s.clamp(1.0e-4, 0.25)
+        } else {
+            DEFAULT_UPDATE_DT_S
+        };
+    }
+
+    /// 当前避让横移，米，正 = 向右。遥测/调试用。
+    pub fn avoid_offset_m(&self) -> f32 {
+        self.avoid_offset_m
+    }
+
+    /// 是否正在倒车脱困。
+    pub fn is_recovering(&self) -> bool {
+        self.recovery_left_s > 0.0
     }
 
     pub fn line(&self) -> &AiSpline {
@@ -647,6 +1025,7 @@ impl AiDriver {
         tuning: VehicleTuning,
     ) -> DriveInput {
         if !snapshot.reference_position.is_finite() {
+            self.reset_filters();
             return DriveInput::default();
         }
         // 用上一帧的段索引作为提示：AI 每帧只前进几米，窗口扫描比全量
@@ -658,6 +1037,7 @@ impl AiDriver {
             hint,
             AiSpline::DEFAULT_PROJECT_WINDOW,
         ) else {
+            self.reset_filters();
             return DriveInput::default();
         };
         self.last_projection = Some(projection);
@@ -676,11 +1056,28 @@ impl AiDriver {
         let lookahead = (speed * self.tuning.lookahead_s)
             .clamp(self.tuning.min_lookahead_m, self.tuning.max_lookahead_m);
         let Some(target) = self.line.sample_at_distance(projection.along_m + lookahead) else {
+            self.reset_filters();
             return DriveInput::default();
         };
 
+        let heading_error = forward
+            .cross(projection.tangent)
+            .y
+            .atan2(forward.dot(projection.tangent));
+        // 脱困优先：卡死或车头朝反方向时先倒车反打，其余控制律都不参与。
+        let dt = self.dt_s;
+        if let Some(input) = self.recovery_input(heading_error, speed, dt) {
+            self.reset_filters();
+            return input;
+        }
+
         // Traffic may ask for a lateral offset and cap the target speed.
-        let (shift, follow_speed) = self.traffic_avoidance(&projection, lookahead);
+        let brake_learn = self.brake_factor;
+        let follow_decel =
+            (planning_decel_mps2(spec, speed) * brake_learn * TRAFFIC_FOLLOW_DECEL_SHARE)
+                .clamp(TRAFFIC_FOLLOW_DECEL_MIN_MPS2, TRAFFIC_FOLLOW_DECEL_MAX_MPS2);
+        let traffic = self.traffic_plan(&projection, speed, follow_decel, lookahead, dt);
+        let shift = traffic.offset_m;
 
         // The car's authored lock, overridable through the tuning exactly as
         // the physics does it.
@@ -718,10 +1115,6 @@ impl AiDriver {
                 * load_scale
                 * skill.understeer;
 
-        let heading_error = forward
-            .cross(projection.tangent)
-            .y
-            .atan2(forward.dot(projection.tangent));
         // 低难度司机不贴线：理想线按里程偏一个缓慢变化的正弦量，作为虚拟
         // 线的目标偏移。用里程做相位，所以无状态、可复现。
         let (wander, wander_speed) = line_wander_m(&skill, projection.along_m);
@@ -742,21 +1135,65 @@ impl AiDriver {
         // 交通避让不是「多打一点方向」：反馈会立刻把车拉回线上。把横移量
         // 当成虚拟线的目标偏移，横向误差相对它计算，车才会真正让出空间。
         let lateral_error = surface_lateral - shift * skill.traffic - wander;
+        // 相对虚拟线的误差变化率，m/s；乘误差符号就是「还在继续往外跑」。
+        let error_rate = match self.last_lateral_error_m {
+            Some(previous) => {
+                let rate = (lateral_error - previous) / dt;
+                self.last_lateral_error_m = Some(lateral_error);
+                if rate.is_finite() { rate } else { 0.0 }
+            }
+            None => {
+                self.last_lateral_error_m = Some(lateral_error);
+                0.0
+            }
+        };
+        let outward_rate = error_rate * lateral_error.signum();
+        // 避让时司机自己要求让出的距离不算跑宽；超车结束后回线的那几秒也
+        // 不算（见 [`WIDE_AVOID_DECAY_MPS`]）。
+        // 记忆 = 「最近见过的最大避让横移」，按时间衰减。交通规划器会临时
+        // 把目标横移收成 0（并排/被挤回来时），但车还在线外——那段偏离是
+        // 超车造成的，不该当成跑宽去收油。
+        self.avoid_memory_m = (self.avoid_memory_m - WIDE_AVOID_DECAY_MPS * dt).max(shift.abs());
+        let wide_tolerance_m =
+            WIDE_TOLERANCE_M + self.avoid_memory_m.max((shift * skill.traffic).abs());
+        // 跑宽严重度：速度规划、包络自标定和反馈权限都用它。
+        let wide = wide_severity(lateral_error, outward_rate, wide_tolerance_m);
+        // 自标定必须在本帧规划之前跑：刚跑宽过的地方，这一帧的弯速就要降下来。
+        self.learn_envelope(projection.along_m, wide, lateral_error, dt);
         let mut feedback = self.tuning.heading_gain * heading_error * skill.reaction
             + (self.tuning.lateral_gain * lateral_error / (speed + 3.0)).atan() * skill.reaction;
         // 已经贴着抓地极限时不要再加锁：前轮越过峰值侧偏角只会更推头。
         // 实测 F1 在 15 m/s 满舵稳态半径 46 m，而 60% 锁角反而 40.6 m——
         // 多打的方向全变成了前轮的额外滑移。
-        let demand = (speed * speed * curvature.abs()
+        //
+        // 这里的 `demand` 取「按预瞄曲率应该用掉多少」与「轮胎此刻真的用掉
+        // 多少」（[`measured_lateral_usage`]）的大者；后者才知道倾斜弯里重力
+        // 替轮胎分担了多少。
+        let planned_demand = (speed * speed * curvature.abs()
             / (lateral_limit_mps2(spec, speed) * surface_grip).max(1.0))
         .clamp(0.0, 1.0);
-        feedback *= 1.0 - 0.5 * demand;
-        // 反馈权限限制在 35% 锁角：前馈已经给出弯中所需的大部分转向，
-        // 反馈只修几度残余；再大就会越过前轮峰值侧偏角空转。
-        let feedback_cap = 0.35 * max_steer * skill.reaction;
-        let feedback = feedback.clamp(-feedback_cap, feedback_cap);
+        let demand = planned_demand;
+        // 偏离越大，越需要把方向救回来：贴线时反馈只需要修几度残余，跑宽时
+        // 再按 `demand` 折半就修不动了（实测椭圆弯 200 km/h 处横向误差从
+        // -0.4 m 涨到 -1.4 m 而方向几乎不动）。
+        let off_line = (lateral_error.abs() / FEEDBACK_OFF_LINE_M).clamp(0.0, 1.0);
+        feedback *= 1.0 - 0.5 * demand * (1.0 - off_line);
+        let feedback_cap =
+            (FEEDBACK_CAP_BASE + FEEDBACK_CAP_WIDE * off_line) * max_steer * skill.reaction;
+        // 偏航阻尼：期望横摆角速度是 `v·κ`。推头（实际 < 期望）时补锁，
+        // 甩尾（实际 > 期望）时减锁。它与航向/横向反馈叠加后一起受权限限制。
+        //
+        // 期望值必须用**车当前位置**的曲率，不能用预瞄点的：预瞄提前 0.45 s，
+        // 入弯时「期望」永远大于「实际」，等效于在入弯点加一个相位超前的
+        // 方向踢，车会先冲进弯再被甩出去。
+        let yaw_curvature = self.preview_curvature(projection.along_m);
+        let yaw_error = speed * yaw_curvature - snapshot.angular_velocity.y;
+        let yaw_term = self.tuning.yaw_gain * yaw_error * skill.reaction * max_steer;
+        let feedback = (feedback + yaw_term).clamp(-feedback_cap, feedback_cap);
         // 方向盘可用量也吃难度：新手只敢用前段行程，Pro 才敢用满锁。
-        let steering = ((feedforward + feedback) / max_steer).clamp(-skill.steer, skill.steer);
+        let steering_target =
+            ((feedforward + feedback) / max_steer).clamp(-skill.steer, skill.steer);
+        let steering = self.rate_limit_steering(steering_target, speed, dt);
         // 一条没有 speed 列的线（部分模组的 `ideal_line` 或小型自制赛道）不能
         // 被 fallback 速度拖成全程龟速：那就交给曲率限速和最高速说话。
         let fallback = if self.line.extras().is_empty() {
@@ -782,8 +1219,9 @@ impl AiDriver {
         // 比车辆真实能力更狠——AC 里 >100 的 AI 就是这么不讲道理。
         // 减速度本身随速度变化：下压力在 250 km/h 给出 ~4 g，在发夹弯只有
         // ~1.2 g，所以取当前速度下的值，走廊里再和弯速下的值取平均。
-        let plan_decel = (planning_decel_mps2(spec, speed) * surface_grip * skill.brake)
-            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+        let plan_decel =
+            (planning_decel_mps2(spec, speed) * brake_learn * surface_grip * skill.brake)
+                .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
         let horizon = (speed * speed / (2.0 * plan_decel) + self.tuning.max_lookahead_m)
             .min(PLAN_MAX_HORIZON_M);
         // 现在就必须维持的最小减速度，m/s²。
@@ -837,23 +1275,32 @@ impl AiDriver {
                             .filter(|normal| normal.length_squared() > 0.25)
                             .unwrap_or(Vec3::Y);
                         let bank = bank_assist_mps2(road_right(normal, sample.tangent), curvature);
+                        // 这段路学出来的包络：跑宽过的地方弯速就低。
+                        let learned = self.envelope_at(projection.along_m + distance);
                         let grip_at = |speed: f32| {
                             // 配速同时放大规划横向包络：直道按 pace、弯速约按
-                            // √pace 提升；仍然低于车辆的物理抓地极限。
-                            (lateral_limit_mps2(spec, speed) * surface_grip * skill.grip * pace
+                            // √pace 提升；自标定再按「这段实际能受多少」修正。
+                            (lateral_limit_mps2(spec, speed)
+                                * surface_grip
+                                * skill.grip
+                                * pace
+                                * learned
                                 + bank)
                                 .max(2.0)
                         };
-                        let mut v_lat = (grip_at(reference) * radius).sqrt() * PLAN_SPEED_MARGIN;
+                        let margin = PLAN_SPEED_MARGIN * skill.margin;
+                        let mut v_lat = (grip_at(reference) * radius).sqrt() * margin;
                         for _ in 0..2 {
-                            v_lat = (grip_at(v_lat) * radius).sqrt() * PLAN_SPEED_MARGIN;
+                            v_lat = (grip_at(v_lat) * radius).sqrt() * margin;
                         }
                         // 走廊公式假设从当前位置到弯心是恒定减速度。真实的
                         // 减速度随下压力上升：90→20 m/s 时从 28 掉到 11
                         // m/s²，用端点均值才既不会晚刹也不会高估末段。
-                        let corner_decel =
-                            (planning_decel_mps2(spec, v_lat) * surface_grip * skill.brake)
-                                .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+                        let corner_decel = (planning_decel_mps2(spec, v_lat)
+                            * brake_learn
+                            * surface_grip
+                            * skill.brake)
+                            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
                         let corridor_decel = 0.5 * (plan_decel + corner_decel);
                         let allowed = (v_lat * v_lat + 2.0 * corridor_decel * distance).sqrt();
                         target_speed = target_speed.min(allowed);
@@ -869,9 +1316,11 @@ impl AiDriver {
                     .filter(|speed| speed.is_finite() && *speed > 0.5)
                     .map(|speed| speed * pace * surface_grip.sqrt())
                 {
-                    let corner_decel =
-                        (planning_decel_mps2(spec, v_target) * surface_grip * skill.brake)
-                            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+                    let corner_decel = (planning_decel_mps2(spec, v_target)
+                        * brake_learn
+                        * surface_grip
+                        * skill.brake)
+                        .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
                     let corridor_decel = 0.5 * (plan_decel + corner_decel);
                     let allowed = (v_target * v_target + 2.0 * corridor_decel * distance).sqrt();
                     target_speed = target_speed.min(allowed);
@@ -884,7 +1333,7 @@ impl AiDriver {
             distance += PLAN_SPACING_M;
         }
         // A car that cannot be passed is followed instead of rammed.
-        if let Some(follow) = follow_speed {
+        if let Some(follow) = traffic.speed_cap {
             target_speed = target_speed.min(follow);
         }
         // 偏线不等于出赛道：用 AI 线自带的路宽判断真正的边界。
@@ -905,6 +1354,15 @@ impl AiDriver {
             let recovery_cap = self.tuning.fallback_speed_mps * (1.0 - 0.6 * severity);
             target_speed = target_speed.min(recovery_cap);
         }
+        // 跑宽：别再加速，并把目标速度往当前车速以下压。
+        //
+        // 这里刻意**不直接砍油门**：实测在 Daytona 上把油门按跑宽量直接乘下去
+        // 会在高横向载荷下诱发收油甩尾（pace 1.15 时车被甩出赛道 14 m）。
+        // 压低目标速度让常规速度控制器按摩擦圆处理，减速是渐进的。
+        if wide > 0.0 {
+            let cap = (speed * (1.0 - WIDE_SPEED_CUT * wide)).max(WIDE_MIN_TARGET_MPS);
+            target_speed = target_speed.min(cap);
+        }
         // 行驶线晃动同时带来速度节律：同一个弯有时快有时慢，这正是低难度
         // AI 圈速不稳定的来源。
         let wander_scale = if skill.wander_m > 0.05 {
@@ -916,10 +1374,7 @@ impl AiDriver {
         let speed_error = target_speed - speed;
         // 抓地利用率：横向已经用掉多少。刹车和油门都按摩擦圆从它推导——
         // 这正是循迹刹车的物理：刹车不是入弯点一刀切掉，而是随横向需求增长
-        // 按椭圆把纵向预算让出去。
-        let demand = (speed * speed * curvature.abs()
-            / (lateral_limit_mps2(spec, speed) * surface_grip).max(1.0))
-        .clamp(0.0, 1.0);
+        // 按椭圆把纵向预算让出去。`demand` 是上面算好的「规划 ∪ 实测」。
         let (mut throttle, mut brake) = if speed_error > 0.5 {
             (
                 ((speed_error * self.tuning.throttle_gain + 0.1) * skill.throttle).clamp(0.0, 1.0),
@@ -961,9 +1416,20 @@ impl AiDriver {
         // share 0.8 让这条曲线贴合旧的 `1 − 0.35·|steer|` × `1 − 0.7·demand`
         // （实测直接用 0.55 会把弯中出弯油砍太狠，整圈慢 8 s）。
         throttle *= (1.0 - 0.35 * steering.abs()).max(0.2) * friction_budget(demand, 0.8, 0.25);
+        // 起步：静止时至少给 40% 油门，否则离合器咬合前车根本不动。
+        // 放在下面两个收油系数**之前**——起步时驱动轮本来就在打滑，
+        // 让滑移感知去当起步牵引力控制，而不是被这个地板顶掉。
         if speed < 0.5 && speed_error > 0.5 {
             throttle = throttle.max(0.4);
         }
+        // 跑宽收油：横向误差超过容差且仍在增长时按比例收油。旧逻辑只会
+        // 「多打一点方向」，而实测失控前 AI 一直保持 0.8–0.9 油门、横向误差
+        // 从 -0.4 m 涨到 -1.4 m 也不收油——包络一提高 7% 就飞出赛道。
+        // 滑移感知：驱动轮转得比地面快就收油。AI 不开发动机 TC，牵引力必须
+        // 自己管。
+        throttle *= traction_budget(snapshot);
+        self.learn_brake(speed, target_speed, brake, dt);
+        self.last_throttle = throttle;
         DriveInput {
             throttle,
             steering,
@@ -1015,109 +1481,424 @@ impl AiDriver {
         (2.0 * area_twice / denom).clamp(-0.5, 0.5)
     }
 
-    /// Decide how to deal with traffic ahead of the car.
+    /// 把一辆他车换算到「自车 + 赛道」坐标系里。
     ///
-    /// Returns a lateral shift for the aim point and, when the block cannot be
-    /// passed, the speed to follow instead. The corridor from just in front of
-    /// the car to the end of the lookahead is sampled; the nearest blocking
-    /// car wins so the driver reacts to what it meets first.
-    fn traffic_avoidance(&self, projection: &AiProjection, lookahead_m: f32) -> (f32, Option<f32>) {
-        if self.traffic.is_empty() {
-            return (0.0, None);
+    /// 纵向按自车投影点的切向、横向按水平右向量分解；`offset_m` 是他车相对
+    /// AI 线的横向偏移（正 = 右），选边与「是否挡路」都按它判断。
+    fn relative(&self, projection: &AiProjection, car: &AiTraffic) -> Option<Opponent> {
+        let tangent = projection.tangent;
+        if tangent.length_squared() < 1.0e-8 {
+            return None;
         }
-
-        let start = projection.along_m + TRAFFIC_CAR_HALF_WIDTH_M;
-        let end = projection.along_m
-            + (lookahead_m * self.tuning.traffic_lookahead_factor).max(start + 4.0);
-        // Keep the spacing near three metres so a car right in front of the
-        // car is matched, but never flood the loop on a long corridor.
-        let samples = ((end - start) / TRAFFIC_SAMPLE_SPACING_M)
-            .ceil()
-            .clamp(2.0, self.tuning.traffic_max_samples as f32) as usize;
-        let spacing = (end - start) / samples as f32;
-
-        for step in 1..=samples {
-            let fraction = step as f32 / samples as f32;
-            let distance = start + (end - start) * fraction;
-            let Some(sample) = self.line.sample_at_distance(distance) else {
-                continue;
-            };
-            let tangent = sample.tangent;
-            if tangent.length_squared() < 1.0e-8 {
-                continue;
-            }
-            let right = tangent.cross(Vec3::Y);
-            // The car is "in the corridor" when it sits at this sample's
-            // longitudinal position and close enough to the line.
-            let longitudinal_tolerance = spacing * 0.5 + TRAFFIC_CAR_HALF_WIDTH_M;
-
-            for car in &self.traffic {
-                let offset = car.position - sample.position;
-                let longitudinal = offset.dot(tangent);
-                if longitudinal.abs() > longitudinal_tolerance {
-                    continue;
-                }
-                let lateral = offset.dot(right);
-                if lateral.abs() >= self.tuning.traffic_radius_m {
-                    continue;
-                }
-                return self.avoid_one(
-                    car,
-                    &BlockedCar {
-                        sample_index: sample.index,
-                        longitudinal_m: longitudinal,
-                        lateral_m: lateral,
-                        gap_m: distance - projection.along_m,
-                        ego_lateral_m: projection.lateral_m,
-                        proximity: 1.0 - 0.5 * fraction,
-                    },
-                );
-            }
+        let right = tangent.cross(Vec3::Y);
+        let right = if right.length_squared() > 1.0e-8 {
+            right.normalize()
+        } else {
+            Vec3::X
+        };
+        let offset = car.position - projection.position;
+        let long_m = offset.dot(tangent);
+        // 用「自车里程 + 纵向距离」处的采样点确认它确实在我们前方的路上：
+        // 发夹弯对面的车直线距离很近，但不在我们将要走的线上，不该被当成
+        // 挡路车。横向偏移也按该点的切向取，弯里才不会算歪。
+        let sample = self.line.sample_at_distance(projection.along_m + long_m)?;
+        let sample_right = sample.tangent.cross(Vec3::Y);
+        let sample_right = if sample_right.length_squared() > 1.0e-8 {
+            sample_right.normalize()
+        } else {
+            Vec3::X
+        };
+        let delta = car.position - sample.position;
+        if (delta.x * delta.x + delta.z * delta.z).sqrt() > TRAFFIC_PATH_TOLERANCE_M {
+            return None;
         }
-
-        (0.0, None)
+        let lat_m = offset.dot(right);
+        let (speed_long_mps, speed_lat_mps) = if car.velocity_mps.length_squared() > 1.0e-6 {
+            (car.velocity_mps.dot(tangent), car.velocity_mps.dot(right))
+        } else {
+            // 只有标量车速：当作沿赛道切向行驶，横向速度取 0。
+            (car.speed_mps, 0.0)
+        };
+        Some(Opponent {
+            long_m,
+            lat_m,
+            offset_m: delta.dot(sample_right),
+            speed_long_mps,
+            speed_lat_mps,
+        })
     }
 
-    /// Pick a side to pass on, or slow down when no side fits.
-    fn avoid_one(&self, car: &AiTraffic, block: &BlockedCar) -> (f32, Option<f32>) {
-        let half = TRAFFIC_CAR_HALF_WIDTH_M;
-        // Already left the car safely to one side: nothing to avoid any more,
-        // which keeps a pass from turning into a runaway towards the wall.
-        if (block.ego_lateral_m - block.lateral_m).abs() > 2.0 * half + 0.6 {
-            return (0.0, None);
+    /// 交通决策：并排车的横向约束、选边超车、跟车限速。
+    ///
+    /// 参考 Speed Dreams `TOpponent::Classify` + `TCollision::AvoidTo` +
+    /// `TDriver::Runaround` 的分层：
+    ///
+    /// 1. **并排优先**：`|Δs| < 车长+余量` 的车不允许被挤——它在哪一侧，
+    ///    那一侧的可用横移就被压到「离它一个最小横向间距」为止；
+    /// 2. **前方挡路**的最近一辆决定超车侧：只有确实比它快、且那一侧放得下
+    ///    才超；否则跟在后面；
+    /// 3. 速度上限按两条独立约束取小：跟车安全速度
+    ///    `√(v_other² + 2·a·(gap − 跟车距离))`，以及「到达它身边时刚好完成
+    ///    横移」反推的 `v_other + gap / t_横移`；
+    /// 4. 横移本身带速率限制并锁存选边，所以让线/回线是连续动作。
+    fn traffic_plan(
+        &mut self,
+        projection: &AiProjection,
+        ego_speed_mps: f32,
+        follow_decel_mps2: f32,
+        lookahead_m: f32,
+        dt_s: f32,
+    ) -> TrafficPlan {
+        if self.traffic.is_empty() {
+            self.relax_avoidance(0.0, ego_speed_mps, dt_s);
+            return TrafficPlan::default();
         }
 
-        let (side_left, side_right) = self.sample_widths(block.sample_index);
-        let gap = (block.gap_m + block.longitudinal_m).max(0.0);
-        let pass = self
-            .tuning
-            .traffic_max_shift_m
-            .min(side_left.max(side_right) - half);
-        if pass <= 0.5 {
-            return (0.0, Some(follow_speed(car, gap, &self.tuning)));
-        }
-
-        let toward_line = block.lateral_m.abs() > 0.5;
-        let mut side = if toward_line {
-            -block.lateral_m.signum()
-        } else if side_right >= side_left {
-            1.0
-        } else {
-            -1.0
-        };
-        let room = |side: f32| if side > 0.0 { side_right } else { side_left };
-        if room(side) - half < pass {
-            let other = -side;
-            if room(other) - half >= pass {
-                side = other;
-            } else {
-                // No room on either side: queue behind the car instead.
-                return (0.0, Some(follow_speed(car, gap, &self.tuning)));
+        let horizon = (lookahead_m * self.tuning.traffic_lookahead_factor)
+            .clamp(TRAFFIC_HORIZON_MIN_M, TRAFFIC_HORIZON_MAX_M);
+        let ego_offset = projection.lateral_m;
+        let mut opponents = Vec::with_capacity(self.traffic.len());
+        for car in &self.traffic {
+            if let Some(opponent) = self.relative(projection, car) {
+                opponents.push(opponent);
             }
         }
 
-        let weight = block.proximity.clamp(0.0, 1.0);
-        (side * pass * weight, None)
+        // 并排车的横向约束：它在哪一侧，那一侧的可用横移就被压到「离它一个
+        // 最小横向间距」为止。
+        let mut side_min = f32::NEG_INFINITY;
+        let mut side_max = f32::INFINITY;
+        let mut speed_cap = f32::INFINITY;
+        for opponent in &opponents {
+            if opponent.long_m.abs() >= TRAFFIC_MIN_LONG_M {
+                continue;
+            }
+            if opponent.lat_m > 0.0 {
+                side_max = side_max.min(opponent.offset_m - TRAFFIC_MIN_LAT_M);
+            } else {
+                side_min = side_min.max(opponent.offset_m + TRAFFIC_MIN_LAT_M);
+            }
+        }
+
+        // 赛道本身允许的横移范围（相对 AI 线，正 = 右）。
+        let (side_left, side_right) = self.sample_widths(projection.index);
+        let room_left = (side_left - TRAFFIC_CAR_HALF_WIDTH_M - TRAFFIC_EDGE_MARGIN_M).max(0.0);
+        let room_right = (side_right - TRAFFIC_CAR_HALF_WIDTH_M - TRAFFIC_EDGE_MARGIN_M).max(0.0);
+        let lower = (-room_left).max(side_min);
+        let upper = room_right.min(side_max);
+        let (lower, upper) = if lower > upper {
+            (upper, upper)
+        } else {
+            (lower, upper)
+        };
+
+        // 前方挡路的最近一辆决定超车侧。
+        let mut blocker: Option<Opponent> = None;
+        let mut blocker_gap = f32::INFINITY;
+        for opponent in &opponents {
+            if opponent.long_m <= 0.0 || opponent.long_m > horizon {
+                continue;
+            }
+            let gap = (opponent.long_m - TRAFFIC_MIN_LONG_M).max(0.0);
+            let blocks = (opponent.offset_m - ego_offset).abs() < TRAFFIC_MIN_LAT_M;
+            if blocks && gap < blocker_gap {
+                blocker_gap = gap;
+                blocker = Some(*opponent);
+            }
+        }
+
+        let mut target = 0.0f32;
+        let mut pass_side = 0.0f32;
+        if let Some(blocker) = blocker {
+            let closing = ego_speed_mps - blocker.speed_long_mps;
+            let pass_right = upper - blocker.offset_m >= TRAFFIC_MIN_LAT_M;
+            let pass_left = blocker.offset_m - lower >= TRAFFIC_MIN_LAT_M;
+            if closing > TRAFFIC_MIN_CLOSING_MPS && (pass_right || pass_left) {
+                let kept = self.avoid_side != 0.0
+                    && if self.avoid_side > 0.0 {
+                        pass_right
+                    } else {
+                        pass_left
+                    };
+                pass_side = if kept {
+                    self.avoid_side
+                } else if pass_right && pass_left {
+                    // 两侧都放得下：走更宽的一侧。
+                    if upper - blocker.offset_m >= blocker.offset_m - lower {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                } else if pass_right {
+                    1.0
+                } else {
+                    -1.0
+                };
+                target = blocker.offset_m + pass_side * (TRAFFIC_MIN_LAT_M + TRAFFIC_PASS_EXTRA_M);
+            }
+        }
+        let max_shift = self.tuning.traffic_max_shift_m.max(TRAFFIC_MIN_LAT_M);
+        let mut target = target.clamp(lower, upper).clamp(-max_shift, max_shift);
+        // 钳制之后还错不开（并排车/路肩把位置压回来了）：放弃超车，改为跟车。
+        if let Some(blocker) = blocker
+            && (target - blocker.offset_m).abs() < TRAFFIC_MIN_LAT_M
+        {
+            pass_side = 0.0;
+            target = 0.0;
+        }
+
+        // 选边锁存：目标车离开视野后还保持一小段时间。
+        if pass_side != 0.0 {
+            self.avoid_side = pass_side;
+            self.avoid_latch_s = TRAFFIC_AVOID_LATCH_S;
+        } else {
+            self.avoid_latch_s = (self.avoid_latch_s - dt_s).max(0.0);
+            if self.avoid_latch_s <= 0.0 {
+                self.avoid_side = 0.0;
+            }
+        }
+        self.avoid_offset_m = approach_offset(
+            self.avoid_offset_m,
+            target,
+            lateral_rate_mps(ego_speed_mps) * dt_s,
+        );
+
+        // 速度上限：跟车安全速度 与 「到达时刚好错开」 取小。
+        let rate = lateral_rate_mps(ego_speed_mps);
+        let need_m = (target - ego_offset).abs();
+        let need_s = need_m / rate;
+        for opponent in &opponents {
+            if opponent.long_m <= 0.0 || opponent.long_m > horizon {
+                continue;
+            }
+            if opponent.long_m < TRAFFIC_MIN_LONG_M {
+                // 并排且横向还重叠：没有超车方案时先把速度压到对方那样，别
+                // 顶上去；已经在绕（pass_side ≠ 0）就交给横向约束，不刹车。
+                if pass_side == 0.0 && (opponent.offset_m - ego_offset).abs() < TRAFFIC_MIN_LAT_M {
+                    speed_cap = speed_cap.min(opponent.speed_long_mps.max(0.0));
+                }
+                continue;
+            }
+            let gap = (opponent.long_m - TRAFFIC_MIN_LONG_M).max(0.0);
+            let closing = (ego_speed_mps - opponent.speed_long_mps).max(0.0);
+            let reach_s = if closing > 0.1 {
+                gap / closing
+            } else {
+                f32::INFINITY
+            };
+            // 到达它身边时它的横向位置（它可能正在横移）。
+            let other_offset = opponent.offset_m + opponent.speed_lat_mps * reach_s.min(3.0);
+            if (other_offset - ego_offset).abs() >= TRAFFIC_MIN_LAT_M {
+                continue;
+            }
+            // 已经决定从旁边过去：不再按「跟车距离」限速（那会把车钉死在
+            // 慢车后面，永远挪不过去），只受「到达时刚好错开」约束。
+            let follow = if pass_side != 0.0 {
+                f32::INFINITY
+            } else {
+                follow_speed_limit(
+                    opponent.speed_long_mps,
+                    gap,
+                    follow_decel_mps2,
+                    self.tuning.traffic_follow_gap_m,
+                )
+            };
+            let pass = if pass_side != 0.0 && need_s > 0.05 {
+                opponent.speed_long_mps.max(0.0) + gap / need_s
+            } else {
+                f32::INFINITY
+            };
+            speed_cap = speed_cap.min(follow).min(pass);
+        }
+
+        TrafficPlan {
+            offset_m: self.avoid_offset_m,
+            speed_cap: if speed_cap.is_finite() {
+                Some(speed_cap)
+            } else {
+                None
+            },
+        }
+    }
+
+    /// 没有交通（或不需要避让）时把横移慢慢收回 0。
+    fn relax_avoidance(&mut self, target: f32, ego_speed_mps: f32, dt_s: f32) {
+        self.avoid_latch_s = (self.avoid_latch_s - dt_s).max(0.0);
+        if self.avoid_latch_s <= 0.0 {
+            self.avoid_side = 0.0;
+        }
+        self.avoid_offset_m = approach_offset(
+            self.avoid_offset_m,
+            target,
+            lateral_rate_mps(ego_speed_mps) * dt_s,
+        );
+    }
+
+    /// 方向盘指令的速率限制（参考 Simplix `FilterSteerSpeed`）。
+    ///
+    /// 第一帧不限速：没有「上一帧」可比。`self.tuning.steer_rate` 为 0 时
+    /// 整条限制关闭（调试/对比用）。
+    fn rate_limit_steering(&mut self, target: f32, speed_mps: f32, dt_s: f32) -> f32 {
+        let Some(previous) = self.last_steering else {
+            self.last_steering = Some(target);
+            return target;
+        };
+        let limited = if self.tuning.steer_rate <= 0.0 {
+            target
+        } else {
+            let rate =
+                steer_rate_limit(speed_mps) * (self.tuning.steer_rate / STEER_RATE_LOW).max(0.0);
+            approach_offset(previous, target, rate * dt_s)
+        };
+        self.last_steering = Some(limited);
+        limited
+    }
+
+    /// 某个里程处的自标定横向包络系数。
+    fn envelope_at(&self, distance_m: f32) -> f32 {
+        if self.envelope.is_empty() || !distance_m.is_finite() {
+            return 1.0;
+        }
+        let last = self.envelope.len() - 1;
+        let index = ((distance_m.max(0.0) / ENVELOPE_BUCKET_M) as usize).min(last);
+        self.envelope[index]
+    }
+
+    /// 按位置学习横向包络：跑宽就下调当前段和前方一段，干净通过就慢慢回调。
+    ///
+    /// 这是整条 AI 里唯一「会学」的东西，而且学的是一个**标量**：这段路
+    /// 实际能用规划包络的百分之多少。它不看赛道名、不看圈速目标，只看
+    /// 轮胎与路面的真实反应，所以换车、换天气、换赛道都自动成立。
+    fn learn_envelope(&mut self, distance_m: f32, severity: f32, lateral_error_m: f32, dt_s: f32) {
+        if self.envelope.is_empty() || !distance_m.is_finite() {
+            return;
+        }
+        let last = self.envelope.len() - 1;
+        let bucket = ((distance_m.max(0.0) / ENVELOPE_BUCKET_M) as usize).min(last);
+        if severity > 0.02 {
+            let ahead = (ENVELOPE_LEARN_AHEAD_M / ENVELOPE_BUCKET_M) as usize;
+            let delta = ENVELOPE_DOWN_RATE * severity * dt_s;
+            let end = (bucket + ahead).min(last);
+            for factor in &mut self.envelope[bucket..=end] {
+                *factor = (*factor - delta).max(ENVELOPE_MIN);
+            }
+        } else if lateral_error_m.abs() < ENVELOPE_CLEAN_M {
+            let factor = &mut self.envelope[bucket];
+            *factor = (*factor + ENVELOPE_UP_RATE * dt_s).min(ENVELOPE_MAX);
+        }
+    }
+
+    /// 刹车自标定：踩满刹车仍然明显超速，就把规划的减速度学低一点。
+    fn learn_brake(&mut self, speed_mps: f32, target_speed_mps: f32, brake: f32, dt_s: f32) {
+        let overspeed = speed_mps > target_speed_mps * BRAKE_LEARN_OVERSPEED;
+        if overspeed && brake > BRAKE_LEARN_PEDAL {
+            self.brake_factor =
+                (self.brake_factor - BRAKE_FACTOR_DOWN_RATE * dt_s).max(BRAKE_FACTOR_MIN);
+        } else if !overspeed && brake <= 0.0 {
+            self.brake_factor = (self.brake_factor + BRAKE_FACTOR_UP_RATE * dt_s).min(1.0);
+        }
+    }
+
+    /// 自标定出来的横向包络与刹车系数，遥测/调试用。
+    pub fn calibration(&self) -> (f32, f32) {
+        let lowest = self
+            .envelope
+            .iter()
+            .copied()
+            .fold(ENVELOPE_MAX, |acc, value| acc.min(value));
+        (lowest, self.brake_factor)
+    }
+
+    /// 把整条线的自标定包络统一设成 `factor`（钳到 `0.55..=1.0`）。
+    ///
+    /// 默认从 [`ENVELOPE_START`] 起步、干净通过才慢慢长上去。要把「控制律
+    /// 能不能控住某个包络」和「自学得快不快」分开量时（例如定圆验收），先
+    /// 把它种到目标值，再让车跑。
+    pub fn seed_envelope(&mut self, factor: f32) {
+        let value = if factor.is_finite() {
+            factor.clamp(ENVELOPE_MIN, ENVELOPE_MAX)
+        } else {
+            ENVELOPE_MAX
+        };
+        self.envelope.fill(value);
+    }
+
+    /// 清掉跨帧滤波器状态。
+    ///
+    /// 脱困、早退（投影失败等）时调用：这些帧不参与正常控制律，下一帧
+    /// 不应该拿它们当「上一帧」去算横向误差速率和方向盘速率。
+    fn reset_filters(&mut self) {
+        self.last_lateral_error_m = None;
+        self.last_steering = None;
+    }
+
+    /// 脱困状态机（参考 Speed Dreams `TDriver::IsStuck/Unstuck`）。
+    ///
+    /// 两种触发：踩着油门却不动超过 2 s，或者车头与赛道方向夹角超过约 120°。
+    /// 触发后倒车 `RECOVERY_REVERSE_S` 秒并反打方向——倒车时方向打反，车头
+    /// 才会朝线转过去。起步前的静止不判卡死；一次脱困后有冷却时间。
+    fn recovery_input(
+        &mut self,
+        heading_error: f32,
+        speed_mps: f32,
+        dt_s: f32,
+    ) -> Option<DriveInput> {
+        self.elapsed_s += dt_s;
+        if speed_mps > RECOVERY_MOVED_MPS {
+            self.has_moved = true;
+        }
+        self.recovery_cooldown_s = (self.recovery_cooldown_s - dt_s).max(0.0);
+
+        if self.recovery_left_s > 0.0 {
+            self.recovery_left_s = (self.recovery_left_s - dt_s).max(0.0);
+            if self.recovery_left_s <= 0.0 {
+                self.recovery_cooldown_s = RECOVERY_COOLDOWN_S;
+            }
+            self.last_throttle = -RECOVERY_THROTTLE;
+            return Some(DriveInput {
+                throttle: -RECOVERY_THROTTLE,
+                // 倒车时方向打反：车尾往另一侧走，车头才朝线转。
+                steering: (-heading_error.signum() * RECOVERY_STEER).clamp(-1.0, 1.0),
+                brake: 0.0,
+                handbrake: false,
+                drs: false,
+                abs: false,
+                tc: false,
+                ers: ErsMode::Off,
+            });
+        }
+
+        let wrong_way =
+            heading_error.abs() > RECOVERY_WRONG_WAY_RAD && self.elapsed_s > RECOVERY_GRACE_S;
+        if wrong_way && speed_mps >= RECOVERY_STUCK_SPEED_MPS {
+            // 开反了但还在动：先刹停，再由下面的静止分支接管。
+            self.last_throttle = 0.0;
+            return Some(DriveInput {
+                throttle: 0.0,
+                steering: 0.0,
+                brake: 1.0,
+                handbrake: false,
+                drs: false,
+                abs: false,
+                tc: false,
+                ers: ErsMode::Off,
+            });
+        }
+
+        let may_recover = self.has_moved || self.elapsed_s > RECOVERY_NEVER_MOVED_S;
+        let not_moving =
+            speed_mps < RECOVERY_STUCK_SPEED_MPS && self.last_throttle > RECOVERY_STUCK_THROTTLE;
+        if may_recover && self.recovery_cooldown_s <= 0.0 && (not_moving || wrong_way) {
+            self.stuck_s += dt_s;
+        } else {
+            self.stuck_s = (self.stuck_s - dt_s).max(0.0);
+        }
+        if self.stuck_s >= RECOVERY_STUCK_S {
+            self.stuck_s = 0.0;
+            self.recovery_left_s = RECOVERY_REVERSE_S;
+            return self.recovery_input(heading_error, speed_mps, 0.0);
+        }
+        None
     }
 
     /// Authored width to either side of the line at a sample.
@@ -1132,14 +1913,30 @@ impl AiDriver {
     }
 }
 
-/// Speed to hold while queueing behind a car that cannot be passed.
-fn follow_speed(car: &AiTraffic, gap_m: f32, tuning: &AiDriverTuning) -> f32 {
-    let speed = car.speed_mps.max(0.0);
-    if gap_m < tuning.traffic_follow_gap_m {
-        speed.min(gap_m * 0.35).max(0.0)
+/// 跟车安全速度，m/s。
+///
+/// `gap` 是前后车之间的净距（已扣掉车长与余量）。净距大于跟车距离时按
+/// 「以 `decel` 减速刚好在跟车距离处落到对方速度」反推；小于跟车距离时按
+/// 比例继续压低，贴到 0 就不撞。
+fn follow_speed_limit(other_mps: f32, gap_m: f32, decel_mps2: f32, follow_gap_m: f32) -> f32 {
+    let other = other_mps.max(0.0);
+    let follow_gap = follow_gap_m.max(0.5);
+    if gap_m >= follow_gap {
+        (other * other + 2.0 * decel_mps2 * (gap_m - follow_gap)).sqrt()
     } else {
-        speed
+        other * (gap_m / follow_gap).clamp(0.0, 1.0)
     }
+}
+
+/// 让线/回线的最大横向速度，m/s：低速也能挪，高速不至于甩尾。
+fn lateral_rate_mps(speed_mps: f32) -> f32 {
+    (0.15 * speed_mps + 0.8).clamp(0.8, 4.0)
+}
+
+/// 朝目标挪一步，不超过 `max_step`。
+fn approach_offset(current: f32, target: f32, max_step: f32) -> f32 {
+    let step = max_step.max(0.0);
+    current + (target - current).clamp(-step, step)
 }
 
 fn sane(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
@@ -1255,24 +2052,27 @@ mod tests {
         assert!(input.steering.abs() < 1.0e-3, "{input:?}");
 
         // Right of the line: the car must steer left (positive input).
+        // 方向盘指令带速率上限（`steer_rate`），所以看几帧之后的稳态值，
+        // 而不是第一帧——第一帧只能挪 `rate × dt`。
         let right = VehicleSnapshot {
             reference_position: Vec3::new(-9.0, 0.35, 0.0),
             ..VehicleSnapshot::default()
         };
-        assert!(
-            driver.update(&right, &spec, tuning).steering > 0.0,
-            "right-of-line car should steer left"
-        );
+        let mut steering = 0.0;
+        for _ in 0..30 {
+            steering = driver.update(&right, &spec, tuning).steering;
+        }
+        assert!(steering > 0.0, "right-of-line car should steer left");
 
         // Left of the line: negative steering.
         let left = VehicleSnapshot {
             reference_position: Vec3::new(-11.0, 0.35, 0.0),
             ..VehicleSnapshot::default()
         };
-        assert!(
-            driver.update(&left, &spec, tuning).steering < 0.0,
-            "left-of-line car should steer right"
-        );
+        for _ in 0..30 {
+            steering = driver.update(&left, &spec, tuning).steering;
+        }
+        assert!(steering < 0.0, "left-of-line car should steer right");
     }
     /// 把一组物理帧点写成 AI spline（含统一的 extras）。
     fn spline_from_points(points: &[Vec3], speed: f32, normal_ac: Vec3) -> Vec<u8> {
@@ -1340,7 +2140,7 @@ mod tests {
             let low = lateral_limit_mps2(spec, 12.0);
             assert!(low <= ceiling + 1.0e-6, "{low} m/s² 超过了上限 {ceiling}");
         }
-        // 高下压力车保持 0.55 g 的历史包络，普通车用轮胎数据（上限 1.30 g）。
+        // 高下压力车保持 0.55 g 的历史包络，普通车用轮胎数据（上限 1.45 g）。
         assert!(lateral_base_limit_mps2(&racer) <= 9.81 * 0.55 + 1.0e-4);
         let mut gt3 = VehicleSpec::default();
         gt3.tyres.peak_friction = 1.668;
@@ -1351,7 +2151,14 @@ mod tests {
             "GT3 的基础横向极限应该按 μ 走：{}",
             lateral_base_limit_mps2(&gt3)
         );
-        assert!(lateral_base_limit_mps2(&gt3) <= 9.81 * 1.30 + 1.0e-4);
+        assert!(lateral_base_limit_mps2(&gt3) <= 9.81 * 1.45 + 1.0e-4);
+        // 份额 0.855 × μ 1.668 ≈ 1.43 g：实测这台车稳态能拉 1.35–1.43 g，
+        // 定圆上 AI 兑现 1.39–1.47 g（`assets/tests/ai_skidpad.rs`）。
+        assert!(
+            (lateral_base_limit_mps2(&gt3) / 9.81 - 1.43).abs() < 0.03,
+            "基础横向极限应该落在 1.43 g：{}",
+            lateral_base_limit_mps2(&gt3) / 9.81
+        );
         // 高速上赛车靠下压力拿到更多横向极限，且公路车永远拿不到。25 m/s
         // 时下压力还很小，要比 60 m/s 才能看出空气动力的差距。
         let road_fast = lateral_limit_mps2(&road, 60.0);
@@ -1386,10 +2193,14 @@ mod tests {
         // 110 的抓地只比 100 高 3%：包络已按车辆物理标定，再放大就会
         // 冲出赛道。110 的优势主要来自预瞄/反应/前馈等控制精度。
         assert!(alien.grip > pro.grip * 1.02, "{:?}", alien);
-        // 110 档额外提高配速，逼近人类圈速；100 档保持 1.0。
+        // 配速只在低难度用来压慢；100 及以上都是 1.0（见 `skill_profile` 注释：
+        // 以前那次 0.95 是为了绕开底盘刮路面被弹飞，根因修掉后不再需要）。
         assert!((pro.pace - 1.0).abs() < 1.0e-6, "{:?}", pro);
-        assert!(alien.pace > 1.2, "{:?}", alien);
+        assert!((alien.pace - pro.pace).abs() < 1.0e-6, "{:?}", alien);
         assert!(rookie.pace < pro.pace);
+        // 100 与 110 的规划余量相同：110 的优势在控制精度，不靠压薄余量。
+        assert!((alien.margin - pro.margin).abs() < 1.0e-6, "{:?}", alien);
+        assert!((pro.margin - 1.0).abs() < 1.0e-6, "{:?}", pro);
         // 贴线抖动只在低难度出现，100 完全消失。上限 2 m：再大就会让
         // 新手压到路肩被弹飞、卡在底盘上（实测 3 m 时 skill 0 整圈跑不完）。
         assert!(
@@ -1493,10 +2304,11 @@ mod tests {
                     ..AiDriverTuning::default()
                 },
             );
+            // 26 m/s：干地还没到满刹（否则干湿都饱和在 1.0，测不出差别）。
             let snapshot = VehicleSnapshot {
                 reference_position: Vec3::new(200.0, 0.35, 0.0),
-                forward_speed_mps: 30.0,
-                speed_mps: 30.0,
+                forward_speed_mps: 26.0,
+                speed_mps: 26.0,
                 ..VehicleSnapshot::default()
             };
             driver.update(&snapshot, &spec, tuning).brake
@@ -1637,19 +2449,28 @@ mod tests {
         let free = driver.update(&ego, &spec, tuning);
         assert!(free.steering.abs() < 1.0e-3, "{free:?}");
 
-        // A car dead on the line ahead: the driver must pick a side, and the
-        // wider right side (5.0 m vs 4.0 m authored) is the one it takes.
-        driver.set_traffic(&[AiTraffic::new(Vec3::new(0.0, 0.35, -12.0), 20.0)]);
-        let avoiding = driver.update(&ego, &spec, tuning);
+        // A car dead on the line 40 m ahead: the driver must pick a side, and
+        // the wider right side (5.0 m vs 4.0 m authored) is the one it takes.
+        // 横移带速率限制，所以要看几帧之后的转向，而不是第一帧。
+        driver.set_traffic(&[AiTraffic::new(Vec3::new(0.0, 0.35, -40.0), 20.0)]);
+        let mut avoiding = DriveInput::default();
+        for _ in 0..30 {
+            avoiding = driver.update(&ego, &spec, tuning);
+        }
         assert!(
             avoiding.steering < -0.01,
             "a car on the line should be avoided towards the right: {avoiding:?}"
         );
 
         // The same car sitting on the right half of the road forces a pass on
-        // the left instead.
-        driver.set_traffic(&[AiTraffic::new(Vec3::new(2.0, 0.35, -12.0), 20.0)]);
-        let other_side = driver.update(&ego, &spec, tuning);
+        // the left instead. 新司机：上一段的选边锁存不该带到这一段。
+        let mut other_driver =
+            AiDriver::new(AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap());
+        other_driver.set_traffic(&[AiTraffic::new(Vec3::new(2.0, 0.35, -40.0), 20.0)]);
+        let mut other_side = DriveInput::default();
+        for _ in 0..30 {
+            other_side = other_driver.update(&ego, &spec, tuning);
+        }
         assert!(
             other_side.steering > 0.01,
             "a right-side car should be avoided on the left: {other_side:?}"
@@ -1658,7 +2479,7 @@ mod tests {
 
     /// A slow car far ahead on a wide road.
     fn near_far() -> AiTraffic {
-        AiTraffic::new(Vec3::new(0.0, 0.35, -12.0), 4.0)
+        AiTraffic::new(Vec3::new(0.0, 0.35, -40.0), 4.0)
     }
 
     #[test]
@@ -1697,10 +2518,13 @@ mod tests {
         );
 
         // On a wide road the same slow car is passable, so the driver keeps
-        // its speed and heads for a side instead.
+        // its speed and heads for a side instead. 横移带速率限制，看几帧之后。
         let wide = AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap();
         let mut passable = AiDriver::new(wide).with_traffic(&[near_far()]);
-        let passing = passable.update(&fast, &spec, tuning);
+        let mut passing = DriveInput::default();
+        for _ in 0..30 {
+            passing = passable.update(&fast, &spec, tuning);
+        }
         assert!(
             passing.brake.abs() < 1.0e-6 && passing.throttle > 0.1,
             "a passable car should not slow the driver: {passing:?}"
@@ -1709,6 +2533,32 @@ mod tests {
             passing.steering < -0.01,
             "the driver should move aside to pass: {passing:?}"
         );
+    }
+
+    /// 跟车限速是「安全速度」而不是「前车速度」：60 m 外的一辆慢车不该让
+    /// 自车现在就刹到它的速度，但 20 m 外必须开始减速。
+    #[test]
+    fn follow_speed_is_a_safe_speed_not_the_other_car_speed() {
+        let spline = AiSpline::parse(&synthetic_straight(200, 10.0, 30.0, 0.4, 0.4)).unwrap();
+        let spec = VehicleSpec::default();
+        let tuning = VehicleTuning::default();
+        let fast = VehicleSnapshot {
+            reference_position: Vec3::new(0.0, 0.35, 0.0),
+            forward_speed_mps: 25.0,
+            ..VehicleSnapshot::default()
+        };
+        let brake_at = |distance: f32| {
+            let car = AiTraffic::new(Vec3::new(0.0, 0.35, -distance), 20.0);
+            let mut driver = AiDriver::new(spline.clone()).with_traffic(&[car]);
+            driver.update(&fast, &spec, tuning).brake
+        };
+        let far = brake_at(80.0);
+        let near = brake_at(25.0);
+        assert!(
+            near > far,
+            "a car 20 m ahead must cost more speed than one 60 m ahead: near {near:.2} vs far {far:.2}"
+        );
+        assert!(near > 0.1, "a car 20 m ahead must be braked for: {near:.2}");
     }
 
     #[test]
@@ -1731,6 +2581,7 @@ mod tests {
             .unwrap();
 
         let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
         let mut max_pass_offset_m = 0.0f32;
         for _ in 0..(240 * 8) {
             let other = world.snapshot(obstacle).unwrap();
@@ -1773,6 +2624,7 @@ mod tests {
     fn traffic_ahead_of_the_lookahead_is_ignored() {
         let spline = AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap();
         let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
         let spec = VehicleSpec::default();
         let tuning = VehicleTuning::default();
         let ego = VehicleSnapshot {
@@ -1803,6 +2655,7 @@ mod tests {
             )
             .unwrap();
         let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
 
         for _ in 0..720 {
             let input = {
@@ -1826,6 +2679,97 @@ mod tests {
             snapshot.forward_speed_mps > 3.0,
             "car did not accelerate: {snapshot:?}"
         );
+    }
+
+    /// 卡死脱困：动过一次之后踩着油门不动 2 s → 倒车（方向与航向误差反号）。
+    #[test]
+    fn a_car_that_cannot_move_reverses_to_free_itself() {
+        let spline = AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap();
+        let spec = VehicleSpec::default();
+        let tuning = VehicleTuning::default();
+        let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
+        let moving = VehicleSnapshot {
+            reference_position: Vec3::new(0.0, 0.35, 0.0),
+            forward_speed_mps: 10.0,
+            speed_mps: 10.0,
+            ..VehicleSnapshot::default()
+        };
+        driver.update(&moving, &spec, tuning);
+
+        let stuck = VehicleSnapshot {
+            reference_position: Vec3::new(0.0, 0.35, 0.0),
+            // 车头偏了约 30°：倒车时方向必须与航向误差反号。
+            orientation: glam::Quat::from_rotation_y(0.5),
+            ..VehicleSnapshot::default()
+        };
+        let mut reversed = None;
+        // 240 Hz 步进：4 s 仿真。
+        for _ in 0..(240 * 4) {
+            let input = driver.update(&stuck, &spec, tuning);
+            if input.throttle < 0.0 {
+                reversed = Some(input);
+                break;
+            }
+        }
+        let input = reversed.expect("a car that cannot move must start reversing");
+        assert!(driver.is_recovering());
+        assert!(input.brake.abs() < 1.0e-6, "{input:?}");
+        assert!(
+            input.steering.abs() > 0.1,
+            "reversing must steer against the heading error: {input:?}"
+        );
+    }
+
+    /// 起步前的静止不算卡死：没动过的车不会一上来就倒车。
+    #[test]
+    fn a_car_that_never_moved_is_not_treated_as_stuck() {
+        let spline = AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap();
+        let spec = VehicleSpec::default();
+        let tuning = VehicleTuning::default();
+        let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
+        let standing = VehicleSnapshot {
+            reference_position: Vec3::new(0.0, 0.35, 0.0),
+            ..VehicleSnapshot::default()
+        };
+        // 240 Hz 步进：3 s 仿真。
+        for _ in 0..(240 * 3) {
+            let input = driver.update(&standing, &spec, tuning);
+            assert!(input.throttle >= 0.0, "standing start must not reverse");
+        }
+        assert!(!driver.is_recovering());
+    }
+
+    /// 车头朝反方向且还在动：宽限期之后必须先刹停。
+    #[test]
+    fn a_car_facing_the_wrong_way_brakes() {
+        let spline = AiSpline::parse(&synthetic_straight_spline(200, 10.0, 30.0)).unwrap();
+        let spec = VehicleSpec::default();
+        let tuning = VehicleTuning::default();
+        let mut driver = AiDriver::new(spline);
+        driver.set_update_dt(1.0 / 240.0);
+        let moving = VehicleSnapshot {
+            reference_position: Vec3::new(0.0, 0.35, 0.0),
+            forward_speed_mps: 10.0,
+            speed_mps: 10.0,
+            ..VehicleSnapshot::default()
+        };
+        driver.update(&moving, &spec, tuning);
+
+        let backwards = VehicleSnapshot {
+            orientation: glam::Quat::from_rotation_y(std::f32::consts::PI),
+            ..moving
+        };
+        let mut braked = false;
+        // 240 Hz 步进：3 s 仿真。
+        for _ in 0..(240 * 3) {
+            if driver.update(&backwards, &spec, tuning).brake > 0.9 {
+                braked = true;
+                break;
+            }
+        }
+        assert!(braked, "a car driving the wrong way must be braked");
     }
 }
 /// QSS 诊断用的最高速（等于 `AiDriverTuning::default().max_speed_mps`）。

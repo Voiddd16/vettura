@@ -379,26 +379,11 @@ pub(crate) fn spec_from_car(root: &Path, data: &CarData) -> Result<VehicleSpec> 
         ..spec.tyres
     };
 
-    if let Some(chord) = aero.get_f32("WING_0", "CHORD")
-        && let Some(span) = aero.get_f32("WING_0", "SPAN")
-    {
-        spec.frontal_area_m2 = chord * span;
-    } else {
-        debug!(
-            car = %spec.name,
-            frontal_area_m2 = spec.frontal_area_m2,
-            "aero.ini WING_0 CHORD/SPAN missing, using default frontal area"
-        );
-    }
-    if let Some(cd) = aero.get_f32("WING_0", "CD_GAIN") {
-        spec.drag_coefficient = cd;
-    } else {
-        debug!(
-            car = %spec.name,
-            drag_coefficient = spec.drag_coefficient,
-            "aero.ini WING_0 CD_GAIN missing, using default drag coefficient"
-        );
-    }
+    // AC 的翼面模型里 CHORD/SPAN 已经是「面积」，`CL_GAIN`/`CD_GAIN` 是这些
+    // 曲面的开关乘子，真正的系数在 `LUT_AOA_CL`/`LUT_AOA_CD` 里。所以整车的
+    // `CdA`/`ClA` 都是绝对量，`apply_aero` 找到阻力表时按
+    // `frontal_area_m2 = 1.0` + `drag_coefficient = CdA` 存；没有数据就保留
+    // 默认的（default 面积, default Cd），不要凭空抹掉。
     apply_aero(&aero, data, &mut spec);
     apply_brakes(&brakes, &mut spec);
     apply_fuel(&car, &optional_ini(data, "fuel_cons.ini"), &mut spec, root);
@@ -473,41 +458,60 @@ fn optional_ini(data: &CarData, name: &str) -> Ini {
 fn apply_aero(aero: &Ini, data: &CarData, spec: &mut VehicleSpec) {
     let mut cl_area = 0.0f32;
     let mut cl_area_front = 0.0f32;
+    let mut cd_area = 0.0f32;
     let mut wings = 0usize;
     let mut per_wing: Vec<WingSpec> = Vec::new();
     for section in &aero.sections {
         let name = section.name.to_ascii_uppercase();
-        if !name.starts_with("WING_") || name == "WING_0" {
-            // WING_0 是车身阻力，不是翼面。
+        // WING_n 是翼面，FIN_n 是侧鳍，WING_0 是车身（只有阻力）。
+        if !name.starts_with("WING_") && !name.starts_with("FIN_") {
             continue;
         }
-        let Some(cl) = section.get_f32("CL_GAIN") else {
+        let area = section.get_f32("CHORD").unwrap_or(0.0).max(0.0)
+            * section.get_f32("SPAN").unwrap_or(0.0).max(0.0);
+        if area <= 0.0 {
             continue;
+        }
+        let angle = section.get_f32("ANGLE").unwrap_or(0.0);
+        // AC 的 `ANGLE` 是安装角（度），`LUT_AOA_*` 的横轴也是度。
+        let lookup = |key: &str| -> Option<f32> {
+            let mut points = lut_points(section, key, data);
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lut_at(&points, angle)
         };
-        if !cl.is_finite() || cl <= 0.0 {
-            continue;
+
+        // 升力：`Cl(AOA) × CL_GAIN × 面积`。`CL_GAIN` 是乘子（车身为 0），
+        // 不是升力系数本身——旧实现把它当系数用，等于「把翼面面积当 ClA」。
+        let cl_gain = section.get_f32("CL_GAIN").unwrap_or(0.0);
+        if cl_gain.is_finite() && cl_gain > 0.0 {
+            // 有 LUT 就是 `Cl(AOA) × CL_GAIN × 面积`；没有 LUT 的老式 mod
+            // 退回「CL_GAIN 本身就是系数」的历史行为，不要乘两次。
+            let contribution = match lookup("LUT_AOA_CL") {
+                Some(cl) => cl * cl_gain * area,
+                None => cl_gain * area,
+            };
+            if contribution.is_finite() && contribution != 0.0 {
+                per_wing.push(wing_from_section(section, cl_gain, data));
+                cl_area += contribution;
+                if wing_position_z(section) > 0.0 {
+                    cl_area_front += contribution;
+                }
+                wings += 1;
+            }
         }
-        let chord = section.get_f32("CHORD").unwrap_or(0.0).max(0.0);
-        let span = section.get_f32("SPAN").unwrap_or(0.0).max(0.0);
-        let contribution = cl * chord * span;
-        if contribution <= 0.0 {
-            continue;
+
+        // 阻力：同理，`Cd(AOA) × CD_GAIN × 面积`。车身（WING_0）的
+        // `wing_body_AOA_CD.lut` 就是整车的基础阻力，以前被整段忽略。
+        let cd_gain = section.get_f32("CD_GAIN").unwrap_or(0.0);
+        if cd_gain.is_finite() && cd_gain > 0.0 {
+            // 阻力必须有曲线：没有 `LUT_AOA_CD` 就不猜，免得把翼面面积当阻力。
+            if let Some(cd) = lookup("LUT_AOA_CD") {
+                let contribution = cd * cd_gain * area;
+                if contribution.is_finite() && contribution > 0.0 {
+                    cd_area += contribution;
+                }
+            }
         }
-        per_wing.push(wing_from_section(section, cl, data));
-        let z = section
-            .get("POSITION")
-            .and_then(|value| {
-                value
-                    .split(',')
-                    .nth(2)
-                    .and_then(|part| part.trim().parse::<f32>().ok())
-            })
-            .unwrap_or(0.0);
-        cl_area += contribution;
-        if z > 0.0 {
-            cl_area_front += contribution;
-        }
-        wings += 1;
     }
 
     // Hacky fallback: some mods keep every wing at zero gain, in which case
@@ -517,6 +521,18 @@ fn apply_aero(aero: &Ini, data: &CarData, spec: &mut VehicleSpec) {
         spec.aero.front_bias = (cl_area_front / cl_area).clamp(0.0, 1.0);
     } else {
         spec.aero.downforce_coeff = 0.0;
+    }
+    // 找到阻力表：`frontal_area_m2` 取 1，`drag_coefficient` 直接存 `CdA`（m²）。
+    // 运行期只取两者乘积，所以这个拆法不改变物理，只让数字有意义。
+    if cd_area > 1.0e-6 {
+        spec.frontal_area_m2 = 1.0;
+        spec.drag_coefficient = cd_area;
+    } else {
+        debug!(
+            car = %spec.name,
+            drag_coefficient = spec.drag_coefficient,
+            "aero.ini has no usable drag table, keeping default drag coefficient"
+        );
     }
 
     // Brackets have most of their ground-effect near the road, so the total
@@ -549,6 +565,61 @@ fn apply_aero(aero: &Ini, data: &CarData, spec: &mut VehicleSpec) {
     spec.aero.wings = per_wing;
 }
 
+/// 读取某个翼面的 LUT 折线，`(x, y)` 点集。
+///
+/// `data.lut(name)` 负责把 `.lut` 文件读成点（AC 的格式是 `x|y` 每行一个点）。
+fn lut_points(section: &IniSection, key: &str, data: &CarData) -> Vec<(f32, f32)> {
+    let Some(name) = section.get(key).map(unquote).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(lut) = data.lut(&name) else {
+        return Vec::new();
+    };
+    lut.points()
+        .iter()
+        .filter(|point| point.x.is_finite() && point.y.is_finite())
+        .map(|point| (point.x, point.y))
+        .collect()
+}
+
+/// 折线查表：两端夹住，中间线性插值。空表返回 `None`。
+fn lut_at(points: &[(f32, f32)], x: f32) -> Option<f32> {
+    let first = points.first()?;
+    let last = points.last()?;
+    if points.len() == 1 || x <= first.0 {
+        return Some(first.1);
+    }
+    if x >= last.0 {
+        return Some(last.1);
+    }
+    for window in points.windows(2) {
+        let (x0, y0) = window[0];
+        let (x1, y1) = window[1];
+        if x >= x0 && x <= x1 {
+            let span = x1 - x0;
+            if span.abs() <= 1.0e-6 {
+                return Some(y1);
+            }
+            let t = (x - x0) / span;
+            return Some(y0 + (y1 - y0) * t);
+        }
+    }
+    Some(last.1)
+}
+
+/// `POSITION` 的 z 分量（AC 帧 +Z 向前）：用来区分前翼与后翼。
+fn wing_position_z(section: &IniSection) -> f32 {
+    section
+        .get("POSITION")
+        .and_then(|value| {
+            value
+                .split(',')
+                .nth(2)
+                .and_then(|part| part.trim().parse::<f32>().ok())
+        })
+        .unwrap_or(0.0)
+}
+
 /// Build one [`WingSpec`] from an AC `[WING_n]` section.
 ///
 /// The four lookup tables are carried verbatim as `(x, y)` points: AC's
@@ -556,19 +627,7 @@ fn apply_aero(aero: &Ini, data: &CarData, spec: &mut VehicleSpec) {
 /// `LUT_GH_CL`/`LUT_GH_CD` scale them by the surface's ground height. That is
 /// the whole ground-effect and stall model, so it must not be flattened away.
 fn wing_from_section(section: &IniSection, cl_gain: f32, data: &CarData) -> WingSpec {
-    let points = |key: &str| -> Vec<(f32, f32)> {
-        let Some(name) = section.get(key).map(unquote).filter(|s| !s.is_empty()) else {
-            return Vec::new();
-        };
-        let Ok(lut) = data.lut(&name) else {
-            return Vec::new();
-        };
-        lut.points()
-            .iter()
-            .filter(|point| point.x.is_finite() && point.y.is_finite())
-            .map(|point| (point.x, point.y))
-            .collect()
-    };
+    let points = |key: &str| lut_points(section, key, data);
     WingSpec {
         chord_m: section.get_f32("CHORD").unwrap_or(0.0).max(0.0),
         span_m: section.get_f32("SPAN").unwrap_or(0.0).max(0.0),
