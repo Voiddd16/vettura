@@ -29,8 +29,10 @@ use crate::bank::{ParameterSheet, sheets_for_event};
 use crate::error::{AudioError, Result};
 use crate::manifest::SoundManifest;
 
-/// 车辆总线总音量：先给 limiter 留 4 dB headroom，避免多层叠加把 limiter 顶死。
-const MASTER_GAIN: f32 = 2.0;
+/// 车辆总线总音量。limiter 现在挂在 master（`-1 dB`），所以这里给的是"正常
+/// 驾驶时峰值离 ceiling 还有几 dB"的余量；2.0（+6 dB）会让拉转时全程顶着
+/// limiter（实测峰值恒为 -1.0 dBFS），降到 1.5（+3.5 dB）只在大瞬态触发。
+const MASTER_GAIN: f32 = 1.5;
 /// 下面这些是**分层配比**，不是采样自身增益。AC 的采样已经按角色做过电平，
 /// 这里只负责"引擎/风/胎/传动"之间的相对关系；绝对电平由 limiter 兜底。
 const GAIN_IDLE: f32 = 0.34;
@@ -60,9 +62,12 @@ const SHIFT_HOLD_FRAMES: u32 = 14;
 #[derive(Debug)]
 pub(super) struct FmodEngine {
     system: System,
-    /// 车辆总线：所有采样先挂到这里，再进 limiter。
+    /// 车辆总线：所有采样先挂到这里（带 2.0 倍增益），再进 master limiter。
     group: ChannelGroup,
+    /// 限幅器挂在 **master** 上：挂在车辆总线上会被 group 音量（×2.0 = +6 dB）
+    /// 抬回来，峰值直接顶到 0 dBFS（实测 992 拉转时整段削波）。
     limiter: Dsp,
+    master: ChannelGroup,
     manifest: Option<SoundManifest>,
     fallback: Option<FallbackAudio>,
     cache_dir: Option<PathBuf>,
@@ -337,7 +342,9 @@ impl FmodEngine {
             .map_err(fmod_error)?;
         group.set_volume(MASTER_GAIN).map_err(fmod_error)?;
 
-        // limiter 放在总线尾部：多层叠加削波由它兜住，而不是靠每层压低音量。
+        // limiter 挂 master：车辆总线带 ×2.0 增益，如果 limiter 挂在车辆总线上，
+        // group 音量会把限幅后的信号再抬 6 dB，峰值直接顶到满刻度。
+        let master = system.get_master_channel_group().map_err(fmod_error)?;
         let limiter = system
             .create_dsp_by_type(DspType::Limiter)
             .map_err(fmod_error)?;
@@ -347,7 +354,7 @@ impl FmodEngine {
         limiter
             .set_parameter_float(libfmod::ffi::FMOD_DSP_LIMITER_RELEASETIME, 80.0)
             .map_err(fmod_error)?;
-        group
+        master
             .add_dsp(libfmod::ffi::FMOD_CHANNELCONTROL_DSP_TAIL, limiter)
             .map_err(fmod_error)?;
 
@@ -355,6 +362,7 @@ impl FmodEngine {
             system,
             group,
             limiter,
+            master,
             manifest: None,
             fallback: None,
             cache_dir: None,
@@ -427,7 +435,7 @@ impl Drop for FmodEngine {
     fn drop(&mut self) {
         // 先停 channel（fallback 的 Drop），再释放总线和系统。
         self.fallback = None;
-        let _ = self.group.remove_dsp(self.limiter);
+        let _ = self.master.remove_dsp(self.limiter);
         let _ = self.limiter.release();
         let _ = self.group.release();
         let _ = self.system.close();

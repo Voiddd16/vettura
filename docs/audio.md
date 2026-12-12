@@ -83,7 +83,9 @@ Bank 字节 ──► fsb_chunks()            切出 bank 内所有 FSB5
   idle/on/off 三层 + 等功率 on/off 交叉。
 
 非引擎层（风/胎/打滑/涡轮/传动）仍按角色分增益（风 0.20、胎 0.22、打滑 0.55、
-传动 0.07……），总线 `MASTER_GAIN = 2.0`，末端 limiter ceiling **-1 dB**。
+传动 0.07……），车辆总线 `MASTER_GAIN = 1.5`（+3.5 dB）。limiter（ceiling **-1 dB**）
+挂在 **master channel group** 上而不是车辆总线：挂在车辆总线上时，group 音量会在
+限幅之后再把信号抬 6 dB，实测拉转整段顶到 0 dBFS 削波。
 一次性音效**暂停态起播**，设好 pitch/音量再放，回火不会"啪"一下。
 所有 `set_volume` / `set_pitch` 都**忽略单条失败**：声道被回收时不打断整帧。
 

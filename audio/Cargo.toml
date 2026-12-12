@@ -31,6 +31,10 @@ required-features = ["fmod"]
 name = "sample_render"
 required-features = ["fmod"]
 
+[[example]]
+name = "lap_probe"
+required-features = ["fmod"]
+
 [profile.dev]
 opt-level = 1
 

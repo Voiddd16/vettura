@@ -32,7 +32,8 @@ AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（�
   （不是 on/off 互斥交叉）；`upsh*`/`dwsh*` 是换挡过渡层，只在换挡窗口内响；
 - 同一 rpm 多层覆盖时等功率归一，再乘转速增益；车外视角有车尾麦就丢车头麦；
 - 录制转速：区间锚在 0 取上界，其余取中点；pitch 0.32–1.60；
-- 车辆总线 `ChannelGroup("vettura-car")` → `Limiter(-1 dB)`，总增益 2.0；
+- 采样 → 车辆总线 `ChannelGroup("vettura-car")`（×1.5）→ master 上的 `Limiter(-1 dB)`；
+  limiter 不能挂在车辆总线上（group 音量在限幅之后生效，会再抬 6 dB 直接削波）；
 - 一次性音效**暂停态起播**，设好参数再放；单条 channel 操作失败不打断整帧。
 
 没有事件参数表的老 bank 退回"按名字分三层 + on/off 交叉"，可用
