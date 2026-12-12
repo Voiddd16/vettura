@@ -65,6 +65,8 @@ const SHIFT_HOLD_FRAMES: u32 = 14;
 /// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
 /// 不该盖过转速声）。
 const TRANSITION_WEIGHT: f32 = 0.7;
+/// 超转上限：官方 `engine.ini` 的顶层采样写 `OUT=15000`，超转/断油回弹时声音不断。
+const OVER_REV_RPM: f32 = 15_000.0;
 /// 高转层（区间下界在 4000 rpm 以上）的录制转速取**下界**而不是中点。
 const HIGH_BAND_RPM: f32 = 4000.0;
 
@@ -1336,6 +1338,9 @@ fn build_engine_set(
     }
     kept.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.2.total_cmp(&right.2)));
 
+    // 官方 `engine.ini` 里顶层采样的 `OUT=15000`（红线两倍）：超转时声音不能断。
+    // bank 的 `PMLB` 只写到红线附近（992 是 9000），直接用就会在 9300 rpm 以上静音。
+    let bands_end = kept.iter().map(|(_, _, end)| *end).fold(0.0_f32, f32::max);
     let mut layers = Vec::new();
     for (sample, start, end) in kept {
         let subsound = sample.subsound;
@@ -1343,11 +1348,12 @@ fn build_engine_set(
             name: sample.name.clone(),
             channel: start_loop_channel(system, group, sample.sound)?,
             start_rpm: start,
-            end_rpm: (end).max(start + 1.0),
+            end_rpm: top_extension(end.max(start + 1.0), &bands_end),
             // 有 autopitch 根就用它（官方车全都有，值来自 FMOD 工程的
             // `AutopitchModulator.root`）；没有（992 这类 mod）才退回按区间推。
             root_rpm: sample
                 .bank_root
+                .or_else(|| root_rpm_from_name(&sample.name))
                 .unwrap_or_else(|| EngineLayer::root_rpm(start, end.max(start + 1.0))),
             throttle: throttle_sheet
                 .and_then(|sheet| {
@@ -1380,6 +1386,15 @@ fn build_engine_set(
 ///
 /// 这是全链路唯一保留的采样名判定：它们和普通层一样只挂在 `rpms` 表上，FEV 里
 /// 没有单独的开关字段（`BEFB` / `LCNT` 那层还没解出来）。解出来后删掉这里。
+/// 落在最上沿的层把区间外推到 `OVER_REV_RPM`，和官方 `OUT=15000` 一致。
+fn top_extension(end_rpm: f32, band_max: &f32) -> f32 {
+    if end_rpm >= *band_max - 1.0 && end_rpm < OVER_REV_RPM {
+        OVER_REV_RPM
+    } else {
+        end_rpm
+    }
+}
+
 /// 麦克风优先级：车尾近麦 0 > 车尾远麦 1 > 车头 2 > 没标位置 3。
 fn mic_rank(name: &str) -> u8 {
     let name = name.to_ascii_lowercase();
@@ -1393,6 +1408,31 @@ fn mic_rank(name: &str) -> u8 {
     } else {
         3
     }
+}
+
+/// 从采样名里抠录制转速：官方 bank 的引擎层名字直接写着它。
+///
+/// `ext_z4gt3_on_2500` / `fa01_on_4500` / `5531b` / `7570a_off` / `9326a` 都对，
+/// 而 `acc_rear_3`（一位数）、`upsh1`、`onthrottle` 不会误判 —— 只认 3–5 位、
+/// 且落在 700–15000 的数字段。
+fn root_rpm_from_name(name: &str) -> Option<f32> {
+    let name = name.to_ascii_lowercase();
+    let mut best = None;
+    let mut current = String::new();
+    for ch in name.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() {
+            current.push(ch);
+            continue;
+        }
+        if (3..=5).contains(&current.len())
+            && let Ok(value) = current.parse::<f32>()
+            && (700.0..=OVER_REV_RPM).contains(&value)
+        {
+            best = Some(value);
+        }
+        current.clear();
+    }
+    best
 }
 
 /// 去掉麦克风/视角/编号后剩下的"这是哪一次录音"。
@@ -1701,6 +1741,38 @@ mod tests {
         let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0);
         assert!((loud - TRANSITION_WEIGHT).abs() < 1e-4);
         assert!(quiet < loud * 0.35);
+    }
+
+    #[test]
+    fn roots_can_come_from_sample_names() {
+        // 官方 bank 把录制转速写进名字里。
+        assert_eq!(root_rpm_from_name("ext_z4gt3_on_2500"), Some(2500.0));
+        assert_eq!(root_rpm_from_name("fa01_on_4500"), Some(4500.0));
+        assert_eq!(root_rpm_from_name("5531b"), Some(5531.0));
+        assert_eq!(root_rpm_from_name("7570a_off"), Some(7570.0));
+        // 一位数编号、没有数字的名字不能误判。
+        assert_eq!(root_rpm_from_name("acc_rear_3"), None);
+        assert_eq!(root_rpm_from_name("upsh1"), None);
+        assert_eq!(root_rpm_from_name("onthrottle"), None);
+        assert_eq!(root_rpm_from_name("ext_z4gt3_idle"), None);
+    }
+
+    #[test]
+    fn top_layer_is_extended_past_redline() {
+        // 顶层（区间上沿就是全表最大值）外推到 15000，超转不断声。
+        assert_eq!(top_extension(9000.0, &9000.0), OVER_REV_RPM);
+        // 中间层不动。
+        assert_eq!(top_extension(7400.0, &9000.0), 7400.0);
+        // 已经写过 15000 的不再改。
+        assert_eq!(top_extension(16_000.0, &16_000.0), 16_000.0);
+
+        let acc = LayerGate {
+            start_rpm: 7000.0,
+            end_rpm: OVER_REV_RPM,
+            throttle: None,
+            direction: None,
+        };
+        assert!(layer_weight(acc, None, 0.0, 10_000.0, 1.0) > 0.0);
     }
 
     #[test]

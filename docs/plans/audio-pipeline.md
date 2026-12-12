@@ -76,6 +76,9 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 `PMLB` 条目指向 WAIB，WAIB 的第二段 GUID 又落不到 `WAV` 表 —— 所以现在拿不到
 "这条采样对应哪个根"。
 
+- [x] 名字兜底：采样名里带 3–5 位转速时直接用（官方 z4/FA01 的
+      `ext_z4gt3_on_2500` / `5531b` / `7570a_off`），`VETTURA_AUDIO_ROOTS=1` 可核对
+- [x] 顶层区间外推到 15000 rpm（官方 `engine.ini` 的 `OUT=15000`），超转不再静音
 - [ ] 解 `INST ↔ WAIB` 关联（候选：`PMLB` 条目顺序、`BEFB`/`GBSB`、INST 里的索引字段）
 - [ ] 关联打通后：`FsbSample::bank_root` 直接用 `INST@69`，启发式只做兜底
       （代码已就位，只等喂数据）
