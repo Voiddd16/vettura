@@ -1,5 +1,8 @@
 # 车模声浪集成
 
+> 分阶段方案与验收标准见 [`plans/audio-pipeline.md`](plans/audio-pipeline.md)。
+> 本文档只描述**当前实现**与格式事实。
+
 ## 结论先行：AC1 是 FMOD Studio，但只给车 bank 不够
 
 AC1 的音频运行时是 **FMOD Studio 1.08.12**（2014-06 官方公告改用 Studio；v1.9

@@ -24,6 +24,11 @@ AC1 用的是 **FMOD Studio 1.08.12**，`.bank` 是 Studio bank，容器是 `RIF
 | `examples/sample_render.rs` | 需要 SDK：把每条子采样渲染成 WAV，用来单听某一条或量基频 |
 | `error.rs` | `AudioError`（含 `NotLinked`） |
 
+## 路线图
+
+分阶段方案（P1 数据化 → P2 音高标定 → P3 空间化 → P4 可选 Studio backend）与
+验收阈值见 [`docs/plans/audio-pipeline.md`](../docs/plans/audio-pipeline.md)。
+
 ## 混音要点
 
 - **引擎层来自 bank 的事件参数表**（`PMLB` 表头 `0x20` 就是事件 GUID）：
