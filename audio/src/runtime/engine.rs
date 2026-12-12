@@ -238,6 +238,9 @@ struct FsbSample {
     subsound: usize,
     view: SampleView,
     reference_rpm: Option<f32>,
+    /// bank 自带的 autopitch 根（`INST@69`，单位 rpm）。官方车都有；没有的
+    /// mod 这里是 `None`，只能用区间推。
+    bank_root: Option<f32>,
     rpm_range: Option<(f32, f32)>,
     /// 采样时长（毫秒），分类时用来区分循环层与一次性音效。
     duration_ms: u32,
@@ -1263,6 +1266,7 @@ fn build_engine_sets(
             continue;
         };
         let sheets = sheets_for_event(bank_bytes, guid);
+
         sets.push(build_engine_set(system, group, samples, &sheets, event)?);
     }
     let int = sets.pop().unwrap_or_default();
@@ -1340,7 +1344,11 @@ fn build_engine_set(
             channel: start_loop_channel(system, group, sample.sound)?,
             start_rpm: start,
             end_rpm: (end).max(start + 1.0),
-            root_rpm: EngineLayer::root_rpm(start, end.max(start + 1.0)),
+            // 有 autopitch 根就用它（官方车全都有，值来自 FMOD 工程的
+            // `AutopitchModulator.root`）；没有（992 这类 mod）才退回按区间推。
+            root_rpm: sample
+                .bank_root
+                .unwrap_or_else(|| EngineLayer::root_rpm(start, end.max(start + 1.0))),
             throttle: throttle_sheet
                 .and_then(|sheet| {
                     sheet
@@ -1354,6 +1362,14 @@ fn build_engine_set(
         });
     }
 
+    // 诊断：`VETTURA_AUDIO_ROOTS=1` 打印每层的区间、录制转速与 7000 rpm 时的
+    // pitch，用来确认 autopitch 根有没有接上。
+    if std::env::var_os("VETTURA_AUDIO_ROOTS").is_some() {
+        for layer in &layers {
+            eprintln!("[roots] {:<18} {:5.0}..{:5.0} root={:6.0} pitch@7000={:.2}",
+                layer.name, layer.start_rpm, layer.end_rpm, layer.root_rpm, layer.pitch(7000.0));
+        }
+    }
     Ok(EngineSet {
         event: event.to_owned(),
         layers,
@@ -1538,13 +1554,14 @@ fn collect_fsb_samples(
                 .get_length(libfmod::ffi::FMOD_TIMEUNIT_MS)
                 .unwrap_or(0);
             let range = info.map(|entry| (entry.start_rpm, entry.end_rpm));
+            let bank_root = info.and_then(|entry| entry.root_rpm);
             samples.push(FsbSample {
                 view: sample_view(&lower),
                 // autopitch 根 > 区间中点 > 名字里的转速，依次降级。
-                reference_rpm: info
-                    .and_then(|entry| entry.root_rpm)
+                reference_rpm: bank_root
                     .or_else(|| range.map(|(start, end)| (start + end) * 0.5))
                     .or_else(|| reference_rpm(&lower)),
+                bank_root,
                 rpm_range: range,
                 duration_ms,
                 name,

@@ -622,6 +622,34 @@ mod sheet_tests {
 mod real_bank_tests {
     use super::*;
 
+    /// 官方 bank 与 992 mod 都带 `INST@69` 的 autopitch 根（值是 FMOD 工程里
+    /// `AutopitchModulator.root`，与官方 XML 对过：1500/2000/3250/…）。
+    #[test]
+    #[ignore = "needs .cache/ac and mods/trr_porsche_992_gt3r"]
+    fn real_banks_carry_autopitch_roots() {
+        let roots = |path: &str| -> Vec<f32> {
+            let bytes = std::fs::read(path).expect("bank");
+            // 只统计 INST 块里的 @69 字段：范围过滤掉 1.0（= 没有 autopitch）。
+            let mut found = Vec::new();
+            for chunk in riff_chunks(&bytes) {
+                if chunk.id == *b"INST" && chunk.payload.len() >= 73 {
+                    let root = f32::from_le_bytes(chunk.payload[69..73].try_into().unwrap());
+                    if (100.0..=30_000.0).contains(&root) {
+                        found.push(root);
+                    }
+                }
+            }
+            found
+        };
+        let mod_car = roots("../mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank");
+        assert!(mod_car.len() >= 8, "992 的 autopitch 根只有 {} 个", mod_car.len());
+        let official = roots("../.cache/ac/cars/bmw_z4_gt3/sfx/bmw_z4_gt3.bank");
+        assert!(official.len() >= 8, "官方 bank 的 autopitch 根只有 {} 个", official.len());
+        // 官方 z4 的根里应该有明确的整千转速（2500/3500/4000/5000…）。
+        assert!(official.iter().any(|rpm| (*rpm - 2500.0).abs() < 1.0));
+        assert!(official.iter().any(|rpm| (*rpm - 5000.0).abs() < 1.0));
+    }
+
     /// 本地的 Porsche 992 GT3 R 声音是 FEV（AC 用的旧格式）：没有 autopitch 根，
     /// 但 rpms 参数表给出了每层采样的区间。这个测试就是那条真实数据的回归。
     #[test]

@@ -37,14 +37,15 @@ form type，所以"看到 FEV 就说是 Designer"是错的。
 
 | 官方规定 | 我们的实现 |
 | --- | --- |
-| 每个采样由 `rpms` 参数触发，并挂**与自己录制转速对应的 autopitch** | 992 这个 bank 里**没有任何音高自动化**（89 组 `CTRL`/`CURV` 全是音量曲线），所以 pitch 只能自己算：`pitch = rpm / root_rpm`，`root_rpm` 按层类型取（见"混音规则"）。mod 缺失 autopitch 是这辆车高转发平的根因 |
+| 每个采样由 `rpms` 参数触发，并挂**与自己录制转速对应的 autopitch** | autopitch 根就在 `INST@69`。运行时优先用它（`FsbSample::bank_root`），拿不到才按区间推（见"混音规则"）。**目前还差 INST → WAIB → 子采样的关联没解开**：INST 载荷里没有任何 GUID，`PMLB` 条目指向的是 WAIB，而 WAIB 第二段 GUID 落不到 `WAV` 表上 —— 所以 992 和官方 z4 现在都还在走启发式，`VETTURA_AUDIO_ROOTS=1` 可以确认（打印出的 root 全是区间推出来的值） |
 | `rpms` 范围设成红线 rpm 的**两倍**，超转也还有声音 | 门控用 bank 里的实际区间，不做两倍外推；区间外靠 120–300 rpm 淡出兜住 |
 | load / coast 两条轨由 **throttle 音量曲线**交叉，不是互斥 | 一致：`engine_int` 的 `throttle` 表把 `onthrottle` 挂 0.2–1.0，`decel` 常驻 |
 | `gear_ext` / `gear_int` 的参数 **`state`：0 = 降挡，1 = 升挡** | 已改成直接读 `state` 表分池（`sheet_gear_pools`），不再按采样名猜方向 |
 | `[BACKFIRE] MINRPM=3500 MAXRPM=15000 MAXGAS=0.4 TRIGGERGAS=0.8`（`data/sounds.ini`） | 已改用这组官方默认值（原来写的是"油门 0.35 → 0.10 且 rpm>5000"，3500–5000 rpm 永不回火） |
 | 风噪音量由 **`air_pressure`** 驱动（AP<1 = 尾流），v1.9 重做 | 还没做：现在只看速度；要做得给 `VehicleParams` 加 `air_pressure` |
 | `engine_ext` 距离衰减 6 m → 350 m；track/free 相机整体 ×7（42 / 2450 m） | 还没做：我们是非空间化播放，只有一条总线 |
-| `[SKIDS] ENTRY_POINT=0.35`（按轮胎载荷）`MIX_VOLUME=0.7` | 用的是 slip 阈值（0.05–0.35），语义不同；载荷还没进 `VehicleParams` |
+| `[SKIDS] ENTRY_POINT`（按轮胎载荷）`MIX_VOLUME=0.7` `PITCH_BASE=0.43` `PITCH_GAIN=0.12` | 用的是 slip 阈值（0.05–0.35），语义不同；载荷还没进 `VehicleParams`。官方开发车实际是 `ENTRY_POINT=0.45` |
+| `CROSSFADE_RANGE=500`（层交叉宽度）、`OUT=15000`（顶层的上界=红线两倍）、`PEDAL_MIX GAMMA=0.5 / COAST_GAMMA=1.1` | 我们现在淡出 120–300、上界取 bank 区间、油门窗口线性。这是 `engine.ini` 的旧格式语义，但和 `PMLB` 的区间结构一致，可作为调参依据 |
 | 产品须署名 "FMOD" + "Firelight Technologies Pty Ltd." | 发行前要加进 credits，见 `docs/audio.md` 末节 |
 
 ## 版本与链接

@@ -68,7 +68,21 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 - [ ] 换挡"机械咔"与过渡层分轨：`gear_*` 一次性（193 ms 纯低频）与
       `upsh*`/`dwsh*` 层（5400–9000 换挡摩擦）各管一段，音量比例按实测对齐。
 
-### P2 音高标定（听感最大的一块）
+### P2 音高：先把 bank 自带的 autopitch 根接上（听感最大的一块）
+
+**已确认**：FMOD 工程的 `AutopitchModulator.root`（官方 XML）编译后落在 `INST` 块
+`@69` 的 f32，单位 rpm。官方 bank 与 992 mod 都有（992: 11 个，z4_gt3: 16 个）。
+**差一步**：`INST → WAIB → WAV → 子采样` 的关联。INST 载荷里没有任何 GUID 引用，
+`PMLB` 条目指向 WAIB，WAIB 的第二段 GUID 又落不到 `WAV` 表 —— 所以现在拿不到
+"这条采样对应哪个根"。
+
+- [ ] 解 `INST ↔ WAIB` 关联（候选：`PMLB` 条目顺序、`BEFB`/`GBSB`、INST 里的索引字段）
+- [ ] 关联打通后：`FsbSample::bank_root` 直接用 `INST@69`，启发式只做兜底
+      （代码已就位，只等喂数据）
+- [ ] 验收：`VETTURA_AUDIO_ROOTS=1` 打印的 root 不再等于区间推出来的值；
+      官方 z4 在 1000–8000 rpm 的基频比应正比于 rpm（现在 5000 以上开始偏）
+
+下面的标定工具只在"根确实缺失"时才需要：
 
 问题：`root_rpm` 只能按层类型估（区间上界 / 下界 / 中点），实测 7000 rpm 以上
 仍偏低 ~12%，因为 mod 没挂 autopitch。
