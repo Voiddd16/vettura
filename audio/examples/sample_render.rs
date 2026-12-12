@@ -62,8 +62,10 @@ fn main() {
     let _ = probe.release();
 
     for (index, (name, ms, range)) in meta.iter().enumerate() {
-        // 只渲染引擎/传动这类需要变调的长采样，一次性音效没必要。
-        if *ms < 500 {
+        // 默认只渲染引擎/传动这类需要变调的长采样；`VETTURA_RENDER_ALL=1`
+        // 连一次性音效（换挡咔、回火）一起渲染，排查短音色时用。
+        let render_all = std::env::var_os("VETTURA_RENDER_ALL").is_some();
+        if !render_all && *ms < 500 {
             continue;
         }
         let file = out_dir.join(format!("{index:02}_{}.wav", sanitize(name)));

@@ -29,7 +29,11 @@ AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树（�
   `engine_ext` / `engine_int` 各一套采样，`set_view()` 切换整套，不再按 `_ext`/`_int` 名字筛；
 - 覆盖权重按 rpm 区间算，**区间外**朝外淡出 120–300 rpm（朝内淡出会让交界处塌掉）；
 - `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 → 给油层随油门淡入、收油层常驻
-  （不是 on/off 互斥交叉）；`upsh*`/`dwsh*` 是换挡过渡层，只在换挡窗口内响；
+  （不是 on/off 互斥交叉）；
+- `upsh*`/`dwsh*` 是换挡过渡层：只在换挡窗口内、且**方向一致**时响
+  （升挡只响 `upsh*`，降挡只响 `dwsh*`）；过渡层是瞬态，不吃 rpm 区间；
+- **同一次录音的多麦克风副本只留一条**（`acc_rear_3` / `acc_rear_far3` / `acc_front`
+  区间相同）：两条一起播等于两个差几个百分点的基频同时响，听感是拍频 + 变薄；
 - 同一 rpm 多层覆盖时等功率归一，再乘转速增益；车外视角有车尾麦就丢车头麦；
 - 录制转速：区间锚在 0 取上界，其余取中点；pitch 0.32–1.60；
 - 采样 → 车辆总线 `ChannelGroup("vettura-car")`（×1.5）→ master 上的 `Limiter(-1 dB)`；

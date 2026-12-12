@@ -57,6 +57,9 @@ const ENGINE_PITCH_MIN: f32 = 0.32;
 const ENGINE_PITCH_MAX: f32 = 1.60;
 /// 换挡过渡层（`upsh*` / `dwsh*`）的发声窗口，按 60 Hz 帧计。
 const SHIFT_HOLD_FRAMES: u32 = 14;
+/// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
+/// 不该盖过转速声）。
+const TRANSITION_WEIGHT: f32 = 0.7;
 
 /// 真正的 FMOD 实现：只在 build.rs 找到本地 SDK 时编译。
 #[derive(Debug)]
@@ -112,6 +115,13 @@ impl Drop for LoopSample {
     }
 }
 
+/// 换挡方向：`upsh*` 只在上挡发声，`dwsh*` 只在下挡发声。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShiftDirection {
+    Up,
+    Down,
+}
+
 /// 一次性音效（换挡、回火）。
 #[derive(Debug, Clone, Copy)]
 struct OneShot {
@@ -133,12 +143,30 @@ struct EngineLayer {
     root_rpm: f32,
     /// `throttle` 参数表给的门控窗口；`None` = 整个 rpm 区间常驻。
     throttle: Option<(f32, f32)>,
-    /// 换挡过渡层（`upsh*` / `dwsh*`）：只在换挡窗口内发声。
-    transition: bool,
+    /// 换挡过渡层：`Some(方向)` 表示它只在**同方向**的换挡窗口内发声。
+    direction: Option<ShiftDirection>,
     position: SamplePosition,
 }
 
+/// 参与权重计算的字段（不含 channel），把纯函数和 FMOD 句柄解耦。
+#[derive(Debug, Clone, Copy)]
+struct LayerGate {
+    start_rpm: f32,
+    end_rpm: f32,
+    throttle: Option<(f32, f32)>,
+    direction: Option<ShiftDirection>,
+}
+
 impl EngineLayer {
+    fn gate(&self) -> LayerGate {
+        LayerGate {
+            start_rpm: self.start_rpm,
+            end_rpm: self.end_rpm,
+            throttle: self.throttle,
+            direction: self.direction,
+        }
+    }
+
     /// 变调倍数。FEV 的 `INST` 没有 autopitch 根，真正的 pitch 曲线在
     /// `CTRL`/`CURV` 里（还没解出来），所以录制转速只能从区间推：
     ///
@@ -257,6 +285,7 @@ struct FallbackAudio {
     shift_cooldown: u32,
     /// 换挡过渡层的发声窗口（帧）：`upsh*` / `dwsh*` 只在换挡瞬间响。
     shift_hold: u32,
+    shift_dir: Option<ShiftDirection>,
     last_throttle: f32,
     /// 平滑后的 rpm：物理起步时 rpm 会瞬跳，采样 pitch 跟着跳会发出"啾"声。
     last_rpm: Option<f32>,
@@ -657,6 +686,7 @@ impl FallbackAudio {
             last_gear: None,
             shift_cooldown: 0,
             shift_hold: 0,
+            shift_dir: None,
             last_throttle: 0.0,
             last_rpm: None,
         };
@@ -784,8 +814,13 @@ impl FallbackAudio {
             };
             self.play_one_shot(system, &sounds, ONE_SHOT_VOLUME, pitch, cockpit);
             self.shift_cooldown = 10;
-            // 换挡过渡层（`upsh*` / `dwsh*`）在这段时间里才允许发声。
+            // 换挡过渡层：只有和这次换挡**同方向**的层才会响。
             self.shift_hold = SHIFT_HOLD_FRAMES;
+            self.shift_dir = Some(if upshift {
+                ShiftDirection::Up
+            } else {
+                ShiftDirection::Down
+            });
         }
         self.last_gear = Some(params.gear);
         self.shift_hold = self.shift_hold.saturating_sub(1);
@@ -844,23 +879,18 @@ impl FallbackAudio {
             return;
         }
 
-        let shifting = self.shift_hold > 0;
+        // 换挡包络：换挡后 14 帧内线性衰减到 0。
+        // `None` = 不在换挡窗口里；`Some(方向)` = 正在这个方向的换挡窗口内。
+        let shift_phase = if self.shift_hold > 0 {
+            self.shift_dir
+        } else {
+            None
+        };
+        let envelope = (self.shift_hold as f32 / SHIFT_HOLD_FRAMES as f32).clamp(0.0, 1.0);
         let mut weights: Vec<f32> = active
             .layers
             .iter()
-            .map(|layer| {
-                let mut weight = coverage(layer.start_rpm, layer.end_rpm, rpm);
-                if weight <= 0.0 {
-                    return 0.0;
-                }
-                if let Some((low, high)) = layer.throttle {
-                    weight *= throttle_window(throttle, low, high);
-                }
-                if layer.transition && !shifting {
-                    return 0.0;
-                }
-                weight
-            })
+            .map(|layer| layer_weight(layer.gate(), shift_phase, envelope, rpm, throttle))
             .collect();
 
         // 车外视角同时有车头/车尾录音时只留车尾：两组不同位置的录音叠在一起
@@ -1168,17 +1198,41 @@ fn build_engine_set(
     }
     bands.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.2.total_cmp(&right.2)));
 
-    let mut layers = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    // 同名的两条录音只留第一条；同一次录音的多个麦克风副本（`acc_rear_3` /
+    // `acc_rear_far3` / `acc_front`，区间完全一样）也只留一条 —— 两条一起播是
+    // 两个只差几个百分点的基频同时响，听感是"拍频 + 变薄"，不是双倍的厚度。
+    let mut candidates: Vec<(&FsbSample, f32, f32)> = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
     for (subsound, start, end) in bands {
         let Some(sample) = samples.iter().find(|sample| sample.subsound == subsound) else {
             continue;
         };
-        // 同名的两条录音只留第一条：同一视角下同一段音色叠两遍只会变厚并互相
-        // 抵消，不是 AC 的设计意图。
-        if !seen.insert(sample.name.to_ascii_lowercase()) {
+        if !seen_names.insert(sample.name.to_ascii_lowercase()) {
             continue;
         }
+        candidates.push((sample, start, end));
+    }
+    // 先留"最近的那支麦克风"，再用它去吞掉同一次录音更窄的副本。
+    candidates.sort_by_key(|(sample, _, _)| mic_rank(&sample.name));
+    let mut kept: Vec<(&FsbSample, f32, f32)> = Vec::new();
+    for candidate in candidates {
+        let (_, start, end) = candidate;
+        let base = layer_base(&candidate.0.name);
+        let swallowed = kept.iter().any(|(other, other_start, other_end)| {
+            layer_base(&other.name) == base
+                && mic_rank(&other.name) <= mic_rank(&candidate.0.name)
+                && *other_start <= start
+                && *other_end >= end
+        });
+        if !swallowed {
+            kept.push(candidate);
+        }
+    }
+    kept.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.2.total_cmp(&right.2)));
+
+    let mut layers = Vec::new();
+    for (sample, start, end) in kept {
+        let subsound = sample.subsound;
         layers.push(EngineLayer {
             name: sample.name.clone(),
             channel: start_loop_channel(system, group, sample.sound)?,
@@ -1193,7 +1247,7 @@ fn build_engine_set(
                         .find(|entry| entry.subsound == subsound)
                         .map(|entry| (entry.start, entry.end))
                 }),
-            transition: is_shift_transition(&sample.name),
+            direction: shift_direction(&sample.name),
             position: sample_position(&sample.name.to_ascii_lowercase()),
         });
     }
@@ -1208,9 +1262,74 @@ fn build_engine_set(
 ///
 /// 这是全链路唯一保留的采样名判定：它们和普通层一样只挂在 `rpms` 表上，FEV 里
 /// 没有单独的开关字段（`BEFB` / `LCNT` 那层还没解出来）。解出来后删掉这里。
-fn is_shift_transition(name: &str) -> bool {
+/// 麦克风优先级：车尾近麦 0 > 车尾远麦 1 > 车头 2 > 没标位置 3。
+fn mic_rank(name: &str) -> u8 {
     let name = name.to_ascii_lowercase();
-    name.contains("upsh") || name.contains("dwsh")
+    let rear = name.contains("rear") || name.contains("back");
+    if rear && name.contains("far") {
+        1
+    } else if rear {
+        0
+    } else if name.contains("front") {
+        2
+    } else {
+        3
+    }
+}
+
+/// 去掉麦克风/视角/编号后剩下的"这是哪一次录音"。
+///
+/// `upsh_rear_far3` / `upsh_rear_3` / `upsh_front` 都归到 `upsh`；`decel_front1`
+/// 归到 `decel`。只在**同一个 base** 内部做副本合并，避免把
+/// `on_low`（1000–5000）和 `on_high`（4000–8000）这种真正不同的层误删。
+fn layer_base(name: &str) -> String {
+    let name = name.to_ascii_lowercase().replace("rear", "").replace("front", "");
+    let name = name.replace("back", "").replace("far", "");
+    name.split('_')
+        .filter(|part| !part.is_empty() && !part.chars().all(|c| c.is_ascii_digit()))
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn shift_direction(name: &str) -> Option<ShiftDirection> {
+    let name = name.to_ascii_lowercase();
+    if name.contains("upsh") {
+        Some(ShiftDirection::Up)
+    } else if name.contains("dwsh") {
+        Some(ShiftDirection::Down)
+    } else {
+        None
+    }
+}
+
+/// 单层在某个 rpm / 油门 / 换挡相位下的权重。
+///
+/// 过渡层（`upsh*` / `dwsh*`）是瞬态：它代表"正在换挡"这件事，不是一段稳态
+/// 音色，所以只认**方向 + 包络**，不吃 rpm 区间 —— `upsh*` 录的是 5200–7400
+/// 那一段，但 8600 升挡时同样要响。反方向的那条一条都不能响：之前升降挡不分
+/// 方向，升挡时放的全是 `dwsh*` 的换挡摩擦声，听起来像打滑。
+fn layer_weight(
+    gate: LayerGate,
+    shift_phase: Option<ShiftDirection>,
+    envelope: f32,
+    rpm: f32,
+    throttle: f32,
+) -> f32 {
+    if let Some(needed) = gate.direction {
+        return if shift_phase == Some(needed) {
+            TRANSITION_WEIGHT * envelope
+        } else {
+            0.0
+        };
+    }
+    let mut weight = coverage(gate.start_rpm, gate.end_rpm, rpm);
+    if weight <= 0.0 {
+        return 0.0;
+    }
+    if let Some((low, high)) = gate.throttle {
+        weight *= throttle_window(throttle, low, high);
+    }
+    weight
 }
 
 /// 区间覆盖率：区间内 1.0，**区间外**各 12%（至少 120 rpm）线性淡出。
@@ -1408,4 +1527,92 @@ fn synthetic_reference(idle_ref: f32, index: usize, total: usize, top: f32) -> f
 
 pub(super) fn fmod_error<E: std::fmt::Display>(error: E) -> AudioError {
     AudioError::Fmod(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steady(start: f32, end: f32) -> LayerGate {
+        LayerGate {
+            start_rpm: start,
+            end_rpm: end,
+            throttle: None,
+            direction: None,
+        }
+    }
+
+    fn transition(name: &str, start: f32, end: f32) -> LayerGate {
+        LayerGate {
+            start_rpm: start,
+            end_rpm: end,
+            throttle: None,
+            direction: shift_direction(name),
+        }
+    }
+
+    #[test]
+    fn upshift_only_opens_upsh_layers() {
+        let upsh = transition("upsh_rear_3", 5200.0, 7400.0);
+        let dwsh = transition("dwsh_rear", 5200.0, 7400.0);
+        // 升挡瞬间：8600 rpm，远高于 upsh 层的区间上界，仍然要响；
+        // 反方向的 dwsh 一条都不能响（之前这里错放了降挡摩擦声）。
+        assert!(layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0) > 0.0);
+        assert_eq!(layer_weight(dwsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn downshift_only_opens_dwsh_layers() {
+        let upsh = transition("upsh_rear_3", 5200.0, 7400.0);
+        let dwsh = transition("dwsh_rear", 5200.0, 7400.0);
+        assert!(layer_weight(dwsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0) > 0.0);
+        assert_eq!(layer_weight(upsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn transition_layers_are_silent_outside_the_shift_window() {
+        let upsh = transition("upsh1", 5200.0, 7400.0);
+        assert_eq!(layer_weight(upsh, None, 0.0, 6300.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn transition_envelope_decays() {
+        let upsh = transition("upsh_front", 5200.0, 7400.0);
+        let loud = layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 6300.0, 1.0);
+        let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0);
+        assert!((loud - TRANSITION_WEIGHT).abs() < 1e-4);
+        assert!(quiet < loud * 0.35);
+    }
+
+    #[test]
+    fn mic_copies_of_one_take_share_a_base() {
+        // 同一次录音的三支话筒：base 都是 `acc`，靠 mic_rank 排序。
+        assert_eq!(layer_base("acc_rear_far3"), "acc");
+        assert_eq!(layer_base("acc_rear_3"), "acc");
+        assert_eq!(layer_base("acc_front"), "acc");
+        assert!(mic_rank("acc_rear_3") < mic_rank("acc_rear_far3"));
+        assert!(mic_rank("acc_rear_far3") < mic_rank("acc_front"));
+        // 换挡层同理。
+        assert_eq!(layer_base("upsh_rear_far3"), "upsh");
+        assert_eq!(layer_base("upsh1"), "upsh1");
+        // 真正不同的层不能被归到一起。
+        assert_ne!(layer_base("decel_rear"), layer_base("onthrottle"));
+        assert_ne!(layer_base("decel"), layer_base("acc1"));
+    }
+
+    #[test]
+    fn steady_layers_still_respect_rpm_and_throttle_windows() {
+        let acc = steady(7000.0, 9000.0);
+        assert!(layer_weight(acc, None, 0.0, 8000.0, 1.0) > 0.0);
+        assert_eq!(layer_weight(acc, None, 0.0, 6000.0, 1.0), 0.0);
+
+        let gated = LayerGate {
+            start_rpm: 1000.0,
+            end_rpm: 9000.0,
+            throttle: Some((0.2, 1.0)),
+            ..steady(1000.0, 9000.0)
+        };
+        assert_eq!(layer_weight(gated, None, 0.0, 5000.0, 0.0), 0.0);
+        assert!(layer_weight(gated, None, 0.0, 5000.0, 0.8) > 0.0);
+    }
 }
