@@ -9,6 +9,13 @@
 //!
 //! 脚本：怠速 → 弹离合起步 → 1…6 挡各拉到 8600 → 松油（回火）→ 连续降挡 →
 //! 滑行回怠速。每个换挡点都会触发换挡一次性音效和过渡层（`upsh*` / `dwsh*`）。
+//!
+//! 第四个参数是**机位**：
+//!
+//! - `cockpit`（默认，配 `int`）：听者 = 车，距离 0；
+//! - `chase`：追车机位，车后 8 m、高 2.2 m，距离基本恒定；
+//! - `trackside`：赛道边固定机位，车按 120 km/h 的平均速度开过去；
+//! - `flyby`：车从 320 m 外直冲过原点，纯衰减演示。
 use std::time::Duration;
 
 use vettura_audio::{AudioEngine, VehicleParams};
@@ -91,8 +98,22 @@ fn main() {
         .expect("用法: lap_probe <car dir> <out.wav> [ext|int]");
     let out = std::env::args().nth(2).expect("用法: lap_probe <car dir> <out.wav>");
     let cockpit = std::env::args().nth(3).is_some_and(|view| view == "int");
-    // 第四个参数 `flyby`：车沿 -Z 从 320 m 外开过听者（原点），用来听距离衰减。
-    let flyby = std::env::args().nth(4).is_some_and(|mode| mode == "flyby");
+    let camera = std::env::args().nth(4).unwrap_or_else(|| "cockpit".to_owned());
+
+    // 整圈走行距离：按脚本里的速度积分，固定机位要放在圈中间。
+    let mut lap_m = 0.0_f32;
+    for segment in script() {
+        for frame in 0..segment.frames {
+            let t = if segment.frames <= 1 {
+                1.0
+            } else {
+                frame as f32 / (segment.frames - 1) as f32
+            };
+            lap_m += (segment.speed.0 + (segment.speed.1 - segment.speed.0) * t) / 3.6 / HZ as f32;
+        }
+    }
+    // 固定机位：赛道边 12 m、高 3 m，放在 55% 圈程处（车在那里经过）。
+    let trackside = [12.0_f32, 3.0, -lap_m * 0.55];
 
     // SAFETY: 单线程诊断程序，启动 FMOD 前设置输出。
     unsafe { std::env::set_var("VETTURA_AUDIO_WAV", &out) };
@@ -107,8 +128,8 @@ fn main() {
     println!("loaded car: {:?}", engine.load_car(&car));
     engine.set_view(cockpit);
 
-    // 飞越演示：车从 +320 m 驶来、越过原点再开走。
-    let mut car_z = 320.0_f32;
+    // `flyby` 从 +320 m 驶来；其余机位从 0 起步沿 -Z 走完整圈。
+    let mut car_z = if camera == "flyby" { 320.0 } else { 0.0 };
     let mut total = 0usize;
     for segment in script() {
         for frame in 0..segment.frames {
@@ -118,15 +139,27 @@ fn main() {
                 frame as f32 / (segment.frames - 1) as f32
             };
             let lerp = |(from, to): (f32, f32)| from + (to - from) * t;
-            if flyby {
-                // 300 km/h ≈ 83 m/s；按 60 Hz 帧推进。
-                car_z -= lerp(segment.speed) / 3.6 / HZ as f32;
-                engine.set_spatial(vettura_audio::SpatialState {
-                    car_position: [0.0, 0.0, car_z],
-                    listener_position: [0.0, 0.0, 0.0],
-                    distance_scale: 1.0,
-                });
+            // 车沿 -Z 前进；每帧按当前速度推进（60 Hz）。
+            let speed_mps = lerp(segment.speed) / 3.6;
+            if camera == "flyby" {
+                car_z -= speed_mps / HZ as f32;
+            } else if camera == "chase" || camera == "trackside" {
+                car_z -= speed_mps / HZ as f32;
             }
+            let car_position = [0.0, 0.5, car_z];
+            let listener = match camera.as_str() {
+                // 追车：车后 8 m、高 2.2 m（和游戏里的追车机位接近）。
+                "chase" => [0.0, 2.2, car_z + 8.0],
+                "trackside" => trackside,
+                "flyby" => [0.0, 0.0, 0.0],
+                // 座舱 / 默认：听者贴着车。
+                _ => car_position,
+            };
+            engine.set_spatial(vettura_audio::SpatialState {
+                car_position,
+                listener_position: listener,
+                distance_scale: 1.0,
+            });
             engine.set_vehicle_state(VehicleParams {
                 rpm: lerp(segment.rpm),
                 throttle: lerp(segment.throttle),
