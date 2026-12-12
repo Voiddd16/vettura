@@ -18,7 +18,8 @@
 | --- | --- |
 | AC1 的运行时是 **FMOD Studio 1.08.12** | 2014-06 官方公告 + v1.9 changelog |
 | 车 `.bank` 是 **Studio bank**，容器 `RIFF …. FEV ` | 实测 992：`FMT=0x50`、`LIST/BNKI`、`SNDH`、`SND`(148 MB, 1 份 FSB5) |
-| 缺 `common.bank` / `common.strings.bank` 时 Studio 播不响 | 实测 `getBusCount()==0`，`start()` 后 `invalid handle (30)` |
+| `common.bank` / `common.strings.bank` **随游戏本体安装**，在 `<AC 安装>/content/sfx/`；mod 只带自己那一份 `<car>.bank` + `GUIDs.txt` | `content\sfx\GUIDs.txt` 是原厂车的主表（~72 KB），mod 各带一份；社区替换 bank 的 mod 也直接覆盖这两个文件 |
+| 缺 `common.bank` / `common.strings.bank` 时 Studio 播不响 | 实测车 bank `getBusCount()==0`，`start()` 后 `invalid handle (30)`；master bus 与路径表在 common 里（推断，基于 bus 数为 0） |
 | 事件 ↔ 采样由 `PMLB` 给出：`0x00` 参数、`0x20` 事件 GUID、`0x34` 起「乐器 + 区间」 | `audio/src/bank.rs`，真车测试断言 `engine_ext` 18 槽 / `engine_int` 7 槽 |
 | `gear_*` 的 `state`：**0 = 降挡，1 = 升挡** | 官方 Audio Pipeline 1.9 + bank 里 0–0.5 / 0.5–1.0 两段 |
 | 992 这个 bank **没有任何音高自动化**（89 组 `CTRL`/`CURV` 全是音量） | 实测；autopitch 缺失属 mod 数据缺口 |
@@ -29,7 +30,7 @@
 
 | | **A. 自建 Core 混音**（默认） | **B. 官方 Studio 事件**（可选） |
 | --- | --- | --- |
-| 依赖 | 只要车 bank | 还要玩家 AC 安装的 `common.bank` + `common.strings.bank` |
+| 依赖 | 只要车 bank（mod 自带） | 还要**本体安装**里的 `content/sfx/common.bank` + `common.strings.bank` |
 | 保真度 | 我们按 `PMLB` 重建；autopitch 要自己算 | 官方混音树 + 事件自动化，autopitch 有就生效 |
 | 可控性 | 全在我们手里，可 headless 测 | 黑盒，参数语义靠文档 |
 | 风险 | 混音模型与 AC 有偏差 | EULA、路径探测、Kunos 版本差异 |
@@ -98,7 +99,10 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 
 ### P4 可选：官方 Studio 事件 backend（实验）
 
-- [ ] 探测 AC 安装（`assettocorsa/content/sfx/common.bank` + `common.strings.bank`）；
+- [ ] 探测 AC 安装（找 `content/sfx/common.bank` + `common.strings.bank`；Steam 库多盘、
+      非 Steam 版都要覆盖），找不到就整个 backend 不可用；
+- [ ] 注意：这两个文件是**本体资产**，只能读玩家本机的，不能随包分发；
+      kerb / grass / sand 等**全局事件**也在这个 bank 里，P4 顺带能补上路面音；
 - [ ] 加载三个 bank → `getEventByID(GUIDs.txt 的 GUID)` → `setParameterValue`；
 - [ ] 开关 `VETTURA_AUDIO_BACKEND`，默认 `core`，失败自动回退 core 并报原因；
 - [ ] 只在有 AC 安装的机器上跑，CI 不覆盖；不分发任何 Kunos 文件。
