@@ -101,8 +101,10 @@ pub fn apply(
     // 屏幕空间折射的物理参数；开启 StandardMaterial3D 折射会按视角偏移
     // 已渲染的背景，在座舱里表现为窗外景物与固定窗框错位。
     if params.glass {
-        godot_material.set_metallic(0.0);
-        godot_material.set_roughness(params.roughness.min(0.12));
+        // 玻璃要有反射才像玻璃：metallic 借 ReflectionProbe/天空的 cubemap
+        // 出一层环境色，否则 30~55% 的半透明只是一层灰纱。
+        godot_material.set_metallic(0.35);
+        godot_material.set_roughness(params.roughness.min(0.10));
     }
 
     // 法线贴图。

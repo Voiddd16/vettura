@@ -356,7 +356,12 @@ impl MaterialParams {
 /// `ksOpacity`，Diffuse 贴图 alpha 存的也不是透明度，所以默认被当成完全
 /// 不透明——从座舱里看出去就是一整块黑板。给它们一个固定的低 alpha，
 /// 既让挡风玻璃透光，又不受贴图 alpha 内容影响。
-const GLASS_OPACITY: f32 = 0.30;
+/// 车窗/挡风玻璃的不透明度。
+///
+/// 0.30 是“几乎全透明”：座舱里的防滚架、座椅从外面看得一清二楚，读起来像
+/// “车壳没渲染”。AC 的玻璃是有色的（`ksWindscreen` 带 fresnel 反射），
+/// 这里提到 0.55 再配合材质分支里的 metallic，玻璃才有“面”。
+const GLASS_OPACITY: f32 = 0.55;
 
 /// 是否为车窗/挡风玻璃材质。
 ///
