@@ -1,7 +1,9 @@
 // 湿路面：单一 global `wetness` 驱动的 PBR 地面材质。
 //
 // 参考 CSP RainFX 的三类表面语义（SOAKING / SMOOTH / ROUGH）：
-// - 沥青/混凝土走 SOAKING：albedo 平方变暗，roughness 降到水膜区间；
+// - 沥青/混凝土走 SOAKING：albedo 压暗（乘 0.68，不平方——自带 `*_wet`
+//   材质的赛道贴图本来就是湿的暗灰，平方会把路面压成纯黑）、roughness 降到
+//   水膜区间，接住 SSR/天空反射；
 // - 白线/黄线同样接收 wetness，避免雨天仍纯白；
 // - 草的 ROUGH 由 grass_blade.gdshader 自己处理，不在这里。
 //
@@ -37,14 +39,16 @@ void fragment() {
 	mask = smoothstep(0.30, 0.78, mask);
 	float w = clamp(wetness * mix(0.55, 1.0, mask), 0.0, 1.0);
 
-	// CSP SOAKING：湿沥青不是简单乘 0.8，而是反照率整体压暗（平方项）。
-	vec3 wet_albedo = albedo * albedo;
-	// 白/黄线的 albedo 接近 1，平方后仍是 1；额外按亮度压一档，保证
-	// 雨天标线不会保持纯白。暗沥青不受影响。
+	// CSP SOAKING：湿沥青整体压暗，但**不能平方**。自带 `*_wet` 材质的赛道
+	// （Daytona / Nordschleife 这类）贴图本身已经是湿的暗灰，线性值只有 0.04~0.06，
+	// 平方后掉到 0.002，路面直接黑成一块——湿反光反而没了。这里用乘数压暗，
+	// 并且给一个下限，保证水膜还能接住天空/SSR 的反射。
+	vec3 wet_albedo = max(albedo * 0.68, vec3(0.008));
+	// 白/黄线的 albedo 接近 1，压一档保证雨天标线不会保持纯白。暗沥青不受影响。
 	float peak = max(albedo.r, max(albedo.g, albedo.b));
 	float bright = smoothstep(0.55, 0.95, peak);
 	ALBEDO = mix(albedo, wet_albedo, smoothstep(0.05, 0.90, w));
-	ALBEDO *= mix(1.0, mix(1.0, 0.55, bright), smoothstep(0.05, 0.85, w));
+	ALBEDO *= mix(1.0, mix(1.0, 0.72, bright), smoothstep(0.05, 0.85, w));
 
 	// 水膜把微观法线压平；积水区几乎镜面。
 	vec3 n = texture(normal_texture, uv).rgb;

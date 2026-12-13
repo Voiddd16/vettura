@@ -391,6 +391,22 @@ impl WorldBody {
             .unwrap_or_default()
     }
 
+    /// 听者与车之间被赛道/护栏/别的车挡住的程度：`0` = 通视，`1` = 完全挡住。
+    ///
+    /// 走 Jolt 射线（`World::occlusion_between`），并排除这辆车自己的碰撞体——
+    /// 射线终点就在车身里，不排除的话永远"被挡住"。
+    #[func]
+    pub fn occlusion(&self, from: Vector3, to: Vector3, vehicle: Gd<VehicleBody>) -> f32 {
+        let Some(world) = self.world.as_ref() else {
+            return 0.0;
+        };
+        let ignore = vehicle.bind().handle();
+        match world.occlusion_between([from.x, from.y, from.z], [to.x, to.y, to.z], ignore) {
+            Some(fraction) if fraction < 0.98 => 1.0,
+            _ => 0.0,
+        }
+    }
+
     /// Jolt 世界里已安装的静态物体数量（赛道放进去后通常为 1）。
     #[func]
     pub fn track_object_count(&self) -> i64 {
@@ -1929,6 +1945,16 @@ impl WorldBody {
 
         let mut body = VehicleBody::new_alloc();
         body.bind_mut().set_static_wheel_load_n(static_wheel_load_n);
+        // 车底假阴影尺寸与 LOD 切换距离都在车的 data 里（可能是 data.acd），
+        // 生成时读一次存进节点，GDScript 侧不必再碰 ACD。
+        let shadow = car.bind().ambient_shadow_size();
+        let cockpit_hr = car.bind().cockpit_hr_distance();
+        let driver_hr = car.bind().driver_hr_distance();
+        body.bind_mut().set_car_distances(
+            Vector2::new(shadow.0, shadow.1),
+            cockpit_hr,
+            driver_hr,
+        );
         body.set_position(Vector3::new(
             pose.position.x,
             pose.position.y,

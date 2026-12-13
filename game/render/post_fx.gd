@@ -46,6 +46,14 @@ var _screen_size := Vector2(1280.0, 720.0)
 var _enabled := true
 var _preset := "subtle"
 var _is_mobile := false
+## 廉价档：只做暗角、不读屏幕纹理。移动端一直用它；桌面在**超大窗口**上也退到它。
+## 整屏后处理的开销只跟窗口像素走（不跟 3D 的 `scaling_3d_scale` 走）：实测
+## 2880×1800（5.2 MP）上这一层约 2.2~3.4 ms，换成廉价档约 0.9 ms。
+## 4K（8.3 MP）仍保留完整档（它还要靠锐化补偿 3D 上采样），
+## 5K/6K（14~20 MP）整屏 pass 会到 8~12 ms，才退到只做暗角。
+## `VETTURA_POST_FX_MAX_PIXELS` 可覆盖阈值（0 = 永不降档，截图/AB 用）。
+const CHEAP_MAX_PIXELS := 12_000_000
+var _cheap := false
 var _performance := false
 ## MetalFX Temporal / FSR2 这类时域上采样会让输出略软；Apple MetalFX 示例用
 ## 负 mipmap bias 解决，这里再补一档轻锐化。状态变化时才重设 uniform。
@@ -59,6 +67,7 @@ func _ready() -> void:
 		return
 	_is_mobile = OS.get_name() == "Android" or OS.get_name() == "iOS" \
 		or RenderingServer.get_current_rendering_method() == "mobile"
+	_cheap = _is_mobile or _pixels_over_budget()
 	if not _wanted():
 		return
 	_build()
@@ -67,7 +76,7 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _is_mobile or _material == null:
+	if _cheap or _material == null:
 		return
 	_refresh_upscaler_sharpen()
 	var viewport := get_viewport()
@@ -121,7 +130,7 @@ func _build() -> void:
 	_rect.color = Color(1.0, 1.0, 1.0, 1.0)
 	_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_material = ShaderMaterial.new()
-	_material.shader = MOBILE_SHADER if _is_mobile else SHADER
+	_material.shader = MOBILE_SHADER if _cheap else SHADER
 	_rect.material = _material
 	_layer.add_child(_rect)
 
@@ -138,6 +147,7 @@ func _on_viewport_size_changed() -> void:
 	var viewport := get_viewport()
 	if viewport == null:
 		return
+	_refresh_cheap_tier()
 	_viewport_size = viewport.get_visible_rect().size
 	var tex := viewport.get_texture().get_size()
 	if tex.x > 0.0 and tex.y > 0.0:
@@ -148,11 +158,37 @@ func _on_viewport_size_changed() -> void:
 func _push_viewport() -> void:
 	if _material == null:
 		return
-	if _is_mobile:
+	if _cheap:
 		_material.set_shader_parameter(
 			"aspect", _viewport_size.x / maxf(_viewport_size.y, 1.0))
 	else:
 		_material.set_shader_parameter("viewport_size", _screen_size)
+
+
+## 窗口像素是否超过整屏后处理的预算（见 `CHEAP_MAX_PIXELS`）。
+func _pixels_over_budget() -> bool:
+	var cap := float(CHEAP_MAX_PIXELS)
+	var override := OS.get_environment("VETTURA_POST_FX_MAX_PIXELS")
+	if not override.is_empty():
+		cap = float(override)
+	if cap <= 0.0:
+		return false
+	var size := DisplayServer.window_get_size()
+	return float(size.x) * float(size.y) > cap
+
+
+## 窗口尺寸跨过阈值（例如切成 4K 全屏）时换 shader；只在状态真的变了时动。
+func _refresh_cheap_tier() -> void:
+	if _material == null:
+		return
+	var cheap := _is_mobile or _pixels_over_budget()
+	if cheap == _cheap:
+		return
+	_cheap = cheap
+	_material.shader = MOBILE_SHADER if _cheap else SHADER
+	_apply_preset(_preset)
+	print("[post-fx] 窗口超过整屏后处理预算，切到廉价暗角层" if _cheap \
+		else "[post-fx] 窗口回到预算内，恢复完整后处理")
 
 
 ## 全屏自动分辨率时使用的廉价后处理：保留暗角与锐化，去掉几乎看不见的
@@ -188,7 +224,7 @@ func _apply_preset(preset: String) -> void:
 	if _material == null:
 		return
 	var values: Dictionary = PRESETS.get(preset, PRESETS["subtle"])
-	if _is_mobile:
+	if _cheap:
 		# 移动端 shader 只有 strength/softness/aspect；把桌面 vignette 强度
 		# 稍微收一点，配合更快的 FXAA/阴影降档，画面更稳。
 		_material.set_shader_parameter(
@@ -225,7 +261,7 @@ func set_parameters(values: Dictionary) -> void:
 		return
 	for key in values.keys():
 		var name := String(key)
-		if _is_mobile:
+		if _cheap:
 			if name == "vignette_strength":
 				_material.set_shader_parameter("strength", values[key])
 			elif name == "vignette_softness":

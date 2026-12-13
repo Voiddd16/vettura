@@ -192,6 +192,31 @@ impl AcCar {
         }
     }
 
+    /// 车底假阴影尺寸（米）：`ambient_shadows.ini [SETTINGS] WIDTH/LENGTH`。
+    /// 返回 `(0, 0)` 表示这辆车没有该文件。
+    pub fn ambient_shadow_size(&self) -> (f32, f32) {
+        self.car
+            .as_ref()
+            .map(|car| car.ambient_shadow_size())
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// `lods.ini [COCKPIT_HR] DISTANCE_SWITCH`（默认 2 m）。
+    pub fn cockpit_hr_distance(&self) -> f32 {
+        self.car
+            .as_ref()
+            .map(|car| car.cockpit_hr_distance())
+            .unwrap_or(2.0)
+    }
+
+    /// `lods.ini [DRIVER_HR] DISTANCE_SWITCH`（默认 15 m）。
+    pub fn driver_hr_distance(&self) -> f32 {
+        self.car
+            .as_ref()
+            .map(|car| car.driver_hr_distance())
+            .unwrap_or(15.0)
+    }
+
     /// 主模型 `.kn5` 的路径（`lods.ini` 优先，否则目录下体积最大的 `.kn5`）。
     ///
     /// 找不到时返回空字符串。

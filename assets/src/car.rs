@@ -285,6 +285,66 @@ impl CarFolder {
             .map(|(path, _)| path)
     }
 
+    /// `lods.ini` 里每级 LOD 的可见距离（米），下标就是 LOD 级别：
+    /// `(IN, OUT)`。缺 `lods.ini` 时返回空表（调用方用引擎自己的 LOD 阈值）。
+    ///
+    /// AC 的语义：`IN` 是开始显示的距离、`OUT` 是消失的距离，都是**相机到车**的距离。
+    pub fn lod_distances(&self) -> Vec<(f32, f32)> {
+        let Ok(lods) = self.data.ini("lods.ini") else {
+            return Vec::new();
+        };
+        let mut levels = Vec::new();
+        for index in 0..8 {
+            let section = format!("LOD_{index}");
+            let near = lods
+                .get(&section, "IN")
+                .and_then(|text| text.trim().parse::<f32>().ok());
+            let far = lods
+                .get(&section, "OUT")
+                .and_then(|text| text.trim().parse::<f32>().ok());
+            if near.is_none() && far.is_none() {
+                break;
+            }
+            levels.push((near.unwrap_or(0.0), far.unwrap_or(f32::MAX)));
+        }
+        levels
+    }
+
+    /// `lods.ini [COCKPIT_HR] DISTANCE_SWITCH`：座舱高模的切换距离，AC 默认 2 m。
+    pub fn cockpit_hr_distance(&self) -> f32 {
+        self.lods_distance("COCKPIT_HR").unwrap_or(2.0)
+    }
+
+    /// `lods.ini [DRIVER_HR] DISTANCE_SWITCH`：驾驶员高模的切换距离，AC 默认 15 m。
+    pub fn driver_hr_distance(&self) -> f32 {
+        self.lods_distance("DRIVER_HR").unwrap_or(15.0)
+    }
+
+    fn lods_distance(&self, section: &str) -> Option<f32> {
+        self.data
+            .ini("lods.ini")
+            .ok()?
+            .get(section, "DISTANCE_SWITCH")
+            .and_then(|text| text.trim().parse::<f32>().ok())
+            .filter(|value| *value > 0.0)
+    }
+
+    /// `ambient_shadows.ini [SETTINGS] WIDTH/LENGTH`：车底假阴影的尺寸（米）。
+    ///
+    /// AC 用这两个值给 `body_shadow.png` 那块四边形定尺寸（默认 2.0 × 4.0），
+    /// 而不是车模包围盒——影子要比车略大、略长。返回 `(0, 0)` 表示没有该文件。
+    pub fn ambient_shadow_size(&self) -> (f32, f32) {
+        let Ok(ini) = self.data.ini("ambient_shadows.ini") else {
+            return (0.0, 0.0);
+        };
+        let read = |key: &str| {
+            ini.get("SETTINGS", key)
+                .and_then(|text| text.trim().parse::<f32>().ok())
+                .filter(|value| *value > 0.0)
+        };
+        (read("WIDTH").unwrap_or(0.0), read("LENGTH").unwrap_or(0.0))
+    }
+
     /// Map `car.ini` / `engine.ini` / `tyres.ini` onto the backend-neutral spec.
     ///
     /// This is intentionally conservative: values that are not understood yet

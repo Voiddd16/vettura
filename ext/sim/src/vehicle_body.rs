@@ -188,6 +188,14 @@ pub struct VehicleBody {
     /// 车目录（视觉 FX 用来定位 `extension/ext_config.ini`、`skins/`、`sfx/`）。
     #[init(val = GString::new())]
     car_path: GString,
+    /// 车底假阴影尺寸（米），来自 `ambient_shadows.ini`；`(0, 0)` = 没有该文件。
+    #[init(val = Vector2::ZERO)]
+    ambient_shadow_size: Vector2,
+    /// `lods.ini` 的座舱/驾驶员高模切换距离（米）。
+    #[init(val = 2.0)]
+    cockpit_hr_distance: f32,
+    #[init(val = 15.0)]
+    driver_hr_distance: f32,
 }
 
 #[godot_api]
@@ -519,6 +527,37 @@ impl VehicleBody {
     #[func]
     pub fn car_path(&self) -> GString {
         self.car_path.clone()
+    }
+
+    /// 车底假阴影的尺寸（米）：`ambient_shadows.ini [SETTINGS] WIDTH/LENGTH`。
+    /// 返回 `(0, 0)` 表示这辆车没有该文件，调用方应退回车模包围盒。
+    #[func]
+    pub fn ambient_shadow_size(&self) -> Vector2 {
+        self.ambient_shadow_size
+    }
+
+    /// 座舱高模的切换距离（米，`lods.ini [COCKPIT_HR] DISTANCE_SWITCH`，默认 2）。
+    #[func]
+    pub fn cockpit_hr_distance(&self) -> f32 {
+        self.cockpit_hr_distance
+    }
+
+    /// 驾驶员高模的切换距离（米，`lods.ini [DRIVER_HR] DISTANCE_SWITCH`，默认 15）。
+    #[func]
+    pub fn driver_hr_distance(&self) -> f32 {
+        self.driver_hr_distance
+    }
+
+    /// 由 `WorldBody` 在生成时写入（车的数据在 `AcCar` 里，`VehicleBody` 只存快照）。
+    pub(crate) fn set_car_distances(
+        &mut self,
+        ambient_shadow_size: Vector2,
+        cockpit_hr_distance: f32,
+        driver_hr_distance: f32,
+    ) {
+        self.ambient_shadow_size = ambient_shadow_size;
+        self.cockpit_hr_distance = cockpit_hr_distance;
+        self.driver_hr_distance = driver_hr_distance;
     }
 
     /// 第 `index` 个轮子的刹车盘表面温度，°C（世界模式；独立模式返回 0）。

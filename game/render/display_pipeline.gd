@@ -156,6 +156,24 @@ func refresh() -> void:
 func apply_profile() -> void:
 	if _viewport == null:
 		_viewport = get_viewport()
+	# 调试/截图验收：`VETTURA_RENDER_SCALE=1.0` 关掉动态分辨率，按原生分辨率渲染。
+	# 默认的全屏像素预算会把 2880×1800 渲在 40% 再上采样，细节全糊——看小部件
+	# （后视镜、滑痕、轮胎印）时必须用这个开关。
+	var forced := OS.get_environment("VETTURA_RENDER_SCALE").strip_edges()
+	if forced.is_valid_float():
+		var scale := clampf(forced.to_float(), 0.1, 1.0)
+		configure({
+			"fullscreen": GameSettings.is_fullscreen(),
+			"requested_upscaler": String(GameSettings.get_value("video", "upscaler", UPSCALER_AUTO)),
+			"vrs": "off",
+			"render_scale": scale,
+			"dynamic": false,
+			"target_fps": 0.0,
+			"apply_scale": true,
+			"min_scale": scale,
+			"max_scale": scale,
+		})
+		return
 	var mobile := RenderTier.is_mobile()
 	var fullscreen := GameSettings.is_fullscreen()
 	var adaptive := bool(GameSettings.get_value("video", "fullscreen_adaptive", true))

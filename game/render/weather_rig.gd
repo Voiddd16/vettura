@@ -19,7 +19,7 @@ const DRY := {
 	"tonemap_agx_white": 12.0,
 	"tonemap_agx_contrast": 1.08,
 	"ambient_color": Color(0.72, 0.77, 0.85),
-	"ambient_energy": 2.6,
+	"ambient_energy": 1.45,
 	"fog_density": 0.0008,
 	"fog_aerial": 0.30,
 	"fog_sky": 0.10,
@@ -48,8 +48,8 @@ const STORM := {
 	"tonemap_agx_white": 8.0,
 	"tonemap_agx_contrast": 1.0,
 	"ambient_color": Color(0.52, 0.57, 0.64),
-	"ambient_energy": 2.6,
-	"fog_density": 0.006,
+	"ambient_energy": 1.45,
+	"fog_density": 0.0055,
 	"fog_aerial": 0.70,
 	"fog_sky": 0.38,
 	"glow_threshold": 1.25,
@@ -57,9 +57,9 @@ const STORM := {
 	"glow_bloom": 0.055,
 	"contrast": 0.96,
 	"saturation": 0.82,
-	"sun_energy": 0.40,
+	"sun_energy": 1.55,
 	"sun_color": Color(0.52, 0.62, 0.82),
-	"shadow_opacity": 0.14,
+	"shadow_opacity": 0.62,
 	"shadow_blur": 3.8,
 	"sun_angular": 7.0,
 	"shadow_distance": 70.0,
@@ -112,7 +112,18 @@ var _lights: Dictionary = {}
 var _bulbs: Dictionary = {}
 var _wetness_mask: Texture2D
 var _neutral_normal: Texture2D
-var _contact_shadow: MeshInstance3D
+## 每辆车一份车底接触阴影：`instance_id -> MeshInstance3D`。
+## 只给一台车做过（旧实现只认 `_runtime["car"]`），而且位置在 2 Hz 的
+## `_drive_runtime` 里更新——车跑到 40 m/s 时光影能落后 20 m，看起来就是
+## “车飘着、影子在别处”。现在逐帧跟随 + 每辆车一份。
+var _car_shadows: Dictionary = {}
+var _car_shadows_plane: Dictionary = {}
+var _car_shadows_grounded: Dictionary = {}
+var _car_shadow_scan := 0.0
+var _car_shadow_plane_timer := 0.0
+var _car_shadows_logged := -1
+const CAR_SHADOW_SCAN_S := 0.5
+const CAR_SHADOW_PLANE_S := 0.1
 var _cloud_offset := Vector2.ZERO
 var _cloud_accum := 0.0
 const CLOUD_UPDATE_HZ := 10.0
@@ -137,6 +148,9 @@ func _ready() -> void:
 	# start at dry, then let the world weather drive if available.
 	wetness = 0.0
 	target_wetness = 0.0
+	# 调试：VETTURA_NO_CAR_SHADOW=1 关掉车底接触阴影，用来做贴地感 A/B。
+	if OS.get_environment("VETTURA_NO_CAR_SHADOW") == "1":
+		contact_shadow_enabled = false
 	# 调试：VETTURA_WETNESS=0.85 直接冻结到指定湿度，方便 A/B 截图。
 	var env_wet := OS.get_environment("VETTURA_WETNESS")
 	if env_wet.is_valid_float():
@@ -185,7 +199,7 @@ func _prepare_environment() -> void:
 	# 桌面屏幕空间效果；移动端显式关闭，走 ReflectionProbe。
 	environment.ssao_enabled = _forward_plus
 	environment.ssil_enabled = _forward_plus
-	environment.ssr_enabled = _forward_plus
+	environment.ssr_enabled = _forward_plus and OS.get_environment("VETTURA_NO_SSR") != "1"
 	environment.ssr_max_steps = 96
 	environment.ssr_fade_in = 0.12
 	environment.ssr_fade_out = 2.0
@@ -305,6 +319,8 @@ func _refresh_probe() -> void:
 
 func _process(delta: float) -> void:
 	_process_clouds(delta)
+	# 车底阴影必须逐帧跟随：放在 `_drive_runtime`（2 Hz）里会拖影。
+	_update_car_shadows(delta)
 	wetness = move_toward(wetness, target_wetness, delta / maxf(transition_seconds, 0.01))
 	RenderingServer.global_shader_parameter_set("wetness", wetness)
 	if absf(wetness - _applied_wetness) > 0.0005:
@@ -388,7 +404,6 @@ func _discover_runtime() -> void:
 					refr.set_shader_parameter("quality", 1 if _forward_plus else 0)
 					refr.set_shader_parameter("blur_strength", 1.0 if _forward_plus else 0.7)
 	if _runtime.has("car"):
-		_ensure_contact_shadow(_runtime["car"] as Node3D)
 		_scan_car_emissive(_runtime["car"] as Node3D)
 	if camera == null or not is_instance_valid(camera):
 		camera = _find_camera()
@@ -405,33 +420,290 @@ func _drive_runtime() -> void:
 		if is_instance_valid(world) and world.has_method("get_weather"):
 			var w: Dictionary = world.get_weather()
 			target_wetness = clampf(maxf(float(w.get("wetness", 0.0)), float(w.get("rain", 0.0))), 0.0, 1.0)
-	if _contact_shadow != null and is_instance_valid(_contact_shadow) and _runtime.has("car"):
-		var car := _runtime["car"] as Node3D
-		if not is_instance_valid(car):
-			return
-		_contact_shadow.global_position = car.global_position + Vector3(0.0, 0.02, 0.0)
-		_contact_shadow.global_rotation = Vector3(0.0, car.global_rotation.y, 0.0)
-		var mat := _contact_shadow.material_override as ShaderMaterial
-		if mat != null:
-			mat.set_shader_parameter("strength", lerpf(0.10, 0.32, wetness))
 
 
-func _ensure_contact_shadow(car: Node3D) -> void:
-	if not contact_shadow_enabled or _contact_shadow != null:
+## 车底接触阴影：每辆车一份，逐帧贴合地面。
+##
+## 关键三点（旧实现全踩了）：
+## 1. 不能只给主车做——追车镜头里 AI 车一样会“飘”；
+## 2. 不能 2 Hz 更新位置——40 m/s 时影子能落后 20 m，看起来像两个物体；
+## 3. 不能只用 yaw 摆一块水平面——Daytona 的tri-oval 有 31° 倾角，
+##    平面会一半扎进路面一半悬空，反而更像“车浮着”。这里按地面法线摆。
+func _update_car_shadows(delta: float) -> void:
+	if not contact_shadow_enabled:
 		return
+	_car_shadow_scan -= delta
+	var rescan := _car_shadow_scan <= 0.0
+	if rescan:
+		_car_shadow_scan = CAR_SHADOW_SCAN_S
+		_rescan_car_shadows()
+	if _car_shadows.is_empty():
+		return
+	# 地面法线/轮子接地每 10 Hz 采一次：车俯仰/倾角变化很慢，而 `surface_sample_at`
+	# 是跨语言调用（4 车 × 3 次/帧 = 每秒 720 次）没必要。
+	_car_shadow_plane_timer -= delta
+	var refresh_plane := _car_shadow_plane_timer <= 0.0 or rescan
+	if refresh_plane:
+		_car_shadow_plane_timer = CAR_SHADOW_PLANE_S
+	# 干燥时方向光阴影已经够（shadow_opacity=1.0），雨里它被压到 0.14，所以
+	# 接触阴影要反过来：**越湿越重**。这是雨里唯一的贴地线索。
+	var strength := lerpf(0.58, 0.86, wetness)
+	for id in _car_shadows.keys():
+		var shadow: Node3D = _car_shadows[id]
+		var car := instance_from_id(id) as Node3D
+		if shadow == null or not is_instance_valid(shadow):
+			_car_shadows.erase(id)
+			continue
+		if car == null or not is_instance_valid(car) or not car.is_inside_tree():
+			shadow.queue_free()
+			_car_shadows.erase(id)
+			continue
+		if refresh_plane or not _car_shadows_plane.has(id):
+			_car_shadows_plane[id] = _ground_plane_at(car.global_position)
+			# 离地（腾空/翻车）时影子必须淡掉，否则“贴地感”反而暴露问题。
+			_car_shadows_grounded[id] = _car_grounded(car)
+		var plane: Vector4 = _car_shadows_plane[id]
+		var materials: Array = shadow.get_meta("materials", [])
+		# 没有地面（展厅的浮空车、车还没落地）就别画：一块影子吊在半空比没有影子更糟。
+		if is_nan(plane.w) or car.global_position.y - plane.w > 1.2:
+			shadow.visible = false
+			for mat in materials:
+				(mat as ShaderMaterial).set_shader_parameter("strength", 0.0)
+			continue
+		shadow.visible = true
+		var normal := Vector3(plane.x, plane.y, plane.z)
+		var basis := _basis_on_plane(car, normal)
+		shadow.global_transform = Transform3D(
+			basis, car.global_position + _shadow_ground_offset() + normal * 0.03)
+		var grounded: bool = _car_shadows_grounded.get(id, true)
+		var applied := strength * (1.0 if grounded else 0.15)
+		for mat in materials:
+			(mat as ShaderMaterial).set_shader_parameter("strength", applied)
+		_update_wheel_shadows(car, shadow, basis, applied)
+
+
+## 四个轮胎印记：位置取轮心在车体局部坐标的 XZ（贴地），朝向跟车身。
+## 平面局部 +Z 是车头方向（`_basis_on_plane` 里 z 轴 = forward），而车体局部 +Z
+## 是车尾，所以 Z 要取反。
+func _update_wheel_shadows(car: Node3D, shadow: Node3D, _basis: Basis, strength: float) -> void:
+	var wheels: Array = shadow.get_meta("wheels", [])
+	if wheels.is_empty() or not car.has_method("wheel_world_position"):
+		return
+	var inverse := car.global_transform.affine_inverse()
+	for index in wheels.size():
+		var wheel := wheels[index] as MeshInstance3D
+		if wheel == null or not is_instance_valid(wheel):
+			continue
+		var hub: Vector3 = car.call("wheel_world_position", index)
+		if hub == Vector3.ZERO:
+			wheel.visible = false
+			continue
+		var local := inverse * hub
+		wheel.position = Vector3(local.x, 0.004, -local.z)
+		# 轮胎印记只在有贴图时才画（没有 64² 贴图的 mod 不要四个黑方块）。
+		wheel.visible = bool((wheel.material_override as ShaderMaterial).get_shader_parameter("use_texture")) \
+			and strength > 0.01
+
+
+func _rescan_car_shadows() -> void:
+	var scene := get_tree().current_scene
+	if scene == null:
+		return
+	for node in scene.find_children("*", "VehicleBody", true, false):
+		var car := node as Node3D
+		if car == null:
+			continue
+		var id := car.get_instance_id()
+		if _car_shadows.has(id):
+			continue
+		_car_shadows[id] = _create_car_shadow(car)
+	if _car_shadows.size() != _car_shadows_logged:
+		_car_shadows_logged = _car_shadows.size()
+		print("[weather-rig] car contact shadows=%d" % _car_shadows.size())
+	# 车被移除（换车/换赛道）后清理孤儿节点。
+	for id in _car_shadows.keys():
+		if instance_from_id(id) == null:
+			var stale: MeshInstance3D = _car_shadows[id]
+			if stale != null and is_instance_valid(stale):
+				stale.queue_free()
+			_car_shadows.erase(id)
+
+
+func _create_car_shadow(car: Node3D) -> Node3D:
+	# 参考 AC 的 `CarFakeShadow`：车身用 `body_shadow.png`（512²），四个轮子各用
+	# `tyre_n_shadow.png`（64²，贴地 0.3 m 见方），都没有才退回程序化 SDF。
+	# 贴图是白在黑底上的 RGB（不是 alpha），见 contact_shadow.gdshader。
+	# AC 用 `ambient_shadows.ini` 的 WIDTH/LENGTH 定影子尺寸（默认 2.0×4.0），
+	# 不是车模包围盒；这两个值在 data.acd 里，由 Rust 侧读出来存在 VehicleBody 上。
+	var footprint := _car_footprint(car)
+	if car.has_method("ambient_shadow_size"):
+		var ac_size: Vector2 = car.call("ambient_shadow_size")
+		if ac_size.x > 0.05 and ac_size.y > 0.05:
+			# AC 的 WIDTH/LENGTH 是**半长**：四边形顶点在 ±w、±l，所以整块是 2w × 2l
+			# （M4 的 ini 里是 1.15 × 2.76 → 2.29 × 5.52 m，比车略大一圈，对得上）。
+			footprint = ac_size * 2.0
+	var root := Node3D.new()
+	root.name = "CarContactShadow"
+	add_child(root)
+	var materials: Array[ShaderMaterial] = []
+
+	var body_mat := _shadow_material(_load_car_texture(car, "body_shadow.png"), footprint, true)
+	body_mat.set_shader_parameter("strength", 0.0)
+	var body := MeshInstance3D.new()
+	body.name = "Body"
+	body.mesh = _shadow_plane(footprint * Vector2(1.04, 1.02), body_mat)
+	body.material_override = body_mat
+	_prepare_shadow_mesh(body)
+	root.add_child(body)
+	materials.append(body_mat)
+
+	var wheels: Array[MeshInstance3D] = []
+	for index in 4:
+		var mat := _shadow_material(_load_car_texture(car, "tyre_%d_shadow.png" % index),
+			Vector2(0.3, 0.42), false)
+		mat.set_shader_parameter("strength", 0.0)
+		var wheel := MeshInstance3D.new()
+		wheel.name = "Wheel%d" % index
+		wheel.mesh = _shadow_plane(Vector2(0.3, 0.42), mat)
+		wheel.material_override = mat
+		_prepare_shadow_mesh(wheel)
+		wheel.visible = false
+		root.add_child(wheel)
+		wheels.append(wheel)
+		materials.append(mat)
+
+	root.set_meta("materials", materials)
+	root.set_meta("wheels", wheels)
+	return root
+
+
+func _shadow_plane(size: Vector2, _mat: ShaderMaterial) -> PlaneMesh:
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(2.6, 4.6)
+	plane.size = size
+	return plane
+
+
+func _prepare_shadow_mesh(mesh_instance: MeshInstance3D) -> void:
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 影子不参与探针/反射，否则会被当成一块黑片。
+	mesh_instance.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+
+
+## 车目录里的假阴影贴图（松文件；ACD 里的读不到，那就没有）。
+func _load_car_texture(car: Node3D, file_name: String) -> Texture2D:
+	if not car.has_method("car_path"):
+		return null
+	var root := String(car.call("car_path"))
+	if root.is_empty():
+		return null
+	var path := root.path_join(file_name)
+	if not FileAccess.file_exists(path):
+		return null
+	var image := Image.load_from_file(path)
+	if image == null or image.is_empty():
+		return null
+	return ImageTexture.create_from_image(image)
+
+
+func _shadow_material(texture: Texture2D, size: Vector2, is_body: bool) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://game/render/contact_shadow.gdshader")
-	mat.set_shader_parameter("strength", 0.10)
-	plane.material = mat
-	_contact_shadow = MeshInstance3D.new()
-	_contact_shadow.name = "WeatherContactShadow"
-	_contact_shadow.mesh = plane
-	_contact_shadow.material_override = mat
-	_contact_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_contact_shadow)
-	_contact_shadow.global_position = car.global_position + Vector3(0.0, 0.02, 0.0)
+	mat.set_shader_parameter("corner", 0.55)
+	if texture != null:
+		mat.set_shader_parameter("shadow_tex", texture)
+		mat.set_shader_parameter("use_texture", true)
+	else:
+		# 没有贴图的兜底：程序化圆角矩形，按 AABB 撑开。
+		mat.set_shader_parameter("use_texture", false)
+		mat.set_shader_parameter("corner", 0.55 if is_body else 0.9)
+	# 贴图是 512² / 64² 的正方形，平面按物理尺寸给；UV 直接铺满。
+	return mat
+
+
+## 车身在局部坐标里的 XZ 尺寸（车长 × 车宽），用网格 AABB 求，不写死车型。
+func _car_footprint(car: Node3D) -> Vector2:
+	var box := AABB()
+	var first := true
+	var inverse := car.global_transform.affine_inverse()
+	for node in car.find_children("*", "MeshInstance3D", true, false):
+		var mesh_instance := node as MeshInstance3D
+		if mesh_instance == null or mesh_instance.mesh == null:
+			continue
+		var local := inverse * mesh_instance.global_transform * mesh_instance.mesh.get_aabb()
+		box = local if first else box.merge(local)
+		first = false
+	if first or box.size.x <= 0.1 or box.size.z <= 0.1:
+		return Vector2(2.0, 4.6)
+	return Vector2(box.size.x, box.size.z)
+
+
+func _car_grounded(car: Node3D) -> bool:
+	if not car.has_method("wheel_contact"):
+		return true
+	var contacts := 0
+	for index in 4:
+		if bool(car.call("wheel_contact", index)):
+			contacts += 1
+	return contacts >= 2
+
+
+## 地面平面：z = 法线，w = 高度。优先问 `WorldBody.surface_sample_at`
+## （和草/湿路面用同一份表面数据），没有 WorldBody 就退回射线。
+func _ground_plane_at(position: Vector3) -> Vector4:
+	var world = _runtime.get("world")
+	var step := 0.6
+	if world != null and is_instance_valid(world) and world.has_method("surface_sample_at"):
+		var center: Vector2 = world.call("surface_sample_at", position.x, position.z)
+		var dx: Vector2 = world.call("surface_sample_at", position.x + step, position.z)
+		var dz: Vector2 = world.call("surface_sample_at", position.x, position.z + step)
+		var normal := Vector3(
+			-(dx.y - center.y) / step, 1.0, -(dz.y - center.y) / step).normalized()
+		return Vector4(normal.x, normal.y, normal.z, center.y)
+	# WeatherRig 是 WorldEnvironment（Node，不是 Node3D），没有 `get_world_3d()`；
+	# 从根视口拿同一份物理空间。
+	var root := get_tree().root
+	var space: PhysicsDirectSpaceState3D = root.world_3d.direct_space_state if root != null else null
+	if space != null:
+		var from := position + Vector3(0.0, 1.5, 0.0)
+		var query := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -4.0, 0.0))
+		var hit: Dictionary = space.intersect_ray(query)
+		if not hit.is_empty():
+			return Vector4((hit["normal"] as Vector3).x, (hit["normal"] as Vector3).y,
+				(hit["normal"] as Vector3).z, (hit["position"] as Vector3).y)
+	# 没有 WorldBody 也打不到地面：返回 NaN 让调用方把影子藏起来。
+	return Vector4(0.0, 1.0, 0.0, NAN)
+
+
+## 影子沿光照方向的水平偏移。
+##
+## 只做“正下方一坨”在追车视角里几乎全被车身挡住——玩家看不到影子，就读成
+## 悬浮。真实阴影是往光的反方向铺出去的，这里按 |光水平分量| / |光竖直分量|
+## 估一个投影长度（车高取 1.1 m），再把影子中心挪到一半处，让影子从车尾/
+## 车侧露出来。太阳接近天顶（阴天）时偏移趋近 0，退回居中的接触阴影。
+func _shadow_ground_offset() -> Vector3:
+	if sun == null or not is_instance_valid(sun):
+		return Vector3.ZERO
+	var travel := -sun.global_transform.basis.z
+	var horizontal := Vector3(travel.x, 0.0, travel.z)
+	var vertical := absf(travel.y)
+	if vertical < 0.05 or horizontal.length_squared() < 1e-6:
+		return Vector3.ZERO
+	var projected := 1.1 * horizontal.length() / vertical
+	projected = clampf(projected, 0.0, 3.0)
+	if OS.get_environment("VETTURA_SHADOW_DEBUG") == "1":
+		print("[weather-rig] shadow offset=%.2f travel=%s" % [projected * 0.5, str(travel)])
+	return horizontal.normalized() * projected * 0.5
+
+
+## 让影子躺在法线平面上，同时保持车头方向（只把 -Z 投影到平面）。
+func _basis_on_plane(car: Node3D, normal: Vector3) -> Basis:
+	var forward := -car.global_transform.basis.z
+	forward = forward - normal * forward.dot(normal)
+	if forward.length_squared() < 0.01:
+		forward = normal.cross(Vector3.RIGHT)
+	forward = forward.normalized()
+	var right := normal.cross(forward).normalized()
+	return Basis(right, normal, forward)
 
 
 func _f(key: String, w: float) -> float:
@@ -474,7 +746,7 @@ func _apply_wetness(w: float, force: bool) -> void:
 	if _forward_plus:
 		environment.ssao_enabled = true
 		environment.ssil_enabled = true
-		environment.ssr_enabled = w > 0.05
+		environment.ssr_enabled = w > 0.05 and OS.get_environment("VETTURA_NO_SSR") != "1"
 		environment.volumetric_fog_enabled = w > 0.10
 		environment.volumetric_fog_density = lerpf(0.0, 0.006, w)
 		environment.volumetric_fog_albedo = Color(0.62, 0.68, 0.76).lerp(Color(0.35, 0.40, 0.48), w)
@@ -538,7 +810,7 @@ func _apply_sun(w: float) -> void:
 			return
 	sun.light_energy = lerpf(float(DRY["sun_energy"]), float(STORM["sun_energy"]), w)
 	sun.light_color = (DRY["sun_color"] as Color).lerp(STORM["sun_color"], w)
-	sun.shadow_enabled = true
+	sun.shadow_enabled = OS.get_environment("VETTURA_NO_SUN_SHADOW") != "1"
 	sun.shadow_opacity = lerpf(float(DRY["shadow_opacity"]), float(STORM["shadow_opacity"]), w)
 	# Godot 4.7 的 shadow_blur 是 0..4；阴雨给更宽的半影。
 	sun.shadow_blur = lerpf(float(DRY["shadow_blur"]), float(STORM["shadow_blur"]), w)
