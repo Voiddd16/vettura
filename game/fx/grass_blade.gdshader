@@ -28,6 +28,9 @@ uniform sampler2D field_tex : filter_linear_mipmap, repeat_enable;
 uniform float field_tile : hint_range(8.0, 256.0) = 64.0;
 
 uniform vec4 tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+// 地面色（赛道草材质的 albedo_color）：草叶必须和脚下的草皮同一个色相，
+// 否则远看是一块“深色补丁”贴在亮绿地面上。GrassFX 的 COLOR_FACTOR 同义。
+uniform vec4 ground_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float wind_strength : hint_range(0.0, 0.4) = 0.055;
 uniform float wind_speed : hint_range(0.0, 4.0) = 1.4;
 uniform vec2 wind_dir = vec2(0.85, 0.53);
@@ -37,7 +40,9 @@ uniform float fade_end : hint_range(1.0, 250.0) = 74.0;
 uniform float far_start : hint_range(0.0, 200.0) = 28.0;
 uniform float far_end : hint_range(1.0, 250.0) = 66.0;
 uniform float variation_strength : hint_range(0.0, 0.5) = 0.14;
-uniform float root_darkness : hint_range(0.0, 0.8) = 0.50;
+// 根部压暗只做“有一点根部阴影”，不是把半张卡片涂黑：0.5 会让远看整片草
+// 比脚下地面暗一档，边界因此变成一条硬边。
+uniform float root_darkness : hint_range(0.0, 0.8) = 0.28;
 uniform float clump_strength : hint_range(0.0, 1.0) = 0.55;
 
 // 车推草：xyz = 车世界坐标，w = 影响半径（0 = 关闭）；strength 由 GrassFX
@@ -172,15 +177,21 @@ void fragment() {
 	float clump = texture(field_tex, v_field_uv).b * 0.68
 		+ texture(field_tex, v_field_uv * 2.3 + vec2(0.37, 0.61)).b * 0.32;
 	float clump_mask = smoothstep(0.26, 0.70, clump);
-	ALPHA = tex.a * v_fade * mix(1.0 - clump_strength, 1.0, clump_mask);
+	// 远处淡出不能是均匀 alpha：相机贴地时 fade 带被压缩到几个像素，均匀
+	// 渐变会读成一条横线。改成按屏幕像素散列逐个剔除（dither dissolve），
+	// 边界化成颗粒；`v_fade` 本身仍决定“该丢多少”，只是丢掉的方式变了。
+	float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);
+	float dissolve = clamp((v_fade - dither) * 6.0 + 0.5, 0.0, 1.0);
+	ALPHA = tex.a * v_fade * dissolve * mix(1.0 - clump_strength, 1.0, clump_mask);
 
 	// 世界空间低频色斑（ksGrass 的 txVariation 近似）+ 少量枯草/土色。
 	float macro = texture(field_tex, v_field_uv * 0.37).r;
 	float variation = 1.0 + variation_strength * (macro * 2.0 - 1.0);
 	float dry = smoothstep(0.58, 0.92, texture(field_tex, v_field_uv * 0.53 + vec2(0.19, 0.43)).a);
-	vec3 base = tex.rgb * tint.rgb * v_color * variation;
+	vec3 base = tex.rgb * tint.rgb * ground_tint.rgb * v_color * variation;
 	vec3 root_col = base * (1.0 - root_darkness);
-	vec3 tip_col = base * vec3(1.05, 0.94, 0.75);
+	// 叶尖只做极轻的暖偏（1.05/0.94/0.75 会把整片草染成黄绿，一眼“人造草皮”）。
+	vec3 tip_col = base * vec3(1.04, 1.0, 0.86);
 	vec3 color = mix(root_col, tip_col, smoothstep(0.0, 1.0, v_height));
 	// 枯草色按线性空间给（图集现在是线性贴图），别用 sRGB 观感的亮棕。
 	color = mix(color, vec3(0.12, 0.10, 0.055) * (0.7 + 0.3 * variation), dry * 0.32);
@@ -189,8 +200,11 @@ void fragment() {
 	// 去饱和：草不能是荧光绿；保留一点色相但让明度主导。
 	float luma = dot(color, vec3(0.299, 0.587, 0.114));
 	color = mix(vec3(luma), color, 0.72);
+	// 雨天着色（CSP `ac.configureGrassShading` 同义）：湿草更暗、更冷、更灰，
+	// 不能只是整体乘一个 0.8——那样在阴雨光比下仍然像荧光绿。
+	color = mix(color, vec3(luma * 0.86, luma * 0.94, luma * 1.04), wet * 0.30);
 	// ROUGH 类：只变暗，不提高高光/金属度。
-	color *= (1.0 - 0.20 * wet);
+	color *= (1.0 - 0.16 * wet);
 	ALBEDO = color;
 
 	// 草叶不是薄平面：世界 up 当受光法线，再和卡片法线柔和混合。

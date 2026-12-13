@@ -26,8 +26,8 @@ const MAX_NEAR_BY_QUALITY := [2500, 10000, 16000]
 const MAX_FAR_BY_QUALITY := [0, 550, 1300]
 const MAX_SPLASH_BY_QUALITY := [6, 20, 36]
 const MAX_RIPPLES_BY_QUALITY := [3, 6, 8]
-const DROP_WIDTH_BY_QUALITY := [0.008, 0.011, 0.014]
-const DROP_LENGTH_BY_QUALITY := [0.24, 0.34, 0.46]
+const DROP_WIDTH_BY_QUALITY := [0.007, 0.0095, 0.012]
+const DROP_LENGTH_BY_QUALITY := [0.28, 0.36, 0.46]
 const SPLASH_AMOUNT_CAP := 240
 ## 灯光发现（`find_children`）节流周期（秒）：每帧全树遍历会吃掉移动端预算，
 ## 车库/夜晚等无灯场景尤其明显。
@@ -40,7 +40,7 @@ const LOCAL_LIGHT_UNIFORM_NAMES := [
 ## 粒径谱终端速度以 13 m/s 为基准，`fall_speed_mps` 做整体倍率，Inspector 的下落速度才有效。
 const FALL_SPEED_REFERENCE_MPS := 13.0
 ## v3 雨丝长度由曝光积分 |v|·T 决定；`drop_length` / `stretch_multiplier` 作为整体形状倍率保留，默认必须 1.0。
-const DROP_LENGTH_REFERENCE_M := 0.34
+const DROP_LENGTH_REFERENCE_M := 0.36
 const STRETCH_REFERENCE := 1.15
 
 @export_group("Rain")
@@ -87,7 +87,7 @@ const STRETCH_REFERENCE := 1.15
 		drop_width = clampf(value, 0.003, 0.08)
 		_parameters_dirty = true
 		parameters_changed.emit()
-@export_range(0.05, 1.2, 0.01) var drop_length: float = 0.34:
+@export_range(0.05, 1.2, 0.01) var drop_length: float = 0.36:
 	set(value):
 		drop_length = clampf(value, 0.05, 1.2)
 		_parameters_dirty = true
@@ -123,9 +123,11 @@ const STRETCH_REFERENCE := 1.15
 	set(value):
 		shutter_time = clampf(value, 0.002, 0.0667)
 		_parameters_dirty = true
-@export_range(0.2, 40.0, 0.01) var exposure_gain: float = 7.0:
+## 雨丝亮度总增益（不是“曝光补偿”）。着色器改成覆盖度模型后，1.0 就是标定值；
+## 旧值 7.0 是用来把 τ/T 压到几乎为零的 alpha 硬拉回来的，现在乘上去会直接糊屏。
+@export_range(0.2, 4.0, 0.01) var exposure_gain: float = 1.0:
 	set(value):
-		exposure_gain = clampf(value, 0.2, 40.0)
+		exposure_gain = clampf(value, 0.2, 4.0)
 		_parameters_dirty = true
 @export_range(0.2, 4.0, 0.01) var drop_size_scale: float = 1.0:
 	set(value):
@@ -481,7 +483,10 @@ func _build() -> void:
 
 func _create_rain_layers() -> void:
 	_rain_layers.clear()
-	var box_extents := [22.0, 28.0, 34.0, 40.0]
+	# 发射盒故意收窄：粒子总数不变时，盒子越小、视锥内的密度越高。
+	# 旧值 22/28/34/40（横向 44–80 m）把 1.6 万粒摊成 0.13 粒/m³，一帧只看得到
+	# 几十根雨丝，“暴雨”看起来像零星小雨。收窄到 24–48 m 后密度涨约 2.5 倍。
+	var box_extents := [12.0, 16.0, 20.0, 24.0]
 	for index in RAIN_CLASSES.size():
 		var cfg: Dictionary = RAIN_CLASSES[index]
 		var material := _make_rain_material(index, cfg)
@@ -499,9 +504,11 @@ func _make_rain_material(index: int, cfg: Dictionary) -> ShaderMaterial:
 	material.shader = RAIN_DROP_SHADER
 	material.set_shader_parameter("drop_color", drop_color)
 	material.set_shader_parameter("brightness", drop_brightness * CLASS_BRIGHTNESS[index])
+	material.set_shader_parameter("rain_amount", rain_amount)
 	material.set_shader_parameter("drop_diameter_mm", (float(cfg["d_min"]) + float(cfg["d_max"])) * 0.5 * drop_size_scale)
 	material.set_shader_parameter("terminal_velocity", (float(cfg["v_min"]) + float(cfg["v_max"])) * 0.5 * _fall_speed_scale())
 	material.set_shader_parameter("drop_width_scale", float(cfg["width"]) / maxf(drop_width, 0.001))
+	material.set_shader_parameter("drop_length", drop_length)
 	material.set_shader_parameter("drop_length_scale", _drop_length_scale())
 	material.set_shader_parameter("jitter_strength", jitter_strength)
 	material.set_shader_parameter("min_screen_width_px", min_screen_width_px)
@@ -796,6 +803,11 @@ func _apply_parameters() -> void:
 	if _rendering_method == "mobile":
 		total_max = int(total_max * 0.5)
 		splash_max = int(splash_max * 0.8)
+	else:
+		# 桌面 Forward+ 再翻一倍：1.6 万粒摊在 24–48 m 的盒子里只有 0.1 粒/m³，
+		# 一帧只看得到几十根雨丝，读成“零星小雨”而不是暴雨。quad 很小，
+		# overdraw 的主要来源是 alpha 而不是粒子数，密度上去反而更像雨。
+		total_max = int(total_max * 2.0)
 	if mobile_low_end:
 		total_max = int(total_max * 0.55)
 		splash_max = int(splash_max * 0.6)
@@ -813,9 +825,11 @@ func _apply_parameters() -> void:
 		particles.emitting = rain_amount > 0.02 and not _compat_fallback
 		material.set_shader_parameter("drop_color", drop_color)
 		material.set_shader_parameter("brightness", drop_brightness * CLASS_BRIGHTNESS[index])
+		material.set_shader_parameter("rain_amount", rain_amount)
 		material.set_shader_parameter("drop_diameter_mm", (float(cfg["d_min"]) + float(cfg["d_max"])) * 0.5 * drop_size_scale)
 		material.set_shader_parameter("terminal_velocity", (float(cfg["v_min"]) + float(cfg["v_max"])) * 0.5 * _fall_speed_scale())
 		material.set_shader_parameter("drop_width_scale", float(cfg["width"]) / maxf(drop_width, 0.001))
+		material.set_shader_parameter("drop_length", drop_length)
 		material.set_shader_parameter("drop_length_scale", _drop_length_scale())
 		material.set_shader_parameter("jitter_strength", jitter_strength)
 		material.set_shader_parameter("min_screen_width_px", min_screen_width_px)

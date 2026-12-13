@@ -1,13 +1,16 @@
-// Mobile 雨丝：曝光积分 + 背景亮度响应 + 光源响应 + 三层景深。
+// Mobile 雨丝：背景亮度响应（双向）+ 光源响应 + 三层景深。
 //
 // 光度模型（Garg & Nayar 2003, “When Does a Camera See Rain?”）：
 //   I_d = τ·Ē_d + (T−τ)·E_bg
 //   ΔI  = τ(Ē_d − E_bg) = α − β·I_bg
+// **ΔI 有正有负**：逆光/灯光前雨丝比背景亮，亮天空前雨丝比背景暗。只取正半轴
+// 会让阴天（bg 全程偏亮）的雨整屏消失——旧版就是这么没的。
 // 这里不逐像素读背景，而是用屏幕高度 + sky/ground uniform 近似 E_bg；
 // 这是 Mobile 下替代 screen texture 逐像素采样的廉价折中。
 //
-// streak 长度不是固定比例，而是运动模糊积分：L = |v|·T，T = max(shutter, frame_dt)。
-// 亮度按停留时间 τ/T 摊薄；低帧率时 T 变大，拖影变长、变淡。
+// 长度：max(|v|·T, drop_length)。纯运动模糊在 60 fps 下只有 0.1 m，读成白点；
+// 低帧率时物理项变大接管（掉帧不会让雨变短）。
+// alpha：覆盖度模型（这一像素被水丝占了多少），不乘 τ/T——那会把量级压到 0.015。
 //
 // 形状：横向二次方软剖面 + 纵向亮头/渐隐拖尾；每滴用实例 scale 和世界位置
 // 散列改变长宽/亮度，避免同一粒径档的雨滴完全一样（纸屑感）。
@@ -23,12 +26,16 @@ uniform vec3 fall_direction = vec3(0.0, -1.0, 0.0);
 uniform vec3 drop_color : source_color = vec3(0.72, 0.82, 1.0);
 uniform float brightness = 1.0;
 uniform float exposure_gain = 1.0;
+// 雨量（0..1）。只影响可见度/密度观感，不改几何——粒子数是 RainSystem 的事。
+uniform float rain_amount = 0.6;
 uniform float shutter_time = 0.0166667;
 uniform float frame_time = 0.0166667;
 uniform float drop_diameter_mm = 1.5;
 uniform float terminal_velocity = 6.0;
 uniform float drop_width_scale = 1.0;
 uniform float drop_length_scale = 1.0;
+// 美术标定的雨丝长度（米）。物理曝光 |v|·T 在 60 fps 下只有 ~0.1 m，见 vertex。
+uniform float drop_length = 0.36;
 uniform float jitter_strength = 0.18;
 uniform float min_screen_width_px = 1.1;
 uniform float max_distance = 70.0;
@@ -111,17 +118,19 @@ void vertex() {
         vec4(MODEL_MATRIX[3].xyz, 1.0)
     );
 
-    // 曝光积分：低帧率帧时间变大，拖影自然变长，亮度由 τ/T 摊薄。
+    // 拖影长度 = max(物理曝光 |v|·T, 美术标定值 drop_length)。
+    // 纯物理给的是 6 m/s × 1/60 s ≈ 0.1 m：在 900p、10 m 外只有 10 来个像素，
+    // 读成“白点”而不是雨丝（这就是“雨丝看不见”的第二层原因）。真实相机
+    // 还有运动模糊/长曝光，游戏里统一按 0.4~0.6 m 画；低帧率时物理项自然
+    // 变长接管，掉帧不会让雨变短。
     float T = max(shutter_time, frame_time);
     float speed = max(terminal_velocity, 0.1);
-    float length = clamp(speed * T * (0.7 + 0.6 * UV.y), 0.02, 1.5);
+    float physical = speed * T * (0.7 + 0.6 * UV.y);
+    float length = clamp(max(physical, drop_length * (0.85 + 0.3 * UV.y)) * drop_length_scale * length_jitter, 0.03, 1.2);
     float diameter = max(drop_diameter_mm * 0.001, 0.0002);
     float width = max(diameter * drop_width_scale, 0.0005);
     width = max(width, min_screen_width_px / max(viewport_size.y * max(PROJECTION_MATRIX[1][1], 0.0001) / max(2.0 * dist, 0.0001), 0.0001));
     width = clamp(width, 0.0004, 0.020);
-    // v3 的物理长度由 |v|·T 决定；`drop_length`/`stretch_multiplier` 作为
-    // 旧版形状倍率保留（默认值归一到 1.0），避免 Inspector 参数变成死旋钮。
-    length = clamp(length * drop_length_scale * length_jitter, 0.02, 1.1);
 
     // 近景更宽更虚；远景点宽更小，更多交给雾。
     width *= mix(1.0, 1.35 + defocus_amount, near_factor) * width_jitter;
@@ -211,11 +220,6 @@ void fragment() {
     float breaks = (1.0 - 0.85 * b1) * (1.0 - 0.70 * b2);
     pattern *= breaks;
 
-    // Garg–Nayar 近似：ΔI = τ(Ē_d − E_bg)。这里用 light/bg 的
-    // 解析近似替代逐像素背景采样；亮背景前 delta<=0，雨滴自动隐去。
-    float T = max(shutter_time, frame_time);
-    float tau = clamp((drop_diameter_mm * 0.001) / max(terminal_velocity, 0.1), 0.00002, T);
-    float exposure = tau / max(T, 0.0001);
     // 深度软相交：当前雨丝片元在视空间 z 比场景表面更靠近相机时 soft->1；
     // 贴近/切入几何体时淡出，而不是被深度测试切出一条硬边。
     float scene_depth = texture(depth_texture, SCREEN_UV).r;
@@ -223,14 +227,32 @@ void fragment() {
     float scene_z = scene_view.z / scene_view.w;
     float soft_intersection = smoothstep(0.0, max(depth_softness, 0.001), VERTEX.z - scene_z);
 
-    float delta = max(light - bg * background_response, 0.0);
+    // 可见性由「雨丝亮度 − 背景亮度」给，但必须是**双向**的：
+    //   · 逆光/灯光前：雨丝比背景亮 → 亮线；
+    //   · 亮天空前：雨丝折射衰减后才到相机 → 比背景暗的灰线。
+    // 旧版只取 `max(light − bg, 0)`，天空一亮差值就 <= 0，整场雨直接消失；
+    // 阴雨天 bg 全程偏亮，于是 85% 雨量一帧都看不见（这是“雨没渲染”的真因，
+    // 不是粒子没生成——RainSystem 日志里 16000 粒一直在跑）。
+    float contrast_bright = max(light - bg * background_response, 0.0);
+    float contrast_dark = max(bg * background_response - light, 0.0);
+    // 视觉下限：真实雨幕靠成百上千根水丝积累出对比度，单根可以很淡但不能零。
+    // 这一项由 rain_amount 缩放，晴天（0）自然归零。
+    float floor_term = 0.055 * brightness * mix(0.0, 1.0, rain_amount);
+    float contrast = contrast_bright + contrast_dark * 0.55 + floor_term;
+
+    // 覆盖度模型：`contrast` 归一到 0..1 再映射到 alpha 区间。
+    // 旧版把 alpha 直接乘 `τ/T`（单滴曝光占空比 ≈ 0.015），再乘一次 gain 才
+    // 勉强够看——量级完全靠旋钮堆出来，换个帧率/粒径就整体消失。现在曝光只
+    // 决定“拖影长度”（顶点里已经算过），alpha 由“这一像素被水丝占了多少”给。
+    float visibility = clamp(contrast * 2.6, 0.0, 1.0);
+    float coverage = mix(0.06, 0.34, visibility);
     float wet = clamp(wetness, 0.0, 1.0);
-    float alpha = edge * ends * pattern * delta * (0.20 + 0.80 * exposure)
-        * exposure_gain * v_fade * v_shaft * v_jitter * brightness * soft_intersection
-        * mix(0.60, 1.0, wet);
+    float alpha = edge * ends * pattern * coverage * exposure_gain
+        * v_fade * v_shaft * v_jitter * brightness * soft_intersection
+        * mix(0.60, 1.0, wet) * mix(0.45, 1.0, rain_amount);
     // 近景大滴不要变成半透明白条；远景已经交给雾和 v_fade。
     alpha *= mix(1.0, 0.72, v_near * 0.85);
-    alpha = clamp(alpha, 0.0, 0.58);
+    alpha = clamp(alpha, 0.0, 0.40);
 
     // 雨滴主要透出背景的冷灰，不应该是纯蓝白；保留一点天空的冷色。
     // 薄水膜/雨滴的 fresnel：边缘反射天空，中心偏向背景折射色。
@@ -241,7 +263,11 @@ void fragment() {
     float fresnel = pow(1.0 - clamp(dot(n_view, to_cam_view), 0.0, 1.0), 3.0);
     vec3 bg_color = mix(ground_color, sky_color, smoothstep(0.18, 0.82, SCREEN_UV.y));
     vec3 water = mix(bg_color * 0.45, bg_color * (0.85 + 0.35 * light), fresnel);
-    vec3 tinted = mix(drop_color * (0.80 + 0.45 * light), water, 0.35);
+    vec3 streak_bright = mix(drop_color * (0.80 + 0.45 * light), water, 0.35);
+    // 亮背景前是“被水丝吃暗的那一截背景”，不是白色马克笔。
+    vec3 streak_dark = bg_color * 0.52;
+    float bright_share = contrast_bright / max(contrast_bright + contrast_dark, 1e-4);
+    vec3 tinted = mix(streak_dark, streak_bright, bright_share);
     ALBEDO = tinted;
     ALPHA = alpha;
 }

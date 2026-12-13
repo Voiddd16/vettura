@@ -62,6 +62,9 @@ var _is_mobile := false
 var _build_radius := BUILD_RADIUS
 var _wetness := 0.0
 var _weather_timer := 0.0
+## 地面色（草贴图平均色），喂给 grass_blade 的 `ground_tint`，让草叶和草皮同色相。
+var _ground_tint := Color(1.0, 1.0, 1.0, 1.0)
+var _ground_tint_ready := false
 
 ## Vector2i(chunk_x, chunk_z) -> Array[PackedVector3Array]（每个三角形 3 点）。
 var _chunks: Dictionary = {}
@@ -245,9 +248,11 @@ func _create_multimeshes() -> void:
 	# COLOR_FACTOR 是亮度倍率（CSP 语义）。`Color.darkened(n)` 是「变暗 n 的比例」，
 	# 旧代码 darkened(0.8) 只剩 20% 亮度、草成黑剪影，这里直接当倍率用。
 	_material.set_shader_parameter("tint", Color(color_factor, color_factor, color_factor, 1.0))
-	# 边缘 alpha 淡出避免「草突然消失」的硬边；移动端淡出更早，减少远景 overdraw。
-	_material.set_shader_parameter("fade_start", 34.0 if _is_mobile else 46.0)
-	_material.set_shader_parameter("fade_end", 56.0 if _is_mobile else 74.0)
+	# 边缘 alpha 淡出避免「草突然消失」的硬边；淡出终点必须等于撒点半径
+	# （`_build_radius`），否则实例在 78 m 处直接被截断，最后 4 m 根本没有
+	# alpha 过渡——远处就是一刀切的直线。移动端同理缩到 57 m。
+	_material.set_shader_parameter("fade_start", 32.0 if _is_mobile else 42.0)
+	_material.set_shader_parameter("fade_end", 57.0 if _is_mobile else 78.0)
 	# 远处不缩小、靠加宽补偿密度：起点比淡出更早，两个区间重叠才不会中景秃。
 	_material.set_shader_parameter("far_start", 22.0 if _is_mobile else 28.0)
 	_material.set_shader_parameter("far_end", 48.0 if _is_mobile else 66.0)
@@ -404,10 +409,49 @@ func _tint_material(mesh_instance: MeshInstance3D, surface: int, material: Mater
 	# 只在真正草材质上压暗，不碰车漆/路面。
 	if not _is_grass_material(String(material.resource_name), String(mesh_instance.name)):
 		return
-	var dup := (material as StandardMaterial3D).duplicate() as StandardMaterial3D
-	dup.albedo_color = dup.albedo_color.darkened(0.22)
+	var source := material as StandardMaterial3D
+	# 地面色：草叶要和脚下的草皮同一个色相，否则远看是“深色补丁贴亮地面”。
+	# 优先取草贴图的平均色（赛道各处的草色差得很大），取不到才退回 albedo_color。
+	if not _ground_tint_ready:
+		_ground_tint_ready = true
+		_ground_tint = _sample_ground_tint(source)
+		if _material != null:
+			_material.set_shader_parameter("ground_tint", _ground_tint)
+	var dup := source.duplicate() as StandardMaterial3D
+	# 只压 8%：草卡片现在和图集同亮度，压太多会让草皮比草叶亮、边界更明显。
+	dup.albedo_color = dup.albedo_color.darkened(0.08)
 	dup.roughness = minf(dup.roughness, 0.95)
 	mesh_instance.set_surface_override_material(surface, dup)
+
+
+## 草贴图的平均色（当作地面色）。`get_image()` 是 GPU 回读，只做一次，且
+## 限制尺寸——超大贴图直接放弃，不为了配色把加载时间拖长。
+func _sample_ground_tint(material: StandardMaterial3D) -> Color:
+	var tex := material.albedo_texture
+	if tex != null:
+		var image := tex.get_image()
+		if image != null and not image.is_empty() and image.get_width() <= 2048 \
+			and image.get_height() <= 2048:
+			var copy := Image.new()
+			copy.copy_from(image)
+			# KN5 贴图多为 BC 压缩格式，get_pixel/resize 都要先解压；
+			# 解压失败就当没有贴图，退回 albedo_color（不能中断重建）。
+			if copy.is_compressed() and copy.decompress() != OK:
+				copy = Image.new()
+			if not copy.is_empty():
+				copy.resize(1, 1, Image.INTERPOLATE_BILINEAR)
+				var average := copy.get_pixel(0, 0)
+				# 贴图平均色可能被暗部带偏，抬亮度后再夹住，避免整片草变黑。
+				return Color(
+					clampf(average.r * 2.2, 0.25, 1.4),
+					clampf(average.g * 2.2, 0.25, 1.4),
+					clampf(average.b * 2.2, 0.25, 1.4),
+					1.0
+				)
+	var color := material.albedo_color
+	if color.r > 0.92 and color.g > 0.92 and color.b > 0.92:
+		return Color(1.0, 1.0, 1.0, 1.0)
+	return Color(color.r, color.g, color.b, 1.0)
 
 
 func _rebuild() -> void:
@@ -690,8 +734,10 @@ func _all_triangles() -> Array:
 
 func _count_placed(buckets: Array[Array]) -> int:
 	var total := 0
+	# bucket 是「Transform3D, Color」交替的扁平数组，一株两项 = size/2。
+	# 旧代码多除了一次 2，ultra 的实例数日志和 `placements` 统计都只有真值的一半。
 	for items: Array in buckets:
-		total += items.size() / 2 / 2
+		total += items.size() / 2
 	return total
 
 
@@ -818,14 +864,23 @@ func _make_procedural_atlas() -> Texture2D:
 			var base_x := cx + rng.randf_range(12.0, float(cell) - 12.0)
 			var bend := rng.randf_range(-18.0, 18.0)
 			var height := rng.randf_range(float(cell) * 0.55, float(cell) * 0.96)
-			# 程序化图集不走导入器，采样回来是**线性**值：按 sRGB 观感选色再
-			# 转线性，否则 0.45 的绿在屏幕上会显示成 0.7（一眼“人造草皮”）。
-			var green := Color(
+			# 程序化图集不走导入器：`grass_atlas` 带 `source_color`，但 ImageTexture
+			# 的 RGBA8 在多数驱动上不会被硬件当 sRGB 解码，所以这里按 sRGB 观感
+			# 选色后**自己转一次线性**（转两次会掉到 0.01，草比草皮暗三四倍；
+			# 一次都不转又会荧光绿）。×2.4 是把图集的平均色抬到阴天草地的反照率
+			# 区间（线性 0.20 上下，对应 sRGB 0.5 的亮绿）。
+			var srgb := Color(
 				rng.randf_range(0.30, 0.42),
 				rng.randf_range(0.40, 0.56),
 				rng.randf_range(0.19, 0.28),
 				1.0
 			).srgb_to_linear()
+			var green := Color(
+				clampf(srgb.r * 2.4, 0.0, 1.0),
+				clampf(srgb.g * 2.4, 0.0, 1.0),
+				clampf(srgb.b * 2.4, 0.0, 1.0),
+				1.0
+			)
 			for y in int(height):
 				var t := float(y) / height
 				var x := base_x + bend * t * t

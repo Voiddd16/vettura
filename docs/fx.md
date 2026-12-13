@@ -189,3 +189,10 @@ Off < Low < Medium < High < Ultra
 - 不在每帧扫描 INI/文件；
 - 未知项必须报告；
 - 社区扩展走源码 PR/fork，不走动态库 ABI。
+
+## 10. AC/CSP 语义对照
+
+草地/雨天的参数语义（GrassFX 的 `SHAPE_SIZE`/`PIECE_n`/`configureGrassShading`、
+RainFX 的 `PUDDLES/SMOOTH/ROUGH/SOAKING/LINES_MATERIALS`、湿膜 0.005/s 涨 / 0.0002/s 干）、
+我们当前的对应关系，以及哪些还没做，见
+[`rendering-references.md`](rendering-references.md)。
