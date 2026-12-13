@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use glam::{Quat, Vec3};
 use oxijolt::{
-    BodyId, BodySettings, ContactEvent, EventSettings, MeshSettings, PhysicsWorld, RVec3, Shape,
-    Vec3 as JoltVec3, WorldEvents, WorldSettings as JoltWorldSettings,
+    BodyId, BodySettings, ContactEvent, EventSettings, MeshSettings, PhysicsWorld, QueryFilter,
+    RVec3, RayCast, Shape, Vec3 as JoltVec3, WorldEvents, WorldSettings as JoltWorldSettings,
 };
 use vettura_physics::{Controls, Pose, VehicleSpec, VehicleState};
 
@@ -781,6 +781,44 @@ impl World {
         }
         self.weather_target = Some(target);
         self.weather_rate = 1.0 / seconds;
+    }
+
+    /// 两点之间有没有实体挡住，返回最近命中点的比例（0..1，`None` = 通视）。
+    ///
+    /// 环境遮挡用：射线从听者射向车，命中赛道/护栏/别的车就说明直达声被挡。
+    /// `ignore` 是被听的那辆车——它自己的碰撞体会挡在射线终点前，必须排除。
+    ///
+    /// 坐标是项目坐标系（与 `Pose` 一致），转换在这里做，调用方不用关心 Jolt 的
+    /// 180° 朝向。
+    pub fn occlusion_between(
+        &self,
+        from: [f32; 3],
+        to: [f32; 3],
+        ignore: Option<VehicleHandle>,
+    ) -> Option<f32> {
+        let from = Vec3::from_array(from);
+        let to = Vec3::from_array(to);
+        let direction = to - from;
+        if !direction.is_finite() || direction.length_squared() <= 1.0e-6 {
+            return None;
+        }
+        let excluded = ignore.and_then(|handle| {
+            self.vehicles
+                .iter()
+                .find(|runtime| runtime.handle == handle)
+                .map(|runtime| runtime.body)
+        });
+        let mut filter = QueryFilter::new();
+        if let Some(body) = excluded {
+            filter = filter.exclude_body(body);
+        }
+        match self
+            .physics
+            .cast_ray(&RayCast::new(p2j_r(from), p2j(direction)), &filter)
+        {
+            Ok(hit) => hit.map(|hit| hit.fraction),
+            Err(_) => None,
+        }
     }
 
     pub fn surface_map(&self) -> &SurfaceMap {
@@ -1560,6 +1598,30 @@ mod tests {
             .add_vehicle(VehicleSpec::default(), Pose::default())
             .unwrap();
         assert!(world.add_surface(SurfaceKind::Grass.properties()).is_err());
+    }
+
+    #[test]
+    fn occlusion_reports_a_wall_between_the_points() {
+        let mut world = World::new(SurfaceMap::new()).unwrap();
+        world
+            .add_wall(Vec3::new(0.0, 1.0, -5.0), Vec3::new(3.0, 1.0, 0.2), 0.0)
+            .unwrap();
+        // 加完墙要步进一步，宽相位才会把新 body 纳进查询。
+        settle(&mut world, 1);
+
+        let blocked = world.occlusion_between([0.0, 1.0, 0.0], [0.0, 1.0, -10.0], None);
+        assert!(blocked.is_some(), "wall between the points must be hit");
+        let fraction = blocked.unwrap();
+        assert!((0.0..=1.0).contains(&fraction), "fraction {fraction}");
+
+        // 侧面 8 m 外没有东西。
+        assert!(
+            world
+                .occlusion_between([8.0, 1.0, 0.0], [8.0, 1.0, -10.0], None)
+                .is_none()
+        );
+        // 退化射线（两点重合）不查询。
+        assert!(world.occlusion_between([0.0, 1.0, 0.0], [0.0, 1.0, 0.0], None).is_none());
     }
 
     #[test]

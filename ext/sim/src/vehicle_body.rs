@@ -434,6 +434,12 @@ impl VehicleBody {
         }
     }
 
+    /// 断油转速（来自车辆 spec）。音频侧用它判断限转，不需要再自己推。
+    #[func]
+    pub fn redline_rpm(&self) -> f32 {
+        self.redline_rpm
+    }
+
     /// 换挡提示灯的归一化位置 `0..1`（座舱仪表与 HUD 共用）。
     ///
     /// 从 `SHIFT_LIGHT_START_FRACTION × redline` 线性涨到 `redline`；到 1 之后

@@ -24,21 +24,13 @@ libfmod = { version = "~2.222", optional = true }
 default = []
 fmod = ["dep:libfmod"]
 
-# 诊断例子直接调 Core API（切 FSB、把子采样渲染成 WAV），没链接 SDK 的构建跳过它们。
-[[example]]
-name = "fsb_dump"
-required-features = ["fmod"]
-
-[[example]]
-name = "sample_render"
-required-features = ["fmod"]
-
-[[example]]
-name = "lap_probe"
-required-features = ["fmod"]
-
 [[example]]
 name = "sounds_dump"
+
+# Studio 探针：加载 common.bank + 车 bank，验证事件能播、`--dump` 打参数表。
+[[example]]
+name = "studio_probe"
+required-features = ["fmod"]
 
 [profile.dev]
 opt-level = 1

@@ -32,6 +32,10 @@ pub enum AudioError {
     #[error("unknown sound event: {0}")]
     UnknownEvent(String),
 
+    /// 音量分组只有 `master` / `engine` / `tyres` / `effects` 四档。
+    #[error("unknown mix group: {0} (expected master|engine|tyres|effects)")]
+    UnknownMixGroup(String),
+
     #[error("FMOD runtime error: {0}")]
     Fmod(String),
 

@@ -1,5 +1,14 @@
 # 车模音频管线方案（AC1）
 
+> **2026-12-13 决策变更**：本文档的 A 路线（自建 Core 混音）**已废弃**，B 路线
+> （Studio 直通）成为唯一路径。`bundled/audio/common.bank` 已随包提供，实测
+> 992 / 官方 z4 都能起播，`fmod_probe` 峰值 −6.5 dBFS 不削波。
+> 下文保留为决策过程记录；当前实现见 [`../audio.md`](../audio.md)，A 路线的格式
+> 逆向结论见 [`../audio-references.md`](../audio-references.md)。
+> 废弃原因：A 路线需要一份"哪个采样在哪个转速"的目录，而 bank 里没有（层叠与
+> 音量自动化在 `CTRL`/`CURV` 里，由 FMOD 解释），只能猜——修到"中低转对、高转
+> 偏一个八度"就再也收敛不了。
+
 分支：`dev/void1666`（音频部分）
 
 目标：**AC1 车模开箱有声，且转速 / 油门 / 换挡 / 回火听感与 AC 一致**。
@@ -135,7 +144,7 @@ autopitch，B 的核心收益当场打折；而 B 引入的外部依赖会污染
 
 ```bash
 # 1. rpm 台阶：主峰 vs rpm/20
-cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
+cargo run -q --manifest-path audio/Cargo.toml --features fmod --example studio_probe -- \
   mods/trr_porsche_992_gt3r /tmp/sweep.wav 1.0
 
 # 2. 整圈：换挡掉音、回火、无静音段、无削波

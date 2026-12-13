@@ -27,6 +27,7 @@ const ACTIONS := {
 	"game_camera_next": {"label": "切换视角", "category": "驾驶"},
 	"game_hud_next": {"label": "切换 HUD 风格", "category": "驾驶"},
 	"game_reset_car": {"label": "重置车辆", "category": "驾驶"},
+	"game_horn": {"label": "喇叭", "category": "驾驶"},
 	"game_garage": {"label": "车辆库", "category": "驾驶"},
 	"game_menu": {"label": "打开设置 / 菜单", "category": "系统"},
 	"game_back": {"label": "返回 / 取消", "category": "系统"},
@@ -34,7 +35,7 @@ const ACTIONS := {
 }
 const ACTION_ORDER := [
 	"game_throttle", "game_brake", "game_steer_left", "game_steer_right",
-	"game_camera_next", "game_hud_next", "game_reset_car", "game_garage",
+	"game_camera_next", "game_hud_next", "game_reset_car", "game_horn", "game_garage",
 	"game_menu", "game_back", "game_fullscreen",
 ]
 
@@ -486,6 +487,7 @@ func _defaults() -> Dictionary:
 		"game_camera_next": [_key_data(KEY_C), _joy_button_data(JOY_BUTTON_Y)],
 		"game_hud_next": [_key_data(KEY_F1)],
 		"game_reset_car": [_key_data(KEY_R), _joy_button_data(JOY_BUTTON_RIGHT_SHOULDER)],
+		"game_horn": [_key_data(KEY_H), _joy_button_data(JOY_BUTTON_RIGHT_STICK)],
 		"game_garage": [_key_data(KEY_G), _joy_button_data(JOY_BUTTON_LEFT_SHOULDER)],
 		"game_menu": [_key_data(KEY_ESCAPE), _joy_button_data(JOY_BUTTON_START)],
 		"game_back": [_joy_button_data(JOY_BUTTON_B), _mouse_data(MOUSE_BUTTON_RIGHT)],
@@ -843,6 +845,13 @@ func _init_gyro() -> void:
 
 func _enable_joy_motion(device: int) -> void:
 	if Input.has_joy_motion_sensors(device):
+		# Godot 4.8 起手柄陀螺仪**默认自动校准**：引擎会持续把「看起来像漂移」的
+		# 慢速转动重新归零。我们的体感视角是角速度积分（`gyro_look_delta`），倾斜转向
+		# 用重力方向相对自己抓的中位（`calibrate_gyro()`）——自动零位会吃掉慢速平移，
+		# 而且手动校准结束后自动校准会接着跑（4.8 迁移说明明确写了），等于两套零位打架。
+		# 这里显式关掉，零位只认 `calibrate_gyro()` 这一份（4.7 的手感）。
+		# 想试引擎那套：把下面这行删掉/改 true，真机 A/B 完再决定。
+		Input.set_joy_motion_sensors_auto_calibration_enabled(device, false)
 		Input.set_joy_motion_sensors_enabled(device, true)
 		_gyro_device = device
 		gyro_available = true

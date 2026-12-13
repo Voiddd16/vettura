@@ -161,6 +161,18 @@ func _check_settings_ui() -> void:
 	if popup._gyro_hint == null or String(popup._gyro_hint.text).is_empty():
 		_fail("陀螺仪提示文案为空")
 
+	# 车声音量三档同样是运行时生成的（音频标签页里只有主音量那行）。
+	if popup._audio_rows.size() != 3:
+		_fail("车声音量滑杆数量不对：%d（期望 3）" % popup._audio_rows.size())
+	else:
+		var saved_engine := float(GameSettings.get_value("audio", "engine_volume", 1.0))
+		var engine_slider: HSlider = popup._audio_rows["engine_volume"]
+		_near(engine_slider.value, saved_engine * 100.0, "引擎音量滑杆初值")
+		engine_slider.value = 40.0
+		_near(float(GameSettings.get_value("audio", "engine_volume", 1.0)), 0.40,
+				"音量滑杆 → 设置")
+		GameSettings.set_value("audio", "engine_volume", saved_engine)
+
 	var saved := GameInput.gyro_steer_deadzone()
 	var slider: HSlider = popup._gyro_rows["gyro_steer_deadzone"]["slider"]
 	slider.value = 20.0

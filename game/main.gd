@@ -39,6 +39,14 @@ const SETTINGS_LAYER := 3
 
 const SafeArea := preload("res://game/safe_area.gd")
 
+## 设置页的音量键 → FMOD 总线组（与 `drive.gd` 同一套）。
+const AUDIO_GROUPS := {
+	"master_volume": "master",
+	"engine_volume": "engine",
+	"tyres_volume": "tyres",
+	"effects_volume": "effects",
+}
+
 @onready var _car_pivot: Node3D = $CarPivot
 @onready var _camera: Camera3D = $Camera3D
 @onready var _mode_button: Button = $HUD/Panel/Columns/ModeButton
@@ -50,6 +58,11 @@ const SafeArea := preload("res://game/safe_area.gd")
 @onready var _hud_panel: MarginContainer = $HUD/Panel
 @onready var _hud: CanvasLayer = $HUD
 @onready var _touch_overlay: Control = $CanvasLayer/TouchOverlay
+
+## 展厅也放引擎怠速：浮空展示没有声音会像静音预览。
+var _audio: FmodSystem
+var _audio_ready := false
+var _audio_car_path := ""
 @onready var _sun: DirectionalLight3D = $Sun
 
 ## 打开中的车模库（连着它的 CanvasLayer），null = 没开。
@@ -139,6 +152,7 @@ func _apply_safe_area() -> void:
 
 func _process(delta: float) -> void:
 	_update_input_state(delta)
+	_update_showroom_audio()
 	_car_pivot.rotate_y(FLOATING_TURN_SPEED * delta)
 	_update_wheels(delta)
 	_update_camera(delta)
@@ -216,6 +230,59 @@ func _load_default_car() -> void:
 
 	_load_car(path)
 
+## 展厅音频：怠速 + 踩油门拉转，位置跟着浮空车走。
+##
+## 只在这一页放一辆车，所以不需要限转/打滑这些驾驶状态；踩下油门（触屏踏板或
+## 键盘 W）就把转速拉起来，松开回落。
+func _update_showroom_audio() -> void:
+	if not _audio_ready:
+		return
+	var rpm := 1200.0 + _throttle * 5000.0
+	_audio.set_vehicle_state(rpm, _throttle, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0)
+	_audio.set_spatial(_car_pivot.global_transform, _camera.global_transform, 1.0)
+	_audio.set_occlusion(0.0)
+
+
+## 启动 / 换车时的音频加载。同一辆车不重复加载 bank（44 MB，换涂装会走 `_load_car`）。
+func _setup_audio(path: String) -> void:
+	if not ClassDB.class_exists("FmodSystem"):
+		return
+	if _audio == null:
+		_audio = FmodSystem.new()
+		add_child(_audio)
+		if not _audio.is_linked():
+			_audio.queue_free()
+			_audio = null
+			return
+		if not _audio.start(32):
+			Log.ui_warn("[showroom] FMOD 未启动：%s" % _audio.last_error())
+			_audio.queue_free()
+			_audio = null
+			return
+	if _audio_ready and path == _audio_car_path:
+		return
+	if not _audio.use_bundled_master_bank():
+		Log.ui_warn("[showroom] 没找到内置 common.bank，音频可能静音")
+	if not _audio.load_car_path(path):
+		Log.ui_warn("[showroom] 车模声效加载失败：%s" % _audio.last_error())
+		_audio_ready = false
+		return
+	_audio.set_view(false)
+	_apply_audio_volumes()
+	_audio_ready = true
+	_audio_car_path = path
+	Log.info("showroom audio on: %s" % _audio.summary(), "audio")
+
+
+## 把设置页的四档音量铺到 FMOD 总线组。
+func _apply_audio_volumes() -> void:
+	if _audio == null:
+		return
+	for key: String in AUDIO_GROUPS:
+		_audio.set_volume(String(AUDIO_GROUPS[key]),
+				float(GameSettings.get_value("audio", key, 1.0)))
+
+
 ## 从任意路径加载车模（`res://` 之外的绝对路径也可以）。
 func _load_car(path: String) -> bool:
 	var car := AcCar.new()
@@ -244,6 +311,8 @@ func _load_car(path: String) -> bool:
 	_spin_angle = 0.0
 	InputHub.set_touch_steer(0.0)
 	_look_offset = Vector2.ZERO
+
+	_setup_audio(path)
 
 	# KN5 的 `WHEEL_*` dummy 在 `AcCar.instantiate()` 后仍按原名保留。
 	var wheel_names := ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"]
@@ -406,6 +475,9 @@ func _on_lobby_button_pressed() -> void:
 func _on_setting_changed(section: String, key: String, _value: Variant) -> void:
 	if section == "video" and key == "shadows":
 		_apply_shadows()
+	elif section == "audio" and AUDIO_GROUPS.has(key):
+		if _audio_ready:
+			_audio.set_volume(String(AUDIO_GROUPS[key]), float(_value))
 	elif section == "input" and key == "touch_steering":
 		_build_touch_controls()
 		_update_device_hint()

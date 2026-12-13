@@ -1,92 +1,137 @@
 # vettura-audio
 
-AC 车模音频：bank 发现 + **FSB5 采样分层混音**。
+AC 车模音频：bank 发现 + **FMOD Studio 直接播放**。
 
-AC1 用的是 **FMOD Studio 1.08.12**，`.bank` 是 Studio bank，容器是 `RIFF….FEV `；
-没有配套的 `common.bank` / `common.strings.bank` 时拿不到 master bus（实测
-`Bank::getBusCount() == 0`，事件实例几帧后变 invalid），Studio 事件在这类 bank
-上永远无声。所以这一层不走 Studio：切出 bank 内嵌的 FSB5，按采样名分配角色，
-用 Core API 的 channel 自己混音。
+AC1 的 `.bank` 就是 FMOD Studio bank。运行时按 AC 自己的方式加载：先 `common.bank`
+（master bus + 混音树），再车 bank，事件用 `sfx/GUIDs.txt` 的 GUID 查，每帧转发参数。
+音色、分层、交叉淡入全交给 Kunos 的工程。
+
+**不再做**"切 FSB5 自己混音"：那条路要维护一份"哪个采样对应哪个转速"的目录，而
+bank 里没有这份目录（`INST` 只给区间与音高根，层怎么叠在 `CTRL`/`CURV` 里，由 FMOD
+解），只能猜。历史上一直对不准的就是这部分。
 
 ## 模块地图
 
 | 文件 | 职责 |
 | --- | --- |
-| `guids.rs` | 解析 `sfx/GUIDs.txt`：事件名 ↔ GUID 表（诊断用） |
-| `manifest.rs` | `SoundManifest`：定位 `sfx/<car_id>.bank` |
-| `bank.rs` | 只读解析 `PRMB` / `PMLB` / `WAIB` / `WAV ` / `INST`：子采样 → rpm 区间与 autopitch 根 |
-| `runtime.rs` | `AudioEngine` 门面：start / load / set_view / set_vehicle_state / update |
-| `runtime/engine.rs` | **混音器**：FSB 解包、ChannelGroup + Limiter、等功率交叉、一次性音效 |
-| `runtime/roles.rs` | 采样分类（名字 + 时长 → 角色），不含车型分支，带单测 |
-| `examples/fallback_probe.rs` | rpm 台阶渲染 WAV，配合 ffmpeg 量峰值/RMS |
-| `examples/bank_roots.rs` | 不需要 SDK：打印真实 bank 的逐采样 rpm 区间 |
-| `examples/fsb_dump.rs` | 需要 SDK：逐子采样打印名字 / 时长 / 采样率 / rpm 区间（"这辆车有哪些声音"） |
-| `examples/sample_render.rs` | 需要 SDK：把每条子采样渲染成 WAV，用来单听某一条或量基频 |
+| `guids.rs` | 解析 `sfx/GUIDs.txt`：事件名 ↔ GUID 表 |
+| `manifest.rs` | `SoundManifest`：定位 `sfx/<car_id>.bank`、事件表 |
+| `sound.rs` | `data/sounds.ini` + `sfx/engine.ini`：打滑/风/胎/回火/车身的混音语义 |
+| `runtime.rs` | `AudioEngine` 门面：start / master bank / load / view / state / update |
+| `runtime/studio.rs` | **后端**：插件 → master bank → 车 bank、事件实例、参数转发、3D/距离/遮挡、电平表 |
+| `examples/studio_probe.rs` | 加载真实 bank，逐 rpm 打印播放状态与峰值；`--dump` 打参数表 |
+| `examples/sounds_dump.rs` | 打印 `sounds.ini` / `engine.ini` 原文与解析结果 |
 | `error.rs` | `AudioError`（含 `NotLinked`） |
 
-## 路线图
+## 链路
 
-分阶段方案（P1 数据化 → P2 音高标定 → P3 空间化 → P4 可选 Studio backend）与
-验收阈值见 [`docs/plans/audio-pipeline.md`](../docs/plans/audio-pipeline.md)。
+```text
+GUIDs.txt ──► SoundManifest { car_id, bank_path, events }
+                        │
+System::create ──► load_plugin(FMOD Distance Filter)
+              ──► load_bank(common.bank [+ common.strings.bank])   ← 总线在这里
+              ──► load_bank(<car>.bank)                            ← 事件在这里
+              ──► getEventByID(GUID) ──► createInstance ──► start
+                        ▲
+每帧 ───────────────────┘  rpms / throttle / speed / drivetrain_speed / boost / state
+```
 
-## 混音要点
+常驻事件（引擎 ext/int、打滑 ext/int、风、胎、传动、涡轮）加载时就起播，靠参数与
+实例音量驱动；一次性事件（回火、换挡、喇叭…）按边沿触发，放完自己停。
 
-- **引擎层来自 bank 的事件参数表**（`PMLB` 表头 `0x20` 就是事件 GUID）：
-  `engine_ext` / `engine_int` 各一套采样，`set_view()` 切换整套，不再按 `_ext`/`_int` 名字筛；
-- 覆盖权重按 rpm 区间算，**区间外**朝外淡出 `CROSSFADE_RANGE/2`（车外 250 / 车内 200，
-  来自 `sfx/engine.ini`；朝内淡出会让交界处塌掉）；
-- 给油层权重 `((throttle−low)/(high−low))^GAMMA`（官方 0.5，开方）；车内电平乘
-  `MIX_VOLUME=0.75`；
-- `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 → 给油层随油门淡入、收油层常驻
-  （不是 on/off 互斥交叉）；
-- `upsh*`/`dwsh*` 是换挡过渡层：只在换挡窗口内、且**方向一致**时响
-  （升挡只响 `upsh*`，降挡只响 `dwsh*`）；过渡层是瞬态，不吃 rpm 区间；
-- **同一次录音的多麦克风副本只留一条**（`acc_rear_3` / `acc_rear_far3` / `acc_front`
-  区间相同）：两条一起播等于两个差几个百分点的基频同时响，听感是拍频 + 变薄；
-- 同一 rpm 多层覆盖时等功率归一，再乘转速增益；车外视角有车尾麦就丢车头麦；
-- 录制转速：区间锚在 0 取上界、下界 ≥4000 的高转层取下界、其余取中点；
-  pitch 夹 0.32–4.00（R8 V10 的高转层需要 2.63 倍，夹 1.6 会让主频砍半）；
-- 采样 → 车辆总线 `ChannelGroup("vettura-car")`（×1.5）→ master 上的 `Limiter(-1 dB)`；
-  limiter 不能挂在车辆总线上（group 音量在限幅之后生效，会再抬 6 dB 直接削波）；
-- 一次性音效**暂停态起播**，设好参数再放；单条 channel 操作失败不打断整帧。
+## 事件与参数（真实 dump，不是推断）
 
-没有事件参数表的老 bank 退回"按名字分三层 + on/off 交叉"，可用
-`VETTURA_AUDIO_LEGACY=1` 强制走这条路径做听感对照。
+`studio_probe --dump` 把 bank 里登记的事件逐条回查，打印它**自己声明**的参数范围：
 
-细节与实测数据见 [`docs/audio.md`](../docs/audio.md)。
+| 事件 | 992 GT3 R | 官方 z4 GT3 |
+| --- | --- | --- |
+| `engine_ext` | `rpms[0..20000] throttle[0..1] Distance[0..500] Event Cone Angle[0..180]` | 同（`rpms` 上限 16000） |
+| `engine_int` | `rpms[0..15000] throttle[0..1]` | 同（16000） |
+| `skid_ext/int` | **无参数**（靠实例音量/音高） | 同 |
+| `wind` | `speed[0..500] air_pressure[0.8..1.5]` | 同 |
+| `wheel` | `speed brake suspension_damage inflation` | 同 |
+| `transmission` | `drivetrain_speed[0..350] throttle` | 同 |
+| `turbo` | `boost[0..1] bov[0..1] bov_decay[0..10]` | 无该事件（自然吸气） |
+| `gear_ext/int` | `state[0..1]`（0 降挡 / 1 升挡） | 同 |
+| `backfire_ext` | `throttle Event Cone Angle` | 同 |
+| `backfire_int` | `throttle` | 同 |
+| `limiter` / `tractioncontrol_*` | `decay[0..1]` | 同 |
+| `door` | `state[0..1]` | 同 |
+| `bodywork` | `susp_travel_speed[0..1]` | 同 |
 
-## 版本与兼容
+后端只设**表里存在**的参数：不同车的参数表不一样，没有就跳过。`rpms` 上限各车不同
+（992 车外 20000 / 车内 15000，z4 16000），所以"红线两倍"只是近似，真值在事件里。
 
-- 锁定 FMOD Engine SDK **2.02.22**（`libfmod ~2.222`，crate 最新只到 2.222.6）；
-- 只动态链接，SDK 二进制不入库：`scripts/fetch_fmod.py` 拉到 `.cache/fmod/`。
+## 混音语义来自车模自己的 ini
+
+`SoundConfig` 读 `data/sounds.ini`（打包的 `data.acd` 会先解密）与 `sfx/engine.ini`：
+
+| 段 | 用途 |
+| --- | --- |
+| `[SKIDS]` | `ENTRY_POINT`（按轮胎载荷门控）、`MIX_VOLUME`、`PITCH_BASE/GAIN` |
+| `[WIND]` | `SPEED_GAIN_0/1`、`VOLUME_GAIN`、`PITCH_REFERENCE/GAIN` |
+| `[TYRE_ROLLING]` | 同上（对应 `wheel` 事件） |
+| `[BACKFIRE]` | `MINRPM/MAXRPM/MAXGAS/TRIGGERGAS`、`VOLUME_IN/OUT` |
+| `[BODY_WORK]` | `MIN`、`GAIN` |
+| `[ENGINE] POSITION` | `rear` → 引擎声挂在车尾（当前只记录，3D 仍用车体坐标） |
+| `engine.ini [HEADER]` | `MIX_VOLUME`（车外 1.0 / 车内 0.75）作为引擎实例电平 |
+
+992 的实际值：`[SKIDS] MIX_VOLUME=0.65`、`[WIND] VOLUME_GAIN=0.70 / SPEED_GAIN_1=0`、
+`[BACKFIRE] MINRPM=6500 / MAXRPM=12000`。
+
+## 增益（gain staging）
+
+AC 的逐总线电平在 `system/audio.ini [LEVELS]`，不随车模分发，本机也没有。所以先给
+`bus:/` 一个固定余量 `DEFAULT_MASTER_GAIN_DB = -3 dB`（`VETTURA_AUDIO_GAIN_DB` 可覆盖），
+把实测削波压回去：
+
+| 场景 | 峰值 |
+| --- | --- |
+| 原始（总线 0 dB，992 `engine_ext` 8000 rpm） | **+1.9 dBFS**（削波） |
+| Studio 直通 + `bus:/` −3 dB（`fmod_probe` 8500 rpm） | **−6.5 dBFS** |
+
+验收线：`fmod_probe` 要求 `-40 < peak < 0 dBFS`。
+
+## 版本与链接
+
+| 项目 | 锁定 |
+| --- | --- |
+| FMOD Engine SDK | **2.02.22**（`libfmod ~2.222`） |
+| 链接 | **动态链接**，SDK 二进制**不入库** |
+
+`scripts/fetch_fmod.py` 把 SDK 拉到 `.cache/fmod/`；没找到时 `vettura-audio` 以 stub
+编译：API 完整、`start()` 返回 `NotLinked`、`FmodSystem.is_linked()` 为 `false`。
 
 ## 无 SDK 也能编译
 
-没找到本地 SDK 时，build.rs 输出 `fmod_sdk_missing`：`AudioEngine` API 完整保留，
-`start()` 返回 `AudioError::NotLinked`。因此默认构建在任何机器都能编译/测试。
-
 ```bash
-cd scripts && python3 fetch_fmod.py                    # 拉 SDK（一次性）
+cd scripts && python3 fetch_fmod.py
 cargo build --manifest-path ext/audio/Cargo.toml --features fmod
 ```
 
-APK 发行包默认**不含** FMOD 动态库（`scripts/pack_fmod.py` 负责打进导出目录）。
-
 ## 边界（不放入）
 
-- 音频解码与最终混音（FMOD 负责）；Rust 只切 FSB5、按角色设音量/音高；
-- Godot 节点封装（`ext/audio/src/fmod_system.rs` 的 `FmodSystem`）；
+- 音频解码与混音（FMOD 负责）；这里只做加载、查事件、转发参数；
+- Godot 节点封装（`ext/audio/src/fmod_system.rs`）；
 - 车目录结构（`assets/`）。
 
 ## 验证
 
 ```bash
-cargo test --manifest-path audio/Cargo.toml
-cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
-  "mods/trr_porsche_992_gt3r" /tmp/fallback.wav 0.5      # 需 SDK + mods/ 真车
-godot --headless --path . res://probes/fmod_probe.tscn   # 需 --features fmod + 真车
-cargo run -q --manifest-path audio/Cargo.toml --example bank_roots -- \
-  "mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank"    # 区间表（无 SDK）
-cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fsb_dump -- \
-  "mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank"    # 采样清单（需 SDK）
+cargo test --manifest-path audio/Cargo.toml --features fmod
+
+# 真实 bank：逐 rpm 播放状态 + 峰值，`--dump` 打事件参数表
+cargo run -q --manifest-path audio/Cargo.toml --features fmod --example studio_probe -- \
+  mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank \
+  bundled/audio/common.bank bundled/audio/common.strings.bank engine_ext \
+  .cache/fmod/runtime/macos/libfmod_distance_filter.dylib --dump
+
+# Godot 侧：起播 + 峰值验收（-40 < peak < 0 dBFS）
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn
+FMOD_PROBE_RPM=8500 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn
+FMOD_PROBE_CAM=front /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn   # 车体遮挡
+FMOD_PROBE_CAM_Z=60 FMOD_PROBE_DIST=7 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn
 ```
+
+细节与实测数据见 [`docs/audio.md`](../docs/audio.md)；bank 格式的逆向结论留在
+[`docs/audio-references.md`](../docs/audio-references.md)（运行时已不使用）。

@@ -19,6 +19,10 @@ const WINDOW_BORDERLESS := 2
 const DEFAULTS := {
 	"audio": {
 		"master_volume": 0.8,
+		## 车声三档（线性）：引擎 / 胎噪 / 特效。由 `FmodSystem.set_volume()` 铺到总线组。
+		"engine_volume": 1.0,
+		"tyres_volume": 1.0,
+		"effects_volume": 1.0,
 	},
 	"video": {
 		"window_mode": WINDOW_WINDOWED,

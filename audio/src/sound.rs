@@ -73,9 +73,11 @@ pub struct EngineMixConfig {
     /// `[HEADER] COCKPIT_OCCLUSION`：座舱对**车外**声源的遮挡系数。
     /// 我们靠 `engine_int` 整表切换来实现，不叠加这个系数（字段仅记录）。
     pub cockpit_occlusion: f32,
-    /// `[HEADER] DISTANCE_SCALE`：FMOD 3D 的距离缩放。语义未确认（不等于
-    /// `Audio Pipeline 1.9` 里 6 m→350 m 那两个界），仅记录。
+    /// `[HEADER] DISTANCE_SCALE`：FMOD 3D 的距离缩放，落到
+    /// `System::set3DSettings` 的 rolloff scale（官方 track 相机用 7）。
     pub distance_scale: f32,
+    /// `[TURBO_n] MAX_BOOST`（bar）。`0` = 车模没写，涡轮参数退回经验值。
+    pub max_boost_bar: f32,
     /// `[PEDAL_MIX] GAMMA`：给油侧混合曲线的指数（0.5 = 开方，上升更快）。
     pub pedal_gamma: f32,
     /// `[PEDAL_MIX] COAST_GAMMA`：收油侧。我们的 `decel` 常驻、没有 coast 门控，
@@ -92,6 +94,7 @@ impl Default for EngineMixConfig {
             crossfade_cockpit: 400.0,
             cockpit_occlusion: 0.65,
             distance_scale: 6.0,
+            max_boost_bar: 0.0,
             pedal_gamma: 0.5,
             coast_gamma: 1.1,
         }
@@ -293,6 +296,10 @@ impl SoundConfig {
                     self.engine.distance_scale = number;
                     true
                 }
+                (name, "MAX_BOOST") if name.starts_with("TURBO") => {
+                    self.engine.max_boost_bar = self.engine.max_boost_bar.max(number);
+                    true
+                }
                 ("PEDAL_MIX", "GAMMA") => {
                     self.engine.pedal_gamma = number;
                     true
@@ -446,7 +453,28 @@ fn set(slot: &mut f32, value: Option<f32>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{EnginePosition, SoundConfig};
+    use super::{EnginePosition, EngineView, SoundConfig};
+
+    #[test]
+    fn engine_ini_reads_the_turbo_max_boost() {
+        let mut config = SoundConfig::default();
+        let applied = config.apply_engine_ini("[TURBO_0]\nMAX_BOOST=1.8\n", EngineView::Exterior);
+        assert_eq!(applied, 1);
+        assert!((config.engine.max_boost_bar - 1.8).abs() < 1e-6);
+
+        // 双涡轮写两段；取最大的那一段当满量程。
+        let mut config = SoundConfig::default();
+        config.apply_engine_ini(
+            "[TURBO_0]\nMAX_BOOST=0.8\n[TURBO_1]\nMAX_BOOST=2.2\n",
+            EngineView::Exterior,
+        );
+        assert!((config.engine.max_boost_bar - 2.2).abs() < 1e-6);
+
+        // 车模没写就是 0，调用方退回经验值。
+        let mut config = SoundConfig::default();
+        config.apply_engine_ini("[HEADER]\nMIX_VOLUME=1\n", EngineView::Exterior);
+        assert_eq!(config.engine.max_boost_bar, 0.0);
+    }
 
     /// 官方开发车 `sounds.ini` 的关键行（真实文件，去掉了注释）。
     const FA01: &str = "\

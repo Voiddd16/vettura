@@ -103,7 +103,7 @@ theme_override_constants/separation = 18
 layout_mode = 2
 theme_override_colors/font_color = Color(0.78, 0.83, 0.92, 1)
 theme_override_font_sizes/font_size = 18
-text = "主音量影响游戏内所有声音（引擎、环境、界面）。"
+text = "主音量作用于全部声音（界面、环境、车声）；下面三项分别调车声。"
 
 [node name="MasterRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/音频/AudioBox"]
 layout_mode = 2

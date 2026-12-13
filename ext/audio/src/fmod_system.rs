@@ -1,13 +1,13 @@
-//! Godot 节点：把 AC 车模的 FSB 混音接到主项目。
+//! Godot 节点：把 AC 车模的 bank 接到主项目。
 //!
 //! 职责边界：
 //!
-//! - `vettura-audio`：解析 bank / FSB、按车辆状态混音；
+//! - `vettura-audio`：加载 master bank + 车 bank、查事件、转发参数；
 //! - `FmodSystem`：Godot 节点，负责每帧 `update` 与参数转发；
 //! - 主项目 GDScript：决定加载哪辆车、座舱/车外视角、每帧车辆状态。
 //!
-//! 不再暴露 Studio 事件接口：AC bank 是 FEV 容器，没有 Studio 的 `bus:/`
-//! 混音树，事件实例在 bank 上起不来（`Bank::getBusCount() == 0`）。
+//! 必须先把 `common.bank`（总线/master bank）指给 runtime，否则车 bank 的事件
+//! 没有总线可挂，起播即静音。
 
 use std::fmt;
 use std::path::PathBuf;
@@ -76,9 +76,7 @@ impl FmodSystem {
         AudioEngine::runtime_linked()
     }
 
-    /// 启动 FMOD runtime。`max_channels <= 0` 表示用 FMOD 默认值。
-    ///
-    /// FSB 解包会为每条循环采样常驻一个 channel，建议至少 64。
+    /// 启动 FMOD Studio runtime。`max_channels <= 0` 表示用 96。
     #[func]
     pub fn start(&mut self, max_channels: i64) -> bool {
         let channels = u32::try_from(max_channels).unwrap_or(0);
@@ -103,17 +101,21 @@ impl FmodSystem {
         self.last_error.clone()
     }
 
-    /// FSB 解包临时文件的落点。Android 必须传 `OS.get_cache_dir()`。
+    /// `common.bank` 的位置（总线/master bank）。
+    ///
+    /// 不调用就按 `bundled/audio/` → 工作目录 → `.cache/ac/sfx/` 的顺序找。
+    /// 内置资源落在 `user://mods/bundled/`，所以正常传
+    /// `user://mods/bundled/audio/common.bank`。
     #[func]
-    pub fn set_cache_dir(&mut self, path: GString) -> bool {
+    pub fn set_master_bank(&mut self, path: GString) -> bool {
         let path = native_path(&path);
         let Some(engine) = self.engine.as_mut() else {
             return self.fail("FMOD runtime is not ready");
         };
         if path.is_empty() {
-            return self.fail("cache dir is empty");
+            return self.fail("master bank path is empty");
         }
-        engine.set_cache_dir(PathBuf::from(path));
+        engine.set_master_bank(path);
         true
     }
 
@@ -145,7 +147,7 @@ impl FmodSystem {
             .unwrap_or_default()
     }
 
-    /// `GUIDs.txt` 里可用事件数量（诊断用：AC bank 的事件不可直接播放）。
+    /// `GUIDs.txt` 里登记的事件数量（诊断用）。
     #[func]
     pub fn event_count(&self) -> i64 {
         self.manifest
@@ -198,10 +200,11 @@ impl FmodSystem {
         true
     }
 
-    /// 推入本帧车辆状态；每帧调用一次即可，混音在 `update` 里统一执行。
+    /// 推入本帧车辆状态；每帧调用一次即可，参数转发在 `update` 里统一执行。
     ///
-    /// `slip` 传四个轮子里最大的侧偏角（弧度）；`turbo_bar` 传真实涡轮压力
-    /// （bar），无涡轮车传 0，引擎会退回"油门 × 转速"近似。
+    /// `slip` 传四个轮子里最大的侧偏角（弧度）；`brake` 是刹车踏板 0..1
+    /// （`wheel` 事件用）；`turbo_bar` 传真实涡轮压力（bar），无涡轮车传 0，
+    /// 引擎会退回"油门 × 转速"近似。
     #[allow(clippy::too_many_arguments)]
     #[func]
     pub fn set_vehicle_state(
@@ -212,6 +215,7 @@ impl FmodSystem {
         speed: f32,
         gear: i64,
         slip: f32,
+        brake: f32,
         tyre_load: f32,
         turbo_bar: f32,
     ) -> bool {
@@ -225,29 +229,58 @@ impl FmodSystem {
             speed,
             gear: gear as i32,
             slip,
+            brake,
             tyre_load,
             turbo_bar,
         });
         true
     }
 
-    /// 车 / 听者世界坐标与距离缩放（每帧调用）。
-    ///
-    /// `distance_scale`：车内/近景 1.0，TV / free 相机 7.0（官方 `DISTANCE_SCALE`）。
+    /// 断油转速：限转时放 `limiter` 事件。`0` 关闭。
     #[func]
-    pub fn set_spatial(&mut self, car: Vector3, listener: Vector3, distance_scale: f32) -> bool {
+    pub fn set_redline_rpm(&mut self, rpm: f32) -> bool {
         let Some(engine) = self.engine.as_mut() else {
             return self.fail("FMOD runtime is not ready");
         };
-        engine.set_spatial(vettura_audio::SpatialState {
-            car_position: [car.x, car.y, car.z],
-            listener_position: [listener.x, listener.y, listener.z],
-            distance_scale,
-        });
+        engine.set_redline_rpm(rpm);
         true
     }
 
-    /// 卸载当前车模的混音层（换车前调用）。
+    /// 车与相机的世界位姿 + 距离缩放（每帧调用一次）。
+    ///
+    /// 给的是 `Transform3D` 而不是裸坐标：`Distance` / `Event Cone Angle` 是 FMOD 的
+    /// 内置参数，靠朝向算出来，只给位置会让锥角永远是 0。
+    /// `distance_scale` 是 FMOD 的 rolloff scale：1.0 默认，越大衰减越快。
+    #[func]
+    pub fn set_spatial(&mut self, car: Transform3D, listener: Transform3D, distance_scale: f32) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        let mut spatial = engine.spatial();
+        spatial.car_position = to_array(car.origin);
+        spatial.car_forward = forward_of(car);
+        spatial.listener_position = to_array(listener.origin);
+        spatial.listener_forward = forward_of(listener);
+        spatial.listener_up = up_of(listener);
+        spatial.distance_scale = distance_scale;
+        engine.set_spatial(spatial);
+        true
+    }
+
+    /// 额外的直达声遮挡（0 = 无，1 = 全遮）。车体自身的遮挡后端会自己算，
+    /// 这个值给游戏侧补（车库门、隧道口之类）。
+    #[func]
+    pub fn set_occlusion(&mut self, value: f32) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        let mut spatial = engine.spatial();
+        spatial.occlusion = value.clamp(0.0, 1.0);
+        engine.set_spatial(spatial);
+        true
+    }
+
+    /// 卸载当前车模的 bank 与实例（换车前调用）。
     #[func]
     pub fn stop(&mut self) -> bool {
         let Some(engine) = self.engine.as_mut() else {
@@ -258,18 +291,114 @@ impl FmodSystem {
         true
     }
 
-    /// 当前混音层选中的采样（诊断用）。
+    /// 用内置资源里的 `common.bank`（`user://mods/bundled/audio/` 或 `res://bundled/audio/`）。
+    ///
+    /// 找不到返回 `false`，此时 runtime 会按自己的默认落点找（含 `.cache/ac/sfx/`）。
     #[func]
-    pub fn fallback_summary(&self) -> GString {
+    pub fn use_bundled_master_bank(&mut self) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        for candidate in [
+            "user://mods/bundled/audio/common.bank",
+            "res://bundled/audio/common.bank",
+        ] {
+            let path = native_path(&GString::from(candidate));
+            if std::path::Path::new(&path).is_file() {
+                engine.set_master_bank(&path);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 设置一档音量（线性 0..1）：`master` / `engine` / `tyres` / `effects`。
+    ///
+    /// 分组对应 `common.bank` 里的总线组，见 `docs/audio.md`。
+    #[func]
+    pub fn set_volume(&mut self, group: GString, volume: f32) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        match engine.set_volume(group.to_string().as_str(), volume) {
+            Ok(()) => true,
+            Err(err) => self.fail(err),
+        }
+    }
+
+    /// 暂停 / 恢复整条总线。设置弹窗打开、窗口切到后台时调用。
+    #[func]
+    pub fn set_paused(&mut self, paused: bool) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        engine.set_paused(paused);
+        true
+    }
+
+    /// 按住播放（喇叭）：按下调用，松开调 [`Self::stop_event`]。
+    #[func]
+    pub fn start_event(&mut self, name: GString) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        engine.start_event(name.to_string().as_str());
+        true
+    }
+
+    /// 停掉按住播放的事件。
+    #[func]
+    pub fn stop_event(&mut self, name: GString) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        engine.stop_event(name.to_string().as_str());
+        true
+    }
+
+    /// 手动触发一次性事件：`horn` / `door` / `limiter` 等由游戏侧决定时机的。
+    #[func]
+    pub fn trigger_event(&mut self, name: GString) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return self.fail("FMOD runtime is not ready");
+        };
+        engine.trigger(name.to_string().as_str());
+        true
+    }
+
+    /// master 总线峰值（dBFS）。`-inf` 表示静音；≥ 0 表示削波。
+    #[func]
+    pub fn peak_db(&self) -> f32 {
+        self.engine.as_ref().map_or(f32::NEG_INFINITY, AudioEngine::peak_db)
+    }
+
+    /// 后端摘要（诊断用）：事件数、常驻数、master bank 总线数。
+    #[func]
+    pub fn summary(&self) -> GString {
         self.engine
             .as_ref()
-            .and_then(|engine| engine.fallback_summary())
+            .and_then(|engine| engine.summary())
             .map_or_else(GString::new, |summary| GString::from(summary.as_str()))
     }
 }
 
+fn to_array(vector: Vector3) -> [f32; 3] {
+    [vector.x, vector.y, vector.z]
+}
+
+/// Godot 的前方是 `-basis.z`。
+fn forward_of(transform: Transform3D) -> [f32; 3] {
+    let axis = transform.basis.col_c();
+    [-axis.x, -axis.y, -axis.z]
+}
+
+fn up_of(transform: Transform3D) -> [f32; 3] {
+    let axis = transform.basis.col_b();
+    [axis.x, axis.y, axis.z]
+}
+
 impl FmodSystem {
-    /// 发现 bank 并建立 FSB 混音层。
+    /// 发现 bank 并交给 Studio 加载。
     fn load_car_root(&mut self, root: &std::path::Path) -> bool {
         let manifest = match SoundManifest::discover(root) {
             Ok(Some(manifest)) => manifest,

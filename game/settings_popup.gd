@@ -77,6 +77,8 @@ var _gyro_sensitivity_hint_label: Label
 ## 倾斜转向滑杆行（key → {slider, label}），恢复默认后统一同步显示。
 var _gyro_rows: Dictionary = {}
 var _gyro_preview: HSlider
+## 车声音量三档的滑杆（键 → 控件），冒烟用它验运行时生成的控件。
+var _audio_rows := {}
 var _gyro_preview_label: Label
 
 
@@ -88,6 +90,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
 
 	_master.value_changed.connect(_on_master_changed)
+	_build_audio_rows()
 	_scale.value_changed.connect(_on_scale_changed)
 	_upscaler_option.item_selected.connect(_on_upscaler_selected)
 	_vrs_option.item_selected.connect(_on_vrs_selected)
@@ -193,6 +196,56 @@ func _fit_panel() -> void:
 	_panel.custom_minimum_size = Vector2(
 		clampf(available.x, 420.0, 720.0),
 		clampf(available.y, 320.0, 560.0))
+
+
+## 车声三档：引擎 / 胎噪 / 特效。主音量管全局，这三项分开调车声。
+##
+## 行是运行时建的（`AudioBox` 里只有主音量那行），值直接读写 `GameSettings`，
+## 驾驶场景监听 `changed` 后立刻把新音量铺到 FMOD 总线组。
+func _build_audio_rows() -> void:
+	var box := get_node_or_null(
+			"Margin/Center/Panel/PanelMargin/Body/Tabs/音频/AudioBox") as VBoxContainer
+	if box == null:
+		return
+	var rows := [
+		["engine_volume", "引擎声", "发动机、排气、换挡、涡轮"],
+		["tyres_volume", "胎噪 / 打滑", "轮胎滚动、打滑、路肩与路面"],
+		["effects_volume", "特效声", "回火、喇叭、车门、碰撞"],
+	]
+	for row_spec: Array in rows:
+		var key := String(row_spec[0])
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 14)
+		var label := Label.new()
+		label.text = String(row_spec[1])
+		label.custom_minimum_size = Vector2(100, 0)
+		label.add_theme_font_size_override("font_size", 20)
+		var slider := HSlider.new()
+		slider.min_value = 0.0
+		slider.max_value = 100.0
+		slider.step = 1.0
+		slider.value = roundf(float(GameSettings.get_value("audio", key, 1.0)) * 100.0)
+		slider.custom_minimum_size = Vector2(0, 34)
+		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var value := Label.new()
+		value.text = "%d%%" % int(slider.value)
+		value.custom_minimum_size = Vector2(74, 0)
+		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		value.add_theme_font_size_override("font_size", 20)
+		slider.value_changed.connect(func(changed: float) -> void:
+			value.text = "%d%%" % int(changed)
+			GameSettings.set_value("audio", key, changed / 100.0))
+		_audio_rows[key] = slider
+		row.add_child(label)
+		row.add_child(slider)
+		row.add_child(value)
+		box.add_child(row)
+		var hint := Label.new()
+		hint.text = String(row_spec[2])
+		hint.add_theme_font_size_override("font_size", 15)
+		hint.add_theme_color_override("font_color", Color(0.60, 0.68, 0.80))
+		box.add_child(hint)
 
 
 func _load_values() -> void:

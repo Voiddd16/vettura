@@ -173,25 +173,47 @@ def build_tools(name: str) -> Path:
     sys.exit(f"找不到 {name}：请装 Android SDK build-tools（scripts/android.py sdk）")
 
 
+def editor_settings_path() -> Path | None:
+    """Godot 编辑器设置文件：版本号就在文件名里（`editor_settings-4.8.tres`）。
+
+    升级引擎后旧名字（`...-4.7.tres`）就不存在了，硬编码版本会让 APK 重签悄悄
+    回落到 `~/.android/debug.keystore`（多数机器上恰好也是同一把 key，所以很难
+    发现）。这里扫目录取**版本最高**的一份，4.7 / 4.8 / 以及以后的 4.9 都读得到。
+    """
+    import platform as host
+
+    home = Path.home()
+    if host.system() == "Darwin":
+        directory = home / "Library" / "Application Support" / "Godot"
+    elif host.system() == "Windows":
+        directory = home / "AppData" / "Roaming" / "Godot"
+    else:
+        directory = home / ".local" / "share" / "godot"
+
+    def version_key(path: Path) -> tuple[int, ...]:
+        stem = path.name.removeprefix("editor_settings-").removesuffix(".tres")
+        try:
+            return tuple(int(part) for part in stem.split("."))
+        except ValueError:
+            return ()
+
+    found = sorted(directory.glob("editor_settings-4.*.tres"), key=version_key)
+    return found[-1] if found else None
+
+
 def android_keystore() -> tuple[Path, str, str]:
     """APK 重签用的 keystore —— 与 Godot 导出调试包时用的是同一把 debug key。
 
     优先读编辑器设置（`export/android/debug_keystore*`），否则回落到
     `~/.android/debug.keystore`（别名/口令都是 Android 的约定值）。
     """
-    import platform as host
     import re
 
     home = Path.home()
-    if host.system() == "Darwin":
-        settings = home / "Library" / "Application Support" / "Godot" / "editor_settings-4.7.tres"
-    elif host.system() == "Windows":
-        settings = home / "AppData" / "Roaming" / "Godot" / "editor_settings-4.7.tres"
-    else:
-        settings = home / ".local" / "share" / "godot" / "editor_settings-4.7.tres"
+    settings = editor_settings_path()
 
     values: dict[str, str] = {}
-    if settings.is_file():
+    if settings is not None and settings.is_file():
         for line in settings.read_text(encoding="utf-8").splitlines():
             match = re.match(r'^(export/android/debug_keystore(?:_user|_pass)?)\s*=\s*"(.*)"$', line)
             if match:

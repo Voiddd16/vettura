@@ -119,6 +119,14 @@ var _started := false
 var _audio: FmodSystem
 var _audio_ready := false
 
+## 设置页的音量键 → FMOD 总线组。
+const AUDIO_GROUPS := {
+	"master_volume": "master",
+	"engine_volume": "engine",
+	"tyres_volume": "tyres",
+	"effects_volume": "effects",
+}
+
 ## 座舱仪表（Phase 12）。挂在车身节点下跟着车一起动；识别不到可动件时
 ## `enabled = false`，`update()` 直接返回——没有仪表的车模安静退回 HUD。
 var _dash: Node3D
@@ -161,7 +169,19 @@ func _ready() -> void:
 	await _start_session()
 
 
+## 切到后台（焦点丢失）暂停总线：窗口不在前台还轰油门很难受。
+func _notification(what: int) -> void:
+	if not _audio_ready or _settings_layer != null:
+		return
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_audio.set_paused(true)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_audio.set_paused(false)
+
+
 func _exit_tree() -> void:
+	if _audio_ready:
+		_audio.stop_event("horn")
 	GameInput.pop_nav_handler(_handle_nav)
 	if get_tree() != null:
 		get_tree().paused = false
@@ -563,6 +583,7 @@ func _process(delta: float) -> void:
 		return
 	_update_audio()
 	_update_camera(delta)
+	_sync_horn()
 	if _dash != null and is_instance_valid(_dash):
 		_dash.update(delta)
 	if _hud != null:
@@ -669,17 +690,40 @@ func _setup_audio(car_path: String) -> void:
 	if not _audio.start(96):
 		Log.race_warn("[drive] FMOD 未启动：%s" % _audio.last_error())
 		return
-	# FSB 解包要落盘；Android 只有应用 cache 目录可写。
-	if not _audio.set_cache_dir(OS.get_cache_dir()):
-		Log.race_warn("[drive] 音频缓存目录不可用：%s" % _audio.last_error())
+	# 总线/master bank：内置资源在 user://mods/bundled/audio/，开发机上可能没有。
+	if not _audio.use_bundled_master_bank():
+		Log.race_warn("[drive] 没找到内置 common.bank，音频会退回默认落点")
 	if not _audio.load_car_path(car_path):
 		Log.race_warn("[drive] 车模声效加载失败：%s" % _audio.last_error())
 		return
+	# 限转触发要用断油转速（车辆 spec 里的值，不是拍的红线）。
+	if _car != null:
+		_audio.set_redline_rpm(_car.redline_rpm())
 	if not _audio.set_view(_camera_mode == CAMERA_COCKPIT):
 		Log.race_warn("[drive] 视角切换失败：%s" % _audio.last_error())
 		return
 	_audio_ready = true
-	print("[drive] audio on: %s" % _audio.fallback_summary())
+	_apply_audio_volumes()
+	Log.info("audio on: %s" % _audio.summary(), "audio")
+
+
+## 喇叭：按住响、松开停。暂停/开设置时树会停，所以那时也要主动松开，否则一直响。
+func _sync_horn() -> void:
+	if not _audio_ready:
+		return
+	if Input.is_action_just_pressed("game_horn"):
+		_audio.start_event("horn")
+	elif Input.is_action_just_released("game_horn"):
+		_audio.stop_event("horn")
+
+
+## 把设置页的四档音量铺到 FMOD 总线组（主音量也作用于车声）。
+func _apply_audio_volumes() -> void:
+	if not _audio_ready:
+		return
+	for key: String in AUDIO_GROUPS:
+		_audio.set_volume(String(AUDIO_GROUPS[key]),
+				float(GameSettings.get_value("audio", key, 1.0)))
 
 
 func _update_audio() -> void:
@@ -689,15 +733,28 @@ func _update_audio() -> void:
 	var load := clampf(_throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))),
 			0.0, 1.0)
 	_audio.set_vehicle_state(rpm, _throttle, load, _car.speed_kmh(),
-			_car.gear(), _car.max_wheel_slip_angle(), _car.tyre_load_norm(),
+			_car.gear(), _car.max_wheel_slip_angle(), _brake, _car.tyre_load_norm(),
 			_car.turbo_bar())
-	# 距离衰减（官方 engine_ext 6→350 m）。座舱机位基本贴着车，外部机位离车 ~10 m，
-	# 所以外部机位把距离范围放大 2 倍，保持和改造前一样的近场响度；将来加 TV/自由
-	# 相机时传 7.0（官方 DISTANCE_SCALE=7）。
+	# `distance_scale` 落到 FMOD 的 rolloff scale：座舱贴着车用 1.0，外部机位离车
+	# ~6 m，放大到 2.0 保持近场响度。TV / 自由相机用官方 `DISTANCE_SCALE=7`。
 	var near_scale := 1.0 if _camera_mode == CAMERA_COCKPIT else 2.0
-	_audio.set_spatial(_car.global_position, _camera.global_position, near_scale)
+	# 位姿一起给：`Event Cone Angle` / `Distance` 是 FMOD 用朝向算出来的内置参数。
+	_audio.set_spatial(_car.global_transform, _camera.global_transform, near_scale)
+	_audio.set_occlusion(_audio_occlusion())
 	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
 		_audio.step_audio()
+
+
+## 相机与车之间被赛道/护栏挡住时压低直达声。
+##
+## AC 用 FMOD 几何算遮挡，我们用 Jolt 射线查（`WorldBody.occlusion`）：座舱里听者
+## 就在车里，不查；车外机位命中任何静态几何就按 0.7 处理（约 −10 dB）。
+func _audio_occlusion() -> float:
+	if _camera_mode == CAMERA_COCKPIT or _world == null or _car == null:
+		return 0.0
+	if _world.occlusion(_camera.global_position, _car.global_position, _car) > 0.5:
+		return 0.7
+	return 0.0
 
 
 ## 座舱用 `_int` 采样、车外用 `_ext` 采样；切换只影响选样，不重建混音。
@@ -826,6 +883,8 @@ func _open_setup_popup() -> void:
 	_throttle = 0.0
 	_brake = 0.0
 	InputHub.clear_touch()
+	if _audio_ready:
+		_audio.stop_event("horn")
 	if _car != null:
 		_car.set_controls(0.0, 0.0, 0.0, false, false,
 				bool(GameSettings.get_value("race", "abs", true)),
@@ -909,6 +968,8 @@ func _on_settings_pressed() -> void:
 	_throttle = 0.0
 	_brake = 0.0
 	InputHub.clear_touch()
+	if _audio_ready:
+		_audio.stop_event("horn")
 	if _car != null:
 		_car.set_controls(0.0, 0.0, 0.0, false, false,
 				bool(GameSettings.get_value("race", "abs", true)),
@@ -922,12 +983,17 @@ func _on_settings_pressed() -> void:
 	add_child(layer)
 	_settings_layer = layer
 	_set_touch_visible(false)
+	# 暂停整棵树，FMOD 不会跟着停——显式暂停总线，否则设置页背后还在轰。
+	if _audio_ready:
+		_audio.set_paused(true)
 	get_tree().paused = true
 
 
 func _close_settings() -> void:
 	if get_tree() != null:
 		get_tree().paused = false
+	if _audio_ready:
+		_audio.set_paused(false)
 	if _settings_layer != null:
 		_settings_layer.queue_free()
 		_settings_layer = null
@@ -958,6 +1024,9 @@ func _on_setting_changed(section: String, key: String, _value: Variant) -> void:
 	elif section == "input" and key == "touch_steering":
 		_build_touch_steering()
 		_update_hint()
+	elif section == "audio" and AUDIO_GROUPS.has(key):
+		if _audio_ready:
+			_audio.set_volume(String(AUDIO_GROUPS[key]), float(_value))
 	elif section == "input" and key == "touch_pedals":
 		_build_touch_pedals()
 		_build_touch_steering()

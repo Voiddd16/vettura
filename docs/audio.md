@@ -3,50 +3,157 @@
 > 分阶段方案与验收标准见 [`plans/audio-pipeline.md`](plans/audio-pipeline.md)。
 > 本文档只描述**当前实现**与格式事实。
 
-## 结论先行：AC1 是 FMOD Studio，但只给车 bank 不够
+## 结论先行：直接把 bank 交给 Studio
 
-AC1 的音频运行时是 **FMOD Studio 1.08.12**（2014-06 官方公告改用 Studio；v1.9
-changelog 写明 "Fmod updated to 1.08.12"）。`sfx/<car_id>.bank` 就是一份
-**Studio bank** —— 容器同样是 `RIFF …. FEV `，Studio 与已停产的 Designer 共用这个
-form type，所以"看到 FEV 就说是 Designer"是错的。
+AC1 的音频运行时是 **FMOD Studio 1.08.12**，`sfx/<car_id>.bank` 就是一份 Studio bank
+（容器 `RIFF …. FEV `，Studio 与已停产的 Designer 共用这个 form type）。所以正确的
+播放方式不是"拆开自己混"，而是**按 AC 的方式加载**：
 
-实测 992 这个 mod 的 bank：
+1. `load_plugin(FMOD Distance Filter)` —— 车 bank 里写着这个 DSP，缺了会以
+   `ERR_PLUGIN_MISSING` 加载失败；
+2. `load_bank(common.bank)` —— master bus 与混音树在这里。只加载车 bank 时
+   `getBusCount() == 0`，事件能建实例但 `start()` 几帧后失效（`invalid handle 30`）；
+3. `load_bank(<car>.bank)` —— 事件本体；
+4. `getEventByID(GUIDs.txt 的 GUID)` → `createInstance` → 每帧 `setParameterByName`。
 
-| 事实 | 值 |
+`common.strings.bank` 是可选的：它只登记**官方车**的事件路径，mod 车按 GUID 查事件，
+不需要路径表（`getEvent(path)` 在 992 上返回 74，在 z4 上命中）。
+
+### 为什么放弃了"切 FSB5 自己混"
+
+那条路走了很久，卡点始终是同一类：**bank 里没有"哪个采样在哪个转速"的目录**。
+
+- `INST` 只给 rpm 区间与 autopitch 根；
+- 层怎么叠、交叉多宽、给油层权重多少，全在 `CTRL`/`CURV` 的自动化曲线里，由 FMOD 解释；
+- 992 这个 bank 的 89 组 `CTRL`/`CURV` 全是音量曲线（y 只有 0/1 或 dB），**没有任何音高
+  自动化**，所以 rpm→pitch 只能靠我们自己推。
+
+结果就是"中低转对上了、高转偏一个八度"，而且每换一辆车都要重新标定一次。这些细节
+逆向结论保留在 [`audio-references.md`](audio-references.md)，运行时不再使用。
+
+## 链路
+
+```text
+GUIDs.txt ──► SoundManifest { car_id, bank_path, events }
+                        │
+Studio::create ──► initialize(max_channels)
+               ──► load_plugin(Distance Filter)
+               ──► load_bank(common.bank [+ common.strings.bank])  ← bus:/ 在这里
+               ──► load_bank(<car>.bank)                           ← 19 个事件在这里
+               ──► 每个常驻事件 createInstance + start
+                        ▲
+每帧 ───────────────────┘  rpms / throttle / speed / drivetrain_speed / boost / state
+```
+
+`AudioEngine::update()` 每帧做三件事：回收放完的一次性实例 → 推常驻事件参数与音量 →
+`Studio::update()`。**不要再调 `System::update()`**（同一缓冲推两次会断续）。
+
+## 事件与参数（真实 dump）
+
+`studio_probe --dump` 会加载三份 bank 后逐条回查 `GUIDs.txt` 里的事件，打印它**自己
+声明**的参数范围。992 GT3 R：
+
+| 事件 | 参数 |
 | --- | --- |
-| 容器 | `RIFF` + size + `FEV ` |
-| `FMT` | **`0x50`**（vgmstream 记作 2017 年的格式版本，比 AC1 自带的 1.08.12 新；说明这个 mod 不是用 1.08.12 构建的） |
-| 顶层块 | `LIST`（内含 `BNKI` 与一堆事件 LIST）、`SNDH`、`SND`（148 MB，内嵌 1 份 FSB5） |
-| 事件 | 19 个，与 `GUIDs.txt` 一一对上 |
+| `engine_ext` | `throttle[0..1] rpms[0..20000]` + **内置** `Event Cone Angle[0..180] Distance[0..500]` |
+| `engine_int` | `rpms[0..15000] throttle[0..1]` |
+| `skid_ext` / `skid_int` | **无**（AC 用实例音量/音高控制，不给参数） |
+| `wind` | `air_pressure[0.8..1.5] speed[0..500]` |
+| `wheel` | `brake suspension_damage speed inflation` |
+| `transmission` | `drivetrain_speed[0..350] throttle` |
+| `turbo` | `boost[0..1] bov[0..1] bov_decay[0..10]` |
+| `gear_ext` / `gear_int` | `state[0..1]`（`gear_int` 另有内置 `Distance[0..20]`） |
+| `backfire_ext` | `throttle Event Cone Angle` |
+| `backfire_int` | `throttle` |
+| `limiter` | `Event Cone Angle decay[0..1]` |
+| `tractioncontrol_ext/int` | `decay[0..1]` |
+| `door` | `state[0..1]` |
+| `bodywork` | `susp_travel_speed[0..1]` |
 
-**为什么 Studio 播不响**（我们实测过）：AC1 除车 bank 还会加载
-`content/sfx/common.bank` 与 `common.strings.bank` —— 前者持 master bus 与混音树，
-后者持事件路径表。只加载车 bank 时 `Bank::getEventCount()` = 19、`getBusCount()` = 0，
-`getEventByID` + `createInstance` 返回 `Ok`，但 `start()` 几帧后变
-`invalid handle (30)`：事件没有可挂的总线。
+官方 z4 除了没有 `turbo`（自然吸气）之外与 992 相同，`rpms` 上限 16000。
 
-所以准确说法是"**缺 master bank 时不能用 Studio 播**"，不是"AC 不用 Studio"。
-将来若允许玩家指向自己的 AC 安装目录，把 `common.bank` + `common.strings.bank`
-一起加载，走 `getEventByID(GUIDs.txt 的 GUID) → setParameterValue("rpms", v)` 是官方
-支持的路径；但 Kunos 的 bank 不能随我们分发（Kunos/FMOD EULA），所以默认路径仍
-是"自己切 FSB5、自己混音"。
+带 `(内置)` 的是 Studio 的**只读参数**（`FMOD_STUDIO_PARAMETER_READONLY`）：由 3D 属性
+算出来，`setParameterValue` 会被拒。后端收参数表时就把它们剔掉，只转发可写的那几个。
 
-唯一能自足的路径：从 bank 里切出 FSB5，按事件参数表分层，用 Core API 自己混音。
+**`rpms` 上限各车不同**（992 车外 20000 / 车内 15000，z4 16000）——"红线两倍"只是近似，
+真值就在事件参数里，所以后端不再自造 15000 外推。
 
-### 官方管线（AC Audio Pipeline 1.9）说了什么，我们对应怎么做
+## 后端怎么用这些参数
 
-| 官方规定 | 我们的实现 |
+常驻事件在加载时建实例并起播，之后每帧：
+
+| 事件 | 驱动 |
 | --- | --- |
-| 每个采样由 `rpms` 参数触发，并挂**与自己录制转速对应的 autopitch** | autopitch 根就在 `INST@69`。运行时优先用它（`FsbSample::bank_root`），拿不到才按区间推（见"混音规则"）。**目前还差 INST → WAIB → 子采样的关联没解开**：INST 载荷里没有任何 GUID，`PMLB` 条目指向的是 WAIB，而 WAIB 第二段 GUID 落不到 `WAV` 表上 —— 所以 992 和官方 z4 现在都还在走启发式，`VETTURA_AUDIO_ROOTS=1` 可以确认（打印出的 root 全是区间推出来的值） |
-| `rpms` 范围设成红线 rpm 的**两倍**，超转也还有声音 | 门控用 bank 里的实际区间，不做两倍外推；区间外靠 120–300 rpm 淡出兜住 |
-| load / coast 两条轨由 **throttle 音量曲线**交叉，不是互斥 | 一致：`engine_int` 的 `throttle` 表把 `onthrottle` 挂 0.2–1.0，`decel` 常驻 |
-| `gear_ext` / `gear_int` 的参数 **`state`：0 = 降挡，1 = 升挡** | 已改成直接读 `state` 表分池（`sheet_gear_pools`），不再按采样名猜方向 |
-| `[BACKFIRE] MINRPM=3500 MAXRPM=15000 MAXGAS=0.4 TRIGGERGAS=0.8`（`data/sounds.ini`） | 已改用这组官方默认值（原来写的是"油门 0.35 → 0.10 且 rpm>5000"，3500–5000 rpm 永不回火） |
-| 风噪音量由 **`air_pressure`** 驱动（AP<1 = 尾流），v1.9 重做 | 还没做：现在只看速度；要做得给 `VehicleParams` 加 `air_pressure` |
-| `engine_ext` 距离衰减 6 m → 350 m；track/free 相机整体 ×7（42 / 2450 m） | 还没做：我们是非空间化播放，只有一条总线 |
-| `[SKIDS] ENTRY_POINT`（按轮胎载荷）`MIX_VOLUME=0.7` `PITCH_BASE=0.43` `PITCH_GAIN=0.12` | 用的是 slip 阈值（0.05–0.35），语义不同；载荷还没进 `VehicleParams`。官方开发车实际是 `ENTRY_POINT=0.45` |
-| `CROSSFADE_RANGE`（层交叉宽度，车外 500 / 车内 400）、`OUT=15000`（顶层上界=红线两倍）、`PEDAL_MIX GAMMA=0.5 / COAST_GAMMA=1.1`、`MIX_VOLUME`（车外 1.0 / 车内 0.75） | **已接入**：`SoundConfig::for_car_dir()` 读 `sfx/engine.ini` / `sfx/engineINT.ini`（车模没有就用官方默认 500/400、1.0/0.75、0.5/1.1）。淡出宽度 = `CROSSFADE_RANGE/2` 每侧；给油层权重 = `归一化油门^GAMMA`；车内电平乘 `MIX_VOLUME`。`COAST_GAMMA` 不参与（`decel` 常驻，没有 coast 门控） |
-| 产品须署名 "FMOD" + "Firelight Technologies Pty Ltd." | 发行前要加进 credits，见 `docs/audio.md` 末节 |
+| `engine_ext/int` | `rpms`、`throttle`；按视角切电平，车外那条再乘车体遮挡 |
+| `skid_ext/int` | 无参数 → 实例音量 = `MIX_VOLUME × slip × 载荷门控`，音高 `PITCH_BASE + PITCH_GAIN × 速度` |
+| `wind` | `speed`、`air_pressure`（标准大气 1.2102）；音量 `SPEED_GAIN_0·v + SPEED_GAIN_1·v²` |
+| `wheel` | `speed`、`brake`（真实刹车踏板）；音量同 `[TYRE_ROLLING]` 公式 |
+| `transmission` | `drivetrain_speed`、`throttle` |
+| `turbo` | `boost = clamp(turbo_bar / MAX_BOOST)`（`engine.ini [TURBO_n]`；没写就按 1.5 bar）|
+
+一次性事件按边沿触发：挡位变化 → `gear_ext/int` 的 `state`（1 升 0 降）；油门从
+`TRIGGERGAS` 掉到 `MAXGAS` 以下且 rpm 在 `[MINRPM, MAXRPM]` → `backfire_ext/int`；
+`rpm >= 断油转速` → `limiter`（每 120 ms 重触发一次，模拟限转的"连续弹"，红线由
+`set_redline_rpm` 从车辆 spec 传入）。喇叭/车门这类由游戏侧决定时机的，用
+`FmodSystem.trigger_event("horn")`。
+
+`sounds.ini` 与 `engine.ini` 的解析在 [`sound.rs`](../audio/src/sound.rs)，字段含义见该
+文件的表；缺字段用官方默认值。
+
+## 空间化：距离 / 锥角 / 遮挡
+
+三者都靠 **3D 属性**驱动，不再手设参数（`Distance` 与 `Event Cone Angle` 是内置参
+数，手设无效）：
+
+| 项 | 怎么给 | 落在哪 |
+| --- | --- | --- |
+| 距离衰减 | 车 / 相机位置 + `distance_scale` | `System::set3DSettings(1, 1, rolloff)`；**越大衰减越快**（1.0 默认，60 m 处 7.0 直接静音） |
+| 锥角 | 实例 + 监听者的 `forward` / `up` | Studio 自己算 `Event Cone Angle` |
+| 多普勒 | 车 / 相机的速度 | 位置差 / 时间差每帧估，卡顿帧记 0 |
+| 遮挡 | 车体近似盒 + `set_occlusion` | 音量乘 `(1 - 遮挡)`，与 AC 的 `(1 - direct) × base` 同义 |
+
+引擎声的挂点（AC 的 `computeTransforms`）：
+
+- 车外：车心沿车头方向 **±2.4 m**（保险杠外），方向由 `[ENGINE] POSITION` 决定
+  （`rear` = 朝车尾）；
+- 座舱：听者前 / 后 **0.5 m**；
+- 风噪 / 胎噪 / 传动 / 打滑：车心。
+
+**遮挡分两层**（AC 用 FMOD 几何 `getGeometryOcclusion`，我们不上传几何，用两条替代）：
+
+1. **环境遮挡（真实）**：`WorldBody.occlusion(from, to, vehicle)` 走 Jolt 射线
+   （`World::occlusion_between`，`cast_ray` + `exclude_body` 排除被听的车），命中赛道/
+   护栏/别的车就返回 1。`drive.gd` 每帧车外机位查一次，命中按 0.7 传给
+   `set_occlusion()`（约 −10 dB）。
+2. **车体自遮挡（近似）**：4.4 × 1.9 × 1.1 m 的盒子，听者与挂点的连线穿过盒子就算
+   挡住，强度 0.55（`VETTURA_AUDIO_BODY_OCCLUSION` 可改，设 0 关掉）。挂点本来就在
+   车身里（风噪/胎噪）或听者本来就在车里（座舱）时不判。
+
+实测（992，8 m 处）：车尾视角 −7.1 dBFS，车头视角（被车体挡住）−13.2 dBFS，关掉
+遮挡回到 −6.3 dBFS。现有的座舱 / 机盖 / 车后三个机位都在盒内或盒后，所以这层遮挡
+只在外部前视（TV / 回放）时生效；要看效果用 `FMOD_PROBE_CAM=front`。
+
+距离：60 m + rolloff 7 直接静音（`-inf`），同一位置 rolloff 1 是 −22 dBFS——`distance_scale`
+确实进了 FMOD，不是摆设。
+
+## 增益（gain staging）
+
+AC 的逐总线电平在 `system/audio.ini [LEVELS]`，不随车模分发，本机也没有。当前做法：
+
+- `bus:/` 固定 **−3 dB**（`DEFAULT_MASTER_GAIN_DB`，`VETTURA_AUDIO_GAIN_DB` 可覆盖）；
+- 引擎实例电平乘 `engine.ini [HEADER] MIX_VOLUME`（车外 1.0 / 车内 0.75）；
+- `fmod_probe` 用 master 电平表验收：`-40 < peak < 0 dBFS`。
+
+实测（992 GT3 R）：
+
+| 场景 | 峰值 |
+| --- | --- |
+| 原始总线 0 dB，`engine_ext` 8000 rpm | +1.9 dBFS（削波） |
+| 直通 + `bus:/` −3 dB，8500 rpm | **−6.5 dBFS** |
+| 直通 + `bus:/` −3 dB，6000 rpm | −5.6 dBFS |
+
+拿到真实 `audio.ini` 后应把固定余量换成逐总线读数，`VETTURA_AUDIO_GAIN_DB` 就是为
+这一步留的临时旋钮。
 
 ## 版本与链接
 
@@ -57,224 +164,120 @@ form type，所以"看到 FEV 就说是 Designer"是错的。
 | 链接方式 | **动态链接**，SDK 二进制**不入库** |
 
 SDK 由 `scripts/fetch_fmod.py` 拉到 `.cache/fmod/runtime/<os>/`；
-`FMOD_SDK_PATH` / `FMOD_CACHE_DIR` 可覆盖。没找到 SDK 时 `vettura-audio` 以
-stub 编译：`AudioEngine` API 完整，`start()` 返回 `NotLinked`，
-`FmodSystem.is_linked()` 为 `false`，其余子系统照常编译/测试。
+`FMOD_SDK_PATH` / `FMOD_CACHE_DIR` 可覆盖。没找到 SDK 时 `vettura-audio` 以 stub 编译：
+`AudioEngine` API 完整，`start()` 返回 `NotLinked`，`FmodSystem.is_linked()` 为 `false`。
 
 > 想升到 FMOD 2.03/2.04 需要自己 fork `libfmod` 重新 bindgen，和听感无关，
 > 不要为了"声音不对"去动版本。
 
-## 链路
+## 资源放哪
 
-```text
-GUIDs.txt ──► SoundManifest { car_id, bank_path, events }     （只用于诊断）
-                    │
-                    ▼
-Bank 字节 ──► fsb_chunks()            切出 bank 内所有 FSB5
-          ──► 临时 .fsb 文件           放在 cache 目录（Android 必须可写）
-          ──► System::create_sound()   每条 FSB 一个容器
-          ──► classify(name, duration) 角色：idle/on/off/wind/…/one-shot
-          ──► ChannelGroup("vettura-car") ──► Limiter(-1 dB) ──► 输出
-                 ▲
-每帧 ────────────┘  rpm / throttle / speed / gear / slip
-```
+| 文件 | 位置 | 说明 |
+| --- | --- | --- |
+| `common.bank` | `bundled/audio/` | master bus + 混音树（43.8 MB，FEV `0x50`） |
+| `common.strings.bank` | `bundled/audio/` | 官方车路径表，可选 |
+| `GUIDs.txt` | 随车模 `sfx/` | 事件 GUID 表（每辆车自带） |
 
-`AudioEngine::update()` 每帧只做一次：先按车辆状态刷所有 channel 的音量/音高，
-再 `System::update()`。
-
-## 混音规则
-
-引擎层**按 bank 的事件参数表**建，不再按采样名猜 idle/on/off：
-
-- `PMLB` 表头就是挂钩：`0x00` 参数 GUID、`0x20` **事件 GUID**、`0x34` 起是
-  「乐器 GUID + start + length」。所以 `engine_ext` 与 `engine_int` **各有一套采样**，
-  `set_view()` 是切换整套层，而不是筛掉带 `_int` 后缀的采样名
-  （这个车的车内采样根本不用 `_int` 命名）。
-- 每层 = 表里的一条（子采样 + rpm 区间）；同一采样占多个 layer 槽
-  （`idle`×5 / `decel_rear`×3）时按子采样归并、区间取并集。
-- **同一次录音的多个麦克风副本只留一条**：`engine_ext` 的 18 个槽里有
-  `acc_front` / `acc_rear_3` / `acc_rear_far3` 这种"同一段演奏、不同话筒"的三胞胎，
-  区间完全一样。两条一起播就是两个差几个百分点的基频同时响（实测 334 Hz +
-  351 Hz），听感是拍频和变薄。合并规则：同 `layer_base`（去掉 front/rear/far/
-  视角/编号）内部按 `mic_rank`（车尾近麦 → 车尾远麦 → 车头 → 未标注）保留最靠前
-  的那条，再用它吞掉同 base 更窄的副本。只删副本，不跨 base 合并 —— `on_low`
-  与 `on_high` 这种真正不同的层不会被误伤。
-- **覆盖权重**：区间内 1.0，区间**外**两侧各 `CROSSFADE_RANGE/2` 线性淡出
-  （车外 250 rpm、车内 200 rpm，来自 `sfx/engine.ini` / `engineINT.ini`）。淡出必须朝外：
-  朝内的话相邻两层的交界点（A 的 end == B 的 start）会同时变 0，实测整段掉 5 dB。
-- `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 **0.2–1.0** 上 → 给油层随油门淡入、
-  收油层（`decel`）常驻。AC 的原始设计**不是** on/off 互斥交叉；旧代码在
-  `throttle=0.5` 时把两层各压一半，正好把车外引擎压薄。
-  淡入曲线是 `((throttle − 0.2)/0.8)^GAMMA`，`GAMMA` 取 `sfx/engineINT.ini` 的
-  `[PEDAL_MIX] GAMMA`（官方 0.5 → 开方）。throttle 0.4 时权重 0.5，线性只有 0.25，
-  给油音色提前进来。等功率归一化会把总响度拉回 1，所以 **GAMMA 改的是 on/off 比例，
-  不是总音量**。车内总电平另乘 `MIX_VOLUME=0.75`（车外 1.0）。
-- `upsh*` / `dwsh*` 是 `rpms` 表里的**换挡过渡层**，但**必须同时是窄区间**
-  （宽度 ≤ 3000 rpm，992 的 `upsh1` 1530 / `dwsh` 2000）：R8 V10 有一条
-  `upshift` 覆盖 2000–7800（5800 宽），那是稳态层，名字撞上了 `upsh` 而已 ——
-  只按名字判会把 2000–7800 整段稳态清空。只在换挡后 14 帧内发声，
-  且**必须和换挡方向一致**（`upsh*` 只在上挡响、`dwsh*` 只在下挡响）。过渡层是
-  瞬态，所以只吃"方向 + 包络"，**不吃 rpm 区间** —— `upsh*` 录的是 5200–7400，
-  但 8600 升挡时同样要响。方向判定是全链路唯一保留的采样名判定（FEV 里没有
-  单独开关，`BEFB`/`LCNT` 那层还没解）。
-  这条曾经缺失，导致**升挡时响的全是 `dwsh*`**（降挡摩擦声，听起来像打滑）：
-  采样表里 `upsh*` 与 `acc*` 同挂 7000–9000 附近，方向一错就正好顶替了本该响的那条。
-- 同一 rpm 覆盖多层时**等功率归一**（`1/√Σw²`），再乘 `GAIN_ENGINE` 与转速增益
-  `0.55 + 0.45 × (rpm−900)/7600`；车外视角有车尾麦时丢掉车头麦（避免梳状滤波）。
-- **录制转速**按优先级取：① bank 自带的 `INST@69`（= FMOD 的 `AutopitchModulator.root`）；
-  ② 采样名里的 3–5 位转速（官方 bank 的 `ext_z4gt3_on_2500` / `5531b` / `7570a_off`）；
-  ③ 下面这套按区间推的兜底规则。
-- 兜底规则（`root_rpm`）按层的类型分三种取法：
-  - 区间锚在 0（怠速录音 `0..1200`）→ **上界**：取中点 600 会让怠速永远 1.6 倍速；
-  - 下界 ≥ 4000 的高转层（`acc_*` 7000–9000、`dwsh_*` 6800–9000）→ **下界**：
-    这些是低转录、靠变调拉到高转的层。取中点会让 pitch 在 7000–9000 停在 1.0
-    附近，**转速拉高音调不动**，升挡也就听不出掉音；
-  - 其余跨中低转的宽带层（`decel` 1000–7000）→ **中点**（实测验证：4000 与录音
-    基频推算一致）。
-- 实测（`fallback_probe` 的 rpm 台阶，主峰 Hz，括号内为 6 缸理论 rpm/20）：
-
-  | rpm | 1000 | 2000 | 3000 | 4000 | 5000 | 6000 | 7000 | 8000 |
-  |---|---|---|---|---|---|---|---|---|
-  | 改前 | 69 | 102 | 147 | 198 | 247 | 298 | 271 | 305 |
-  | 改后 | 69 | 102 | 147 | 198 | 247 | 298 | 309 | 351 |
-  | 理论 | 50 | 100 | 150 | 200 | 250 | 300 | 350 | 400 |
-
-  6000 以下误差 <2%，7000 以上仍偏低约 12%（`acc` 层真实录制转速比它的区间下界
-  还低约 12%），但已经是单调上行；换挡掉音从「听不出」变成 8600→6200 掉 2.5 个
-  半音（370 → 320 Hz，理论 5 个半音）。
-- 这个 bank **没有任何音高自动化**：89 组 `CTRL`/`CURV` 全是音量曲线（y 只有 0/1
-  或 dB），`INST` 也没有 autopitch 根。所以 rpm→pitch 是我们自己在算，上面三条
-  就是全部依据。要更准只能做每车标定：把每条层单独按 pitch 1.0 渲染、测基频，
-  反推录制转速存成 `<car>.pitch.toml`，运行时读到就用（见"待办"）。
-- **顶层区间外推到 15000 rpm**：bank 的 `PMLB` 只写到红线附近（992 是 9000），直接用会在
-  9300 以上静音；官方 `engine.ini` 的顶层采样写的就是 `OUT=15000`（红线两倍），
-  所以断油回弹、超转都还有声。
-- pitch 夹 **0.32–4.00**。下限：`decel` 一条覆盖 1000–7200，低转需要 0.24 才算
-  物理正确。上限：**换车实测出来的** —— R8 V10 的 `3229c` 覆盖 5600–20000、录在
-  3229，拉到 8500 需要 2.63 倍；夹在 1.6 时 7000/8000 rpm 的主频只有理论的一半
-  （291 / 583、333 / 667），放到 4.0 后回到 580 / 667（误差 <1%）。992 的层 root
-  来自区间规则（最大需求 9000/7000 = 1.29），不受影响。
-- 没有事件参数表的老 bank（或 `VETTURA_AUDIO_LEGACY=1`）退回旧路径：按名字分
-  idle/on/off 三层 + 等功率 on/off 交叉。
-
-非引擎层（风/胎/打滑/涡轮/传动）的音量曲线、音高与触发阈值**来自车模自己的
-`data/sounds.ini`**（`SoundConfig::for_car_dir`：先读未打包的 `data/`，否则从
-`data.acd` 解密取；读不到用官方默认值）。分工是：**曲线形状取官方值，绝对电平仍用
-我们的分层配比**（官方给的是各自总线上的比例，直接当总线增益会把风噪放大近 5 倍）。
-
-实测 992 的 `sounds.ini` 与官方默认不同：`[SKIDS] MIX_VOLUME=0.65`、
-`[WIND] VOLUME_GAIN=0.70 / SPEED_GAIN_1=0`（只保留线性项）、
-`[TYRE_ROLLING] VOLUME_GAIN=0.80`、`[BACKFIRE] MINRPM=6500 / MAXRPM=12000`、
-`[ENGINE] POSITION=rear`。所以回火窗口按车走，不再是我们拍的 3500–15000。
-
-其余配比（风 0.20、胎 0.22、打滑 0.55、传动 0.07……），车辆总线 `MASTER_GAIN = 1.5`（+3.5 dB）。limiter（ceiling **-1 dB**）
-挂在 **master channel group** 上而不是车辆总线：挂在车辆总线上时，group 音量会在
-限幅之后再把信号抬 6 dB，实测拉转整段顶到 0 dBFS 削波。
-一次性音效**暂停态起播**，设好 pitch/音量再放，回火不会"啪"一下。
-换挡的一次性音效本身是**纯低频的机械闷响**（`gearup` 45 Hz / `gearupEXT` 51 Hz，
-1 kHz 以上低 36 dB），所以每次换挡峰值会被它顶一下，这是素材特性，不是层叠问题。
-所有 `set_volume` / `set_pitch` 都**忽略单条失败**：声道被回收时不打断整帧。
-
-采样分类规则只剩一处入口 `roles.rs::classify()`，现在只服务**没有参数表的容器
-事件**（回火 / 打滑 / 涡轮 / 喇叭 —— 这 20 条在 bank 里只挂容器乐器，成员列表
-还没解析出来）。
-
-## 换车交叉验证（992 GT3 R vs R8 LMS Evo II）
-
-拿第二辆车跑同一条链路，用来发现"只在一辆车上成立"的假设：
-
-| 项 | 992 GT3 R | R8 LMS Evo II | 结论 |
-| --- | --- | --- | --- |
-| bank | 149 MB / FEV 0x50 | 25 MB / FEV 0x50 | 同格式，链路直通 |
-| 事件 | 19 | 13（无 `turbo`，自然吸气） | 按类型绑定都命中 |
-| 采样 | 53 | 46 | — |
-| 引擎层 | ext 5 / int 6 | **ext 9 / int 14** | 层数完全由 bank 决定 |
-| 录制转速来源 | 区间规则（名字无数字） | **全部来自采样名**（`3229c` / `8236e` …） | 名字解析是真数据 |
-| `transmission` 层 | 3 条 | **0 条**（只有一条 `transmission`，无档位后缀） | 数据缺口，不猜 |
-| `sounds.ini` | 读到了 | **一开始读不到，已修**：ACD 的 key 用**小写 car id**，而目录名是 `TRR_GT3_...`；`from_path` 现在先按小写派生、再用「解出来像不像文本」校验 | 修完 R8 读到 `MINRPM=5500`（默认是 3500），992 不受影响 |
-| 整圈峰值 / RMS | −3.2 dBFS / −19.3 dB | **−1.0 dBFS / −11.9 dB** | R8 采样母带 RMS −9 dB，比 992 响 7 dB |
-
-三处**因为换车才暴露**的问题（前两个已修）：
-
-1. **pitch 上限 1.6 把高转砍半**：R8 的 `3229c` 需要 2.63 倍 → 7000/8000 rpm 主频
-   只有理论的一半。改成 4.00 后回到 580 / 667 Hz（<1%）。
-2. **`upshift` 被误判成过渡层**：R8 那条是 2000–7800 的稳态层，按名字判会让整段静音。
-   改成"名字匹配 + 区间宽度 ≤ 3000"。
-3. **R8 响度顶满 limiter**：这是采样母带电平，不是混音问题。AC 靠 bank 里
-   `INST@16` 的乐器音量（R8 有 −6/−3 dB）压回来，而那个字段还没和采样关联上。
-   目前**没有自动校准**（见"已知坑"）。
+`bundled/` 的内容不入库、`--no-bundle` 出包不带；内置资源运行时落到
+`user://mods/bundled/audio/`，`FmodSystem.use_bundled_master_bank()` 会先找它，再退回
+`res://bundled/audio/`，最后是 `.cache/ac/sfx/`（开发机）。
 
 ## Godot 侧（`FmodSystem`）
 
 | 方法 | 用途 |
 | --- | --- |
-| `start(max_channels)` | 启动 FMOD；建议 96（每条循环采样常驻一个 channel） |
-| `set_cache_dir(path)` | FSB 解包落点；**Android 必须传 `OS.get_cache_dir()`** |
-| `load_car_path(path)` | 定位 bank + 建立混音层 |
-| `set_view(cockpit)` | 座舱用 `_int`、车外用 `_ext` 采样 |
-| `set_vehicle_state(rpm, throttle, load, speed, gear, slip)` | 每帧推一次 |
-| `stop()` | 卸载混音层（换车） |
-| `is_linked()` / `is_ready()` / `last_error()` / `fallback_summary()` | 诊断 |
+| `start(max_channels)` | 启动 Studio；默认 96 |
+| `use_bundled_master_bank()` | 指向内置 `common.bank`；找不到返回 `false` |
+| `set_master_bank(path)` | 显式指定 `common.bank` |
+| `load_car_path(path)` | 加载车 bank + 建常驻实例 |
+| `set_view(cockpit)` | 座舱用 `_int`、车外用 `_ext` |
+| `set_vehicle_state(rpm, throttle, load, speed, gear, slip, brake, tyre_load, turbo_bar)` | 每帧一次 |
+| `set_volume(group, 0..1)` | 音量分组：`master` / `engine` / `tyres` / `effects` |
+| `start_event(name)` / `stop_event(name)` | 按住播放（喇叭）：按下起、松开停 |
+| `set_paused(bool)` | 暂停整条 `bus:/`（设置页、切后台） |
+| `set_spatial(car: Transform3D, listener: Transform3D, distance_scale)` | 车 / 相机的位姿（朝向要一起给） |
+| `set_occlusion(0..1)` | 额外的直达声遮挡（环境遮挡由 `WorldBody.occlusion` 提供） |
+| `set_redline_rpm(rpm)` | 断油转速，驱动 `limiter` 事件 |
+| `trigger_event(name)` | 一次性事件（喇叭/车门） |
+| `stop()` | 卸载（换车） |
+| `is_linked()` / `is_ready()` / `last_error()` / `summary()` / `peak_db()` | 诊断 |
 
-`probes/fmod_probe.tscn` 验证加载与层数；`game/drive.gd` 与 `probes/ai_lap.gd`
-是实际接入点（每帧 `set_vehicle_state`，WAV 模式下额外 `step_audio()`）。
+`probes/fmod_probe.tscn` 是冒烟：起播 + 半秒后量峰值。`game/drive.gd` 与
+`probes/ai_lap.gd` 是实际接入点（每帧 `set_vehicle_state`，WAV 模式下额外 `step_audio()`）。
 
-## 验收：rpm 台阶 + WAV
+## 前端接线
+
+| 入口 | 行为 |
+| --- | --- |
+| 设置 → 音频 | 四档滑杆：主音量（`audio/master_volume`，同时作用于 Godot 总线）+ 引擎 / 胎噪 / 特效（`engine_volume` / `tyres_volume` / `effects_volume`）。改一项 → `GameSettings.changed` → 驾驶/展厅的 `set_volume()` → FMOD 总线组 |
+| 喇叭 | `game_horn`（H / 手柄 R3）按住 → `start_event("horn")`，松开 `stop_event("horn")`；开设置、离开场景时主动松开，避免卡住 |
+| 暂停 | 打开设置（`get_tree().paused = true`）时 FMOD 不会自己停，显式 `set_paused(true)`；关闭恢复 |
+| 切后台 | `NOTIFICATION_APPLICATION_FOCUS_OUT/IN` 暂停/恢复总线 |
+| 展厅（`main.tscn`） | 加载车模时同步启动音频，怠速 1200 rpm，踩油门（触屏/键盘）拉到 6200；换涂装不重复加载 bank |
+| 录视频 | `VETTURA_AUDIO_WAV=<path>` 把输出切成 `WavWriterNrt`，DSP buffer 设成 1/60 s；GDScript 每帧 `step_audio()` 推进一帧，WAV 长度与仿真/视频长度天然一致。`scripts/record_ai_lap.py` 用它混流出带声 mp4 |
+
+音量分组落到哪些总线（名字来自 `common.bank` 的 23 条）：
+
+| 组 | 总线 |
+| --- | --- |
+| `master` | `bus:/`（并乘固定 −3 dB 余量） |
+| `engine` | `grp_engine_ext/int`、`grp_gear_ext/int`、`grp_transmission`、`grp_turbo`、`grp_limiter` |
+| `tyres` | `grp_skid_ext/int`、`grp_wheel_open/closed`、`grp_surfaces` |
+| `effects` | `grp_backfire_ext/int`、`grp_horn`、`grp_door`、`grp_bodywork`、`grp_collisions`、`grp_tractioncontrol_ext/int` |
+
+## 验收
 
 ```bash
-cargo run -q --manifest-path audio/Cargo.toml --features fmod --example fallback_probe -- \
-  mods/trr_porsche_992_gt3r /tmp/fb.wav 0.5     # 第三个参数是油门
+# Godot 侧（需 --features fmod + 真车）：PASS 要求 -40 < peak < 0 dBFS
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn
+FMOD_PROBE_RPM=8500 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn
+FMOD_PROBE_CAM=front /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn   # 车体遮挡
+FMOD_PROBE_CAM_Z=60 FMOD_PROBE_DIST=7 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn   # 距离衰减
+
+# 事件参数表 / 总线表（真实 dump）
+cargo run -q --manifest-path audio/Cargo.toml --features fmod --example studio_probe -- \
+  mods/trr_porsche_992_gt3r/sfx/trr_porsche_992_gt3r.bank \
+  bundled/audio/common.bank bundled/audio/common.strings.bank engine_ext \
+  .cache/fmod/runtime/macos/libfmod_distance_filter.dylib --dump
 ```
 
-每段 1 秒、rpm 1000→8000 每 1000 一段。用 ffmpeg 逐段量：
+## 已知边界
 
-```bash
-i=0; for rpm in 1000 2000 3000 4000 5000 6000 7000 8000; do
-  ffmpeg -hide_banner -nostats -ss $i -t 1 -i /tmp/fb.wav -af astats -f null - 2>&1 \
-    | grep -E "Peak level dB|RMS level dB" | sed 's/.*: //' | tr '\n' ' '
-  echo " rpm=$rpm"; i=$((i+1));
-done
-```
-
-2026-12 实测（Porsche 992 GT3R，油门 0.5 / 1.0）：
-
-| rpm | 峰值 (0.5) | RMS (0.5) | 峰值 (1.0) | RMS (1.0) |
-| --- | --- | --- | --- | --- |
-| 1000 | -10.3 | -23.5 | -9.0 | -22.5 |
-| 3000 | -8.8 | -21.6 | -7.5 | -20.2 |
-| 5000 | -7.7 | -20.4 | -6.8 | -19.0 |
-| 8000 | -6.5 | -18.4 | -6.7 | -15.7 |
-
-验收标准：无削波（`Flat factor = 0`）、相邻段响度差 < 3 dB、没有静音段。
-
-## 已知坑
-
-- **车模之间的响度不统一**：GAIN_ENGINE 是全局的，采样母带电平差多少，输出就差多少
-  （R8 −11.9 dB vs 992 −19.3 dB）。AC 的正确做法是 `INST@16` 的乐器音量 +
-  engine.ini 的 `MIX_VOLUME`；前者还没关联到采样（`INST → WAIB → 采样` 缺一跳），
-  后者 R8 这类 mod 根本没提供。可选的补救：加载时测每条循环采样的 RMS 做归一化
-  （要读 PCM），或加一份 per-car 标定增益。
-- **`data.acd` 的 key 是「小写 car id」**，不是目录名原样。目录名带大写（`TRR_GT3_…`）
-  时用原样派生会解出二进制乱码 —— 而且结构完全合法，只是内容是垃圾。`from_path`
-  现在先试小写、再用「第一个条目按 UTF-8 解是否像文本」校验，失败才回退原样。
-
-
-1. Core API 的 `Channel::set_frequency` 单位是 **Hz**，不是倍率；用 `set_pitch`
-   （1.0 = 原速）。
-2. 不要在 `Studio::update()` 之后再调 `System::update()`（同一缓冲推两次会断续）；
-   现在只用 Core，`update()` 只有一处。
-3. `std::env::temp_dir()` 在 Android 沙箱通常不可写：FSB 解包会静默失败 → 整机
-   无声。必须 `set_cache_dir(OS.get_cache_dir())`。
-4. 一次性音效必须 `play_sound(..., paused=true)` 起播，不能先播再设参数。
-5. `get_parameter_description_*` 不会让 handle 失效——之前的判断是 bus 缺失导致
-   实例被销毁，误归因到了参数查询上。
+- **一次性事件的成员表不需要了**：`event → 乐器` 那一跳原本是自混音路线的缺口，
+  Studio 直接播事件，绕开它。
+- **Android 未验证**：`libfmod_distance_filter.so` 在 APK 里由 `pack_fmod.py` 注入，
+  但没跑过真机；插件加载失败时车 bank 会报 54。
+- **遮挡只有"通视 / 挡住"两档**：Jolt 射线没有材质信息，命中就按 0.7（−10 dB），
+  不分混凝土墙和铁丝网；车体自遮挡仍是近似盒。
+- **`turbo` 的 `bov` / `bov_decay` 没接**：AC 的 `bov` 来自物理帧（`turbo_bov`），
+  我们只有 `turbo_bar`，凭空造一个"收油就放气"会变成猜，所以先留默认值。
+- **`engine.ini` 的 `DISTANCE_SCALE` 故意没用**：它是车模数据，但语义是"衰减多陡"，
+  实测 60 m 处 ×6 基本静音；我们只有玩家自己一辆车、最近的机位 6 m，跟随它只会让
+  外部机位莫名变小声，所以 `distance_scale` 仍由调用方按机位给。
+- **车模之间的响度仍有差**：`bus:/` 是全局的，R8 的采样母带比 992 响约 7 dB；要拉平得
+  逐车标定或读 `INST` 的乐器音量（Studio 路线下由 bank 自己带，实测 992 全 0 dB、
+  R8 有 −6/−3 dB，所以差异已经比自混音小）。
 
 ## 打包 / 发行
 
-`scripts/pack_fmod.py` 会把 `libfmod*.dylib` / `.so` / `.dll` 复制进导出目录，
-GDExtension 的 rpath 带 `@loader_path`、`@loader_path/../Frameworks`（macOS）与
-`$ORIGIN`、`$ORIGIN/../lib`（Linux）。Android 的库落在 `lib/<abi>/`，由 bionic
-默认搜索路径加载。
+`scripts/audio/pack_fmod.py` 把 `libfmod*.dylib` / `.so` / `.dll` 与
+`libfmod_distance_filter.*` 复制进导出目录：GDExtension 的 rpath 带 `@loader_path`、
+`@loader_path/../Frameworks`（macOS）与 `$ORIGIN`、`$ORIGIN/../lib`（Linux）；Android 的
+库落在 `lib/<abi>/`。**Distance Filter 现在是必需项**——缺了它车 bank 直接加载失败。
 
-Distance Filter 插件现在**不再需要**（不加载 Studio bank），脚本仍会打包，
-留着是为了以后可能重新引入 Studio 路径时不用改脚本。
+发行还需署名：
+
+> FMOD is a trademark of Firelight Technologies Pty Ltd. FMOD Sound System,
+> copyright Firelight Technologies Pty Ltd.
+
+## 坑（都是实测踩出来的）
+
+1. **插件顺序**：`initialize → load_plugin → common.bank → 车 bank`。插件放在 bank 之后
+   加载不会补，车 bank 已经失败了。
+2. **mod 车没有路径表**：`getEvent("event:/cars/.../engine_ext")` 返回 74，只能走 GUID。
+   官方车（z4）两种都行。
+3. **`set_metering_enabled` 要 input + output 都开**，只开 input 时 `peaklevel` 恒为 0，
+   会被误判成"没出声"。
+4. **实例音量是线性倍率**，不是 dB；`mix_volume` 直接乘。
+5. **`get_parameter_description_*` 不会让 handle 失效**——之前在自混音路线上的判断是
+   把 bus 缺失误归因到了参数查询上。

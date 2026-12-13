@@ -1,14 +1,14 @@
-//! Assetto Corsa 车模音频：bank 发现 + FSB5 采样分层混音。
+//! Assetto Corsa 车模音频：bank 发现 + FMOD Studio 播放。
 //!
-//! AC1 是 FMOD Studio 1.08.12，`sfx/<car>.bank` 是 Studio bank；但没有 `common.bank`
-//! （master bus）时拿不到 `bus:/`
-//! 混音树，Studio 事件在 AC bank 上起不来。因此这个 crate 直接：
+//! AC1 的车模音效就是 FMOD Studio bank。本 crate 做三件事：
 //!
 //! 1. 读 `sfx/GUIDs.txt`，拿到事件名与 GUID（[`guids`]）；
 //! 2. 定位 `sfx/<car_id>.bank`（[`manifest`]）；
-//! 3. 从 bank 里切出 FSB5 采样，按事件参数表分层（`bank`）与名字兜底（`runtime::roles`）；
-//! 4. `data/sounds.ini` 的音量/音高/触发阈值（[`sound`]）；
-//! 5. 用 FMOD Core API 的 channel 分层混音，rpm/throttle/挡位驱动音量与音高。
+//! 3. 交给 FMOD Studio：`common.bank` 提供总线，车 bank 提供事件，参数按事件
+//!    自己声明的名字转发（[`runtime`]）。
+//!
+//! 我们**不再**从 bank 里切 FSB5 自己分层——那需要一份"哪个采样在哪个转速"的
+//! 目录，而 bank 里没有这份目录，只能猜。音色与分层交回 Kunos 的工程。
 //!
 //! SDK 版本（`docs/audio.md`）：
 //!
@@ -18,7 +18,6 @@
 //! 没找到本地 SDK 时，build.rs 会输出 `fmod_sdk_missing`，`AudioEngine` 保留 API
 //! 但 `start()` 返回 [`AudioError::NotLinked`]，因此 workspace 仍能编译/测试。
 
-pub mod bank;
 pub mod error;
 pub mod guids;
 pub mod manifest;
@@ -28,5 +27,5 @@ pub mod sound;
 pub use error::{AudioError, Result};
 pub use guids::{SoundEvent, parse_events, parse_events_for};
 pub use manifest::{GUIDS_NAME, SFX_DIR, SoundManifest};
-pub use runtime::{AudioEngine, ENGINE_FAR_M, ENGINE_NEAR_M, SpatialState, VehicleParams, distance_gain};
+pub use runtime::{AudioEngine, SpatialState, VehicleParams};
 pub use sound::{EnginePosition, SoundConfig};
