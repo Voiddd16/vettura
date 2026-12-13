@@ -17,6 +17,8 @@ extends Node3D
 @export var enable_tyres := true
 @export var enable_extra := true
 @export var enable_weather := true
+@export var enable_mirror := true
+@export var enable_skid_marks := true
 @export var quality := "medium"
 
 var _world: WorldBody
@@ -31,6 +33,8 @@ var _brake_fx: Node3D
 var _tyres_fx: Node3D
 var _extra_fx: Node3D
 var _weather_fx: Node3D
+var _mirror_fx: Node3D
+var _skid_fx: Node3D
 
 var _attached := false
 var _polls := 0
@@ -41,6 +45,20 @@ var _weather_timer := 0.0
 
 
 func _ready() -> void:
+	# 调试：`VETTURA_FX_OFF=mirror,tyres` 关掉指定模块，用来定位“是哪一块把画面改坏了”。
+	var off := OS.get_environment("VETTURA_FX_OFF").to_lower()
+	for name in off.split(",", false):
+		match name.strip_edges():
+			"rain": enable_rain = false
+			"grass": enable_grass = false
+			"lighting": enable_lighting = false
+			"particles": enable_particles = false
+			"brake": enable_brake_disc = false
+			"tyres": enable_tyres = false
+			"extra": enable_extra = false
+			"weather": enable_weather = false
+			"mirror": enable_mirror = false
+			"skid": enable_skid_marks = false
 	set_process(true)
 
 
@@ -174,6 +192,22 @@ func _build_effects() -> void:
 		_tyres_fx.name = "TyresFX"
 		add_child(_tyres_fx)
 		_tyres_fx.setup(_cars, car_records)
+
+	if enable_mirror and OS.get_environment("VETTURA_NO_MIRROR") != "1":
+		# 后视镜：一张 4:1 离屏纹理 + 车模镜面网格换材质（AC 的 MirrorTextureRenderer 同义）。
+		_mirror_fx = load("res://game/render/car_mirror.gd").new()
+		_mirror_fx.name = "CarMirror"
+		add_child(_mirror_fx)
+		_mirror_fx.quality = quality
+		_mirror_fx.setup(_world, _cars)
+
+	if enable_skid_marks:
+		# 滑痕：轮胎在路面上留下的黑带（AC 的 SkidMarkBuffer 同义）。
+		_skid_fx = load("res://game/fx/skid_marks.gd").new()
+		_skid_fx.name = "SkidMarks"
+		add_child(_skid_fx)
+		_skid_fx.quality = quality
+		_skid_fx.setup(_world, _cars)
 
 	if enable_extra:
 		_extra_fx = load("res://game/fx/extra_fx.gd").new()
