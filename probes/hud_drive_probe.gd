@@ -72,7 +72,9 @@ func _ready() -> void:
 		])
 	_print_hud_tree(hud)
 	if OS.get_environment("HUD_DRIVE_DUMP_MATS") == "1":
-		var car := _drive._car
+		# `_drive` 声明成 `Node`，`_drive._car` 是动态访问，类型推不出来；
+		# 显式标注，否则 `:=` 在"警告即错误"下直接让整个脚本解析失败。
+		var car: Node = _drive._car
 		if car != null:
 			var seen := {}
 			for node in car.find_children("*", "MeshInstance3D", true, false):
