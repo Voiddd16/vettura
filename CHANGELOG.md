@@ -5,6 +5,208 @@
 
 ## 未发布
 
+### 修复：外部涂装“没加载”——其实是 detail 层把涂装乘成了深灰拉丝
+
+选 `1_2022_st_racing_28` 时整车是深灰拉丝，看着像涂装没生效。实际涂装贴图
+（`EXT_Skin.dds`，4096²）**已经加载**，真正的问题是 `EXT_Carpaint_Inst` 的
+`txDetail` 槽挂着碳纤维纹 `T_CarbonFiber_Twill_R.dds`（均值 0.13），而 Godot 的
+detail 层是**无条件**乘法。
+
+AC 的 `considerDetails`（`mods/imitate/acc-shaders/.../utils_ps.fx`）带遮罩：
+
+```hlsl
+txDiffuseValue = lerp(txDiffuseValue, txDetailValue * txDiffuseValue, 1 - txDiffuseValue.a);
+```
+
+修法是把这个权重烘进 Godot 的 `detail_mask`：
+
+- **`texture.rs`**：新增 `detail_mask_from_diffuse()`，把 `1 - diffuse.a` 写成 L8
+  单通道贴图（车漆 4096² 是 16 MB，用 RGBA8 要 64 MB）。
+- **`material.rs`**：接上 `detail_mask`；`detail_uv_layer` 由 **UV1(0) 改为
+  UV2(1)**——旧值让 `uv2_scale`（`detailUVMultiplier`）从未生效，detail 按 1:1
+  铺满整个 UV，这是"拉丝"的另一半原因，也是内饰碳纤维/alcantara 编织纹理
+  一直显示不出来的原因（A/B 实测：UV1 时碳纤维完全消失）。
+
+验收：M4 三套涂装（#28 迷彩 / #82 白蓝红 / 原厂深灰）区分明确；Porsche 992
+（18 套）与 Audi R8（13 套）无回归；Daytona 实车 chase 机位涂装正确；
+`godot/kn5` 17 项单元测试全绿。文档同步到 `docs/rendering.md` §4.1。
+
+新增验收探针 `probes/verify_probe.tscn`：一次跑完「外部 3/4 + 座舱 + 轮毂」
+三组机位，并 dump 每个带 detail 层材质的 `detail_uv_layer` / `uv2_scale` /
+`detail_mask` 尺寸，用来一次性排查涂装与细节层的所有材质。
+
+```bash
+CAR=res://mods/bmw_m4_gt3_acc SKINS=1_2022_st_racing_28,0_2022_bmw_82 \
+  OUT_DIR=/tmp/verify godot --path . --resolution 1280x720 res://probes/verify_probe.tscn
+```
+
+> 排查坑：`AcCar` 属于 **sim 扩展**，静态链接了自己那份 `vettura-godot-kn5`。
+> 只重编 `ext/kn5` 不会改变 `AcCar.instantiate()` 的行为，必须同时重编 `ext/sim`。
+
+### 修复：车窗“看不见”，车看起来像没外壳
+
+`GLASS_OPACITY` 原来是 0.30，加上玻璃材质 `metallic = 0`，等于一层几乎全透明的灰纱：
+从外面能清楚看到防滚架和座椅，读起来像“车壳没渲染”。改成 **0.55** 不透明度 +
+`metallic 0.35` / `roughness ≤ 0.10`，玻璃能接住 ReflectionProbe/天空的环境色，
+才有“面”。（`godot/kn5/src/convert.rs`、`material.rs`）
+
+顺带加的排查开关：`VETTURA_FX_OFF=mirror,tyres,…`（逐个关 FX 模块）、
+`VETTURA_LOD_OFF=1`（关网格 LOD）、`VETTURA_NO_SSR=1`（关 SSR）；
+`probes/ai_lap` 支持 `AI_LAP_SHOT_AT/SHOT_DIR` 静帧截图；
+`probes/hud_drive_probe` 支持 `HUD_DRIVE_CAR/LIVERY/DUMP_MATS`。
+
+### 新增：Rust 侧读出 `lods.ini` / `ambient_shadows.ini`，以及原生分辨率验收
+
+- **`assets`**：`CarFolder` 新增 `lod_distances()`（`[LOD_n] IN/OUT`）、
+  `cockpit_hr_distance()` / `driver_hr_distance()`（`DISTANCE_SWITCH`，默认 2 / 15 m）、
+  `ambient_shadow_size()`（`[SETTINGS] WIDTH/LENGTH`，**半长**）。都在 `data.acd` 里，
+  GDScript 读不到，所以在 Rust 侧读。
+- **`ext/sim`**：`AcCar` 委托这三个方法；`VehicleBody` 生成时把值快照进去，
+  并导出 `ambient_shadow_size()` / `cockpit_hr_distance()` / `driver_hr_distance()` 给 GDScript。
+- **`weather_rig`**：车底假阴影尺寸改用 `ambient_shadows.ini` 的 `WIDTH/LENGTH × 2`
+  （实测 M4 为 2.29 × 5.52 m），没有该文件的 mod 仍用车模 AABB。
+- **验收分辨率**：`VETTURA_RENDER_SCALE=1.0` 跳过像素预算与动态分辨率，按原生像素出图
+  ——默认全屏预算会把 2880×1800 渲在 40% 再上采样，后视镜/滑痕这种小部件根本看不清。
+- **`fx_probe`**：默认改用车的**第一个 skin**（KN5 自带外观常是作者对照用的噪点/碳纹贴图），
+  `FX_SKIN=<skins 目录名>` 指定，`FX_SKIN=__stock__` 回到自带外观。
+
+### 新增：后视镜、贴图版车底阴影、滑痕
+
+三条都照 AC 的实现搬（参考来源见 `docs/rustyac-code-borrow.md`）：
+
+- **后视镜**（`game/render/car_mirror.gd` + `mirror_glass.gdshader`）：一张 **4:1** 的
+  `SubViewport` 纹理（宽 384 / 高 96，high 档开 MSAA + far 800 m），镜子相机放在车头
+  朝车尾看，整车挪到 layer 20 让镜子相机排除（否则镜子里是自己的内饰）；车模里
+  `MIRROR_L/R` 的材质换成镜面 shader，只取后视纹理中间那条带。之前座舱视角**完全没有**镜子。
+- **车底阴影改用真贴图**（`weather_rig.gd` + `contact_shadow.gdshader`）：读车目录的
+  `body_shadow.png` + `tyre_0..3_shadow.png`（AC 的 `CarFakeShadow` 同源资产），车身一块 +
+  四个 0.3 m 的轮胎印记，逐帧贴地；没有贴图的 mod 仍退回程序化圆角矩形。
+- **滑痕**（`game/fx/skid_marks.gd`）：MultiMesh 环形缓冲 2200 段，滑移 ≥0.35 且贴地时
+  每 0.25 m 落一段，离地 0.02 m，alpha 随滑移加深（AC `SkidMarkBuffer` 同义）。
+
+`fx_runtime` 新增 `enable_mirror` / `enable_skid_marks` 两个开关；`probes/fx_probe.gd`
+新增 `FX_SHOT_CAM="rel:..."`（相对车辆机位）、`FX_SLIP_DEBUG`、`FX_DUMP_MIRROR`。
+
+### 修复：车看起来“飘在天上”（雨天没有影子）
+
+先量再说：`fx_probe` 的贴地诊断显示车模是**踩在地上**的——Daytona（31° 倾斜）与
+纽北（平地）的车节点离地差都是 0.00，逐轮胎底比脚下地面低 0.02–0.13 m（胎被压扁的
+量），轮心高 0.35–0.40 m。所以“飘”不是几何，是**没有影子**：
+
+- **雨天的光比把阴影吃掉了**：`STORM` 预设原来是 `sun_energy=0.40 / ambient_energy=2.6`，
+  直射/环境比 0.15，方向光阴影只值 13% 的差——干天关阴影改 13.9% 的像素，雨里只有
+  **1.7%**。全场（车、灯柱、看台）都没影子，看起来像贴纸。现在 `sun=1.55 / ambient=1.45`、
+  `shadow_opacity 0.14 → 0.62`，阴天仍是低对比，但物体开始落地。
+- **接触阴影本身三处坏**：只给主车做（AI 车没有）、位置在 2 Hz 的 `_drive_runtime` 里
+  更新（40 m/s 时落后 20 m）、水平面只跟 yaw（遇到 31° 倾角一半扎进路面）。
+- **着色器有硬边**：圆角矩形 SDF 的 `half_box=1.0` 让 alpha 在四边形边缘被硬切，
+  加大强度后直接变成“一块深色方砖”。`half_box` 收到 0.62，边缘在贴图内收干净。
+
+现在每辆 `VehicleBody` 一块影子，逐帧跟随，法线按 `surface_sample_at` 三点差分
+（10 Hz）躺在坡面上，尺寸取车模 AABB（1.26/1.52 倍），中心再按光照方向水平偏 0.5 m
+（`h·|水平|/|竖直| × 0.5`，太阳接近天顶时退回居中），强度 0.58（干）→ 0.86（湿）——
+越湿越重，因为雨里方向光阴影已经被压掉。四轮离地 ×0.15；超过 1.2 m 或打不到地面
+（展厅浮空车）直接隐藏，不会出现一块影子吊在半空。
+
+### 修复：雨天看不见雨、草地像一条黑带
+
+三处都是“公式/单位错了”，不是效果不够猛：
+
+- **雨丝被可见度公式压成 0**：`rain_drop.gdshader` 的 alpha 乘 `max(light − bg·0.85, 0)`，
+  阴天 `bg` 亮 → 差值恒 0，16000 粒全透明。改成双向对比度（亮背景前雨丝是**被吃暗**
+  的灰线）+ 覆盖度模型，`rain_amount` 参与；长度取 `max(|v|·T, 标定 0.36 m)`，
+  `exposure_gain` 语义改为亮度总增益（默认 1.0，旧值 7.0 是把 `τ/T≈0.015` 硬拉回来的）。
+- **雨“零星几根”**：1.6 万粒摊在横向 44–80 m 的盒子里只有 0.1 粒/m³。发射盒收到
+  24–48 m（密度 ×2.5），桌面 Forward+ 粒子 ×2（high 32000），雨丝收细到 7–12 mm。
+- **草比草皮暗三四倍**：图集 `srgb_to_linear()` 与采样器 `source_color` 转两次，
+  线性值掉到 0.01。改成只转一次并抬到阴天草地反照率；地形草皮只压 8%；新增
+  `ground_tint`（草贴图平均色）让草叶与地面同色相；`fade_end` 对齐撒点半径
+  （74 → 78 m），末端改成 dither dissolve，不再是直线边界。
+- **湿路面黑成一块**：自带 `*_wet` 材质的赛道 albedo 线性值只有 0.04–0.06，平方后
+  到 0.002，水膜反光消失。改乘 0.68 + 下限 0.008，标线额外压暗 0.72。
+- `probes/fx_probe.tscn` 新增 `FX_SHOT_CAM` / `FX_SHOT_AT` / `FX_QUIT_AT`（固定机位、
+  稳态截图），并打印车坐标；AC/CSP 语义与逐条对照见 `docs/rendering-references.md`。
+
+### 变更：车模音频改走 FMOD Studio 直通，删掉自混音链路
+
+AC 的 `.bank` 本来就是 Studio bank，之前因为缺 `common.bank`（master bus）而绕开
+Studio、从 bank 里切 FSB5 自己混。那条路要维护一份"哪个采样对应哪个转速"的目录，
+而 bank 里没有这份目录——层叠与音量自动化在 `CTRL`/`CURV` 里，由 FMOD 解释——所以
+一直靠猜：修到"中低转对、高转偏一个八度"就再也收敛不了。
+
+现在按 AC 的方式加载：`load_plugin(FMOD Distance Filter)` → `common.bank`（随包放
+`bundled/audio/`）→ 车 bank，事件用 `GUIDs.txt` 的 GUID 查，参数按事件**自己声明**
+的名字转发（`studio_probe --dump` 可列出每辆车的真实参数表）。
+
+- 删除 `audio/src/runtime/engine.rs`、`roles.rs`、`bank.rs` 与依赖它们的示例
+  （`fallback_probe` / `lap_probe` / `sample_render` / `fsb_dump` / `bank_roots`）；
+- `FmodSystem` 去掉 `set_cache_dir()`（不再解包 FSB），新增
+  `use_bundled_master_bank()` / `set_master_bank()` / `trigger_event()` / `peak_db()`，
+  `fallback_summary()` 改名 `summary()`；
+- `bus:/` 固定 −3 dB 余量（`VETTURA_AUDIO_GAIN_DB` 可覆盖）：实测原始 `engine_ext`
+  8000 rpm 峰值 +1.9 dBFS 会削波，加了余量后 8500 rpm 是 −6.5 dBFS；
+- `probes/fmod_probe.tscn` 改成起播后量 master 峰值，要求 `-40 < peak < 0 dBFS`。
+
+### 补完空间化：距离、锥角、遮挡、真实参数
+
+- **`Distance` / `Event Cone Angle` 是 Studio 内置只读参数**（`--dump` 里已标 `(内置)`），
+  之前每帧手设的两个调用其实都被拒了。现在只发可写参数，这两个改由 3D 属性驱动：
+  `FmodSystem.set_spatial(car, listener, distance_scale)` 收 `Transform3D`（朝向一起给），
+  后端每帧设监听者与实例的 3D 属性，并用位置差估车速/相机速度喂多普勒。
+- **`distance_scale` 真的接上了**：落到 `System::set3DSettings` 的 rolloff scale。
+  实测 60 m 处 scale 7 直接静音（**越大衰减越快**，不是拉远）。
+- **引擎挂点按 AC 的 `computeTransforms`**：车外挂保险杠外 ±2.4 m（方向由
+  `[ENGINE] POSITION` 决定），座舱挂听者前后 0.5 m。
+- **遮挡**：AC 用 FMOD 几何，我们没上传几何，改成车体近似盒（4.4×1.9×1.1 m）做
+  线段求交，音量乘 `(1 - 遮挡)`（与 AC 的 `(1-direct) × base` 同义）。
+  实测 8 m 处：车尾 −7.1 dBFS、车头（被挡）−13.3 dBFS、关掉遮挡 −6.3 dBFS。
+  强度可用 `VETTURA_AUDIO_BODY_OCCLUSION` 调（0 = 关），另有 `set_occlusion()` 给游戏侧补。
+- **`wheel` 的 `brake` 参数**接上真实刹车踏板（`set_vehicle_state` 多一个 `brake`）；
+  **`turbo` 的 `boost`** 改用 `engine.ini [TURBO_n] MAX_BOOST`（没写才退回 1.5 bar）。
+- 修掉一条静音 bug：`transmission` / `turbo` 建实例后音量一直是 0（只设了参数没设音量）。
+- `probes/fmod_probe.tscn` 新增 `FMOD_PROBE_CAM=front` / `FMOD_PROBE_CAM_Z` / `FMOD_PROBE_DIST`
+  三个开关，用来分别验证遮挡与距离衰减。
+
+### 修复：录视频没有音轨（WAV 采集随自混音一起被删了）
+
+`VETTURA_AUDIO_WAV` 之前只用来让 `FmodSystem` 别自动 `update`，真正写 WAV 的是已删除的
+自混音引擎，所以 `record_ai_lap.py` 产出的 mp4 只有画面。
+
+- Studio 后端补回采集：`set_output(WavWriterNrt)` + `set_dsp_buffer_size(rate/60, 2)`
+  + 文件名走 `extradriverdata`；`step_audio()` 每帧推进一个 buffer，8 s 仿真 → 8.2 s WAV。
+- `record_ai_lap.py` 的输出名不再直接拼 `--track`：`res://mods/daytona_2017` 会造出
+  `build/ai_lap_res:/...` 目录，现在取最后一段并过滤非法字符。
+- 实测 992 @ Daytona roadcourse 一圈：1:35.53，138 s / 60 fps / 1080p，音轨
+  mean −14.0 dB、peak 0.0 dB（6.6 M 采样里 18 个 ≥1.0，属 AAC 过冲，无实听削波）。
+
+### 音频与前端接线：音量分组、喇叭、暂停、展厅
+
+- **设置页四档音量**：主音量之外新增引擎 / 胎噪 / 特效三档（
+  `audio/engine_volume|tyres_volume|effects_volume`），滑杆运行时生成；
+  改一项走 `GameSettings.changed` → `FmodSystem.set_volume()` → FMOD 的 `bus:/` 与
+  `grp_*` 总线组。此前滑杆只作用于 Godot 的 Master 总线，车声完全不受影响。
+- **喇叭**：新增 `game_horn`（H / 手柄 R3），按住 `start_event("horn")`、松开
+  `stop_event()`；开设置/离开场景主动松开，避免暂停后一直响。
+- **暂停与切后台**：打开设置时 `get_tree().paused` 不会停 FMOD，显式
+  `set_paused(true)` 暂停 `bus:/`；`NOTIFICATION_APPLICATION_FOCUS_OUT/IN` 同样处理。
+- **展厅有声**：`game/main.tscn` 加载车模时同步启动音频，怠速 1200 rpm，踩油门拉到
+  6200；换涂装不重复加载 bank（44 MB）。
+- `probes/fmod_probe.tscn` 覆盖 `set_volume` / `start_event` / `set_paused`；
+  `game/gyro_smoke.gd` 增加设置页音量滑杆的断言（数量、初值、写入设置）。
+
+### 环境遮挡走 Jolt 射线、限转接上
+
+- `vettura-world` 新增 `World::occlusion_between(from, to, ignore)`：`cast_ray` +
+  `exclude_body`（排除被听的车自己的碰撞体），返回最近命中点比例。单测在 Jolt 世界里
+  放一堵墙验证通视/阻挡/退化射线。
+- `WorldBody.occlusion(from, to, vehicle)` 暴露给 GDScript；`drive.gd` 每帧车外机位查
+  一次，命中按 0.7（约 −10 dB）喂给 `set_occlusion()`。座舱不查（听者就在车里）。
+- `limiter` 事件接上：`VehicleBody.redline_rpm()` → `FmodSystem.set_redline_rpm()`，
+  rpm 到断油转速后每 120 ms 重触发一次，模拟限转的连续弹。
+- 明确两条不做：`turbo` 的 `bov` 需要物理侧的 `turbo_bov`（我们只有 `turbo_bar`），
+  凭空造会变成猜；`engine.ini DISTANCE_SCALE` 语义是"衰减多陡"，实测 60 m 处 ×6
+  接近静音，跟随它只会让外部机位莫名变小声，仍由调用方按机位给。
+
 ### 修复：银行过渡处车头弹起、撞墙像橡皮墙
 
 两个都在接触层，一个是判据、一个是默认值：
