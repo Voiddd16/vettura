@@ -79,6 +79,9 @@ size_flags_vertical = 3
 theme_override_font_sizes/font_size = 18
 autowrap_mode = 3
 text = "选择一台车模"
+resize_font_to_fit = true
+minimum_font_size = 12
+maximum_font_size = 18
 
 [node name="Livery" type="VBoxContainer" parent="Margin/Layout/Columns"]
 custom_minimum_size = Vector2(280, 0)
