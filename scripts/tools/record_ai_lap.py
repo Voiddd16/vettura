@@ -231,8 +231,16 @@ def main() -> int:
     ffprobe = find_tool("ffprobe", args.ffprobe)
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    car_tag = args.car.rstrip("/").split("/")[-1] if args.car else "default"
-    out = args.out or ROOT / f"build/ai_lap_{args.track}_{args.layout}_{car_tag}_{args.view}_{stamp}.mp4"
+    # `--track/--car` 可能是 `res://mods/xxx`，直接拼进文件名会造出 `ai_lap_res:/...`
+    # 这种目录。只取最后一段并去掉路径分隔符。
+    def tag(value: str, fallback: str) -> str:
+        name = value.rstrip("/").rsplit("/", 1)[-1]
+        cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
+        return cleaned or fallback
+
+    car_tag = tag(args.car, "default") if args.car else "default"
+    track_tag = tag(args.track, "track")
+    out = args.out or ROOT / f"build/ai_lap_{track_tag}_{args.layout}_{car_tag}_{args.view}_{stamp}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     avi = out.with_suffix(".avi")
     wav = out.with_name(out.stem + "_audio.wav")
