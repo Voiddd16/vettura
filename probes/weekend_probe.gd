@@ -57,14 +57,14 @@ func _ready() -> void:
 
 	var feed: Dictionary = world.race_info()
 	var info: Dictionary = feed.get("weekend", {})
-	_expect(String(info.get("plan", "")) == plan_id, "清单 id：%s" % info)
+	_expect(String(info.get("plan", "")) == plan_id, "清单 id：%s" % [info])
 	_expect(int(info.get("index", 0)) == 1, "第 1 节，实际 %s" % info.get("index"))
 	_expect(int(info.get("total", 0)) >= 3, "至少 3 节，实际 %s" % info.get("total"))
 	_expect(bool(feed.get("armed", false)), "第一节应该已经放行")
 	_expect(bool(feed.get("active", false)), "race_info 应该是 active")
 	# 起步字段：练习赛不跑编队圈，但 HUD 必须读得到这两个字段。
 	_expect(feed.has("formation_lap") and feed.has("formation_total"),
-			"race_info 缺少起步字段：%s" % feed.keys())
+			"race_info 缺少起步字段：%s" % [feed.keys()])
 	_expect(int(feed.get("formation_total", -1)) == 0, "练习赛不该有编队圈")
 	# 调校接口：从车模 setup.ini 读可调项（没有该文件的车返回空数组，不算错）。
 	var items: Array = world.setup_items(0)
@@ -281,11 +281,11 @@ after_s = 4
 		world.stop_race()
 		return
 	var info: Dictionary = world.weekend_info()
-	_expect(info.has("opens_at") and info.has("opens_in"), "info 应带开赛时机：%s" % info)
+	_expect(info.has("opens_at") and info.has("opens_in"), "info 应带开赛时机：%s" % [info])
 	var left := float(info.get("opens_in", -1.0))
 	_expect(left > 0.0 and left <= 4.0, "正赛还要等约 4 秒，实际 %s" % left)
-	_expect(int(info.get("opens_at", 0)) > 0, "opens_at 应是绝对时刻：%s" % info)
-	_expect(float(info.get("window_left", 0.0)) < 0.0, "没写窗口时 window_left 应为 -1：%s" % info)
+	_expect(int(info.get("opens_at", 0)) > 0, "opens_at 应是绝对时刻：%s" % [info])
+	_expect(float(info.get("window_left", 0.0)) < 0.0, "没写窗口时 window_left 应为 -1：%s" % [info])
 
 	# 没到点不许推进，而且要停在原节上。
 	_expect(not world.weekend_advance(), "没到点不该推进")

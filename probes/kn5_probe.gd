@@ -8,12 +8,25 @@ extends Node3D
 ##     res://probes/kn5_probe.tscn
 ## ```
 ##
-## 打开 test/ 下的真实 F1 2008 mod，把车模实例化到场景里，然后打印
+## 打开 `mods/` 下的真实 F1 2008 mod，把车模实例化到场景里，然后打印
 ## 节点/网格/材质/挂点信息。全部信息用 `[probe]` 前缀，便于 grep。
+##
+## 参考资产不在时 SKIP（退出码 0）：下面的断言和文档里的期望值都是这几台车的，
+## 硬跑另一台车只会得到一堆「对不上」的数字。换车包用 `KN5_PROBE_ROOT`。
 
-var car_root := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/"
+const DEFAULT_CAR_ROOT := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/"
+
+var car_root := DEFAULT_CAR_ROOT
 
 func _ready() -> void:
+	var override := OS.get_environment("KN5_PROBE_ROOT")
+	if not override.is_empty():
+		car_root = override
+	if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(car_root)):
+		print("[probe] SKIP: 缺少参考车包 ", car_root,
+				"（F1 2008；用 KN5_PROBE_ROOT 指到同结构的车包）")
+		get_tree().quit(0)
+		return
 	var car_dir := ProjectSettings.globalize_path(car_root.path_join("cim_2008_ferrari"))
 	var car := AcCar.new()
 	print("[probe] car.open = ", car.open(car_dir))

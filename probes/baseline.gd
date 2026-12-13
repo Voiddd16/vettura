@@ -4,7 +4,7 @@ extends Node3D
 ## 验收目标：通过 GDExtension 把真实 AC 车放到真实 AC 赛道上，并让 Jolt 推着走。
 ## 故意不用 Input、相机、HUD，控制量直接写在脚本里，退出码即结果。
 ##
-## 用法（macOS；Godot 4.7）：
+## 用法（macOS）：
 ##
 ## ```bash
 ## /Applications/Godot.app/Contents/MacOS/Godot --headless \
@@ -15,7 +15,14 @@ extends Node3D
 ## 期望：控制台输出 `[baseline] ...` 前缀的行，最后一行 `[baseline] PASS`，
 ## 退出码 `0`。任一步失败都会 `push_error` + `quit(1)`。
 
+## 参考车（文档里的例子是 F1 2008）。本地 `mods/` 换过车包时按 `FALLBACK_CARS` 退，
+## 也可以用环境变量 `BASELINE_CAR` 显式指定；一个都没有就 SKIP（退出码 0）。
 const CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
+const FALLBACK_CARS := [
+    "res://mods/trr_porsche_992_gt3r",
+    "res://mods/TRR_GT3_audi_r8_lms_evo_ii",
+    "res://mods/bmw_m4_gt3_acc",
+]
 const TRACK_DIR := "res://mods/daytona_2017"
 const TRACK_LAYOUT := "roadcourse"
 
@@ -26,12 +33,19 @@ const RUN_S := 20.0
 const DRIVER_AIDS := [true, true]
 
 var _world: WorldBody
+var _car_dir := CAR_DIR
 var _car: VehicleBody
 var _elapsed := 0.0
 var _start: Vector3
 var _max_contacts := 0
 
 func _ready() -> void:
+    _car_dir = _resolve_car_dir()
+    if _car_dir.is_empty():
+        print("[baseline] SKIP: 本地没有可用车模（mods/ 缺参考车与回退列表）")
+        get_tree().quit(0)
+        return
+
     _world = WorldBody.new()
     add_child(_world)
 
@@ -42,7 +56,8 @@ func _ready() -> void:
     print("[baseline] track=", _world.track_root(), " layout=", _world.track_layout(),
             " objects=", _world.track_object_count())
 
-    _car = _world.spawn_vehicle_from_path(CAR_DIR)
+    print("[baseline] car=", _car_dir)
+    _car = _world.spawn_vehicle_from_path(_car_dir)
     if _car == null:
         push_error("[baseline] spawn_vehicle_from_path failed")
         get_tree().quit(1)
@@ -70,6 +85,17 @@ func _physics_process(delta: float) -> void:
 
     if _elapsed >= RUN_S:
         _finish()
+
+## 参考车 → 回退列表 → `BASELINE_CAR`：都找不到返回空串（调用方 SKIP）。
+func _resolve_car_dir() -> String:
+    var override := OS.get_environment("BASELINE_CAR")
+    if not override.is_empty():
+        return override
+    for path in [CAR_DIR] + FALLBACK_CARS:
+        if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(path)):
+            return path
+    return ""
+
 
 func _contacts() -> int:
     var count := 0

@@ -71,15 +71,43 @@ func _ready() -> void:
 			speed, state.player.gear(), state.player.rpm(), state.cars.size(), state.delta,
 		])
 	_print_hud_tree(hud)
+	if OS.get_environment("HUD_DRIVE_DUMP_MATS") == "1":
+		var car := _drive._car
+		if car != null:
+			var seen := {}
+			for node in car.find_children("*", "MeshInstance3D", true, false):
+				var mi := node as MeshInstance3D
+				if mi == null or mi.mesh == null:
+					continue
+				for surface in mi.mesh.get_surface_count():
+					var mat := mi.get_surface_override_material(surface)
+					if mat == null:
+						mat = mi.mesh.surface_get_material(surface)
+					var base := mat as BaseMaterial3D
+					if base == null:
+						continue
+					var key := "%s|%d|%.2f|%.2f|%s" % [base.resource_name, base.transparency,
+						base.albedo_color.a, base.roughness, str(base.shading_mode)]
+					if seen.has(key):
+						continue
+					seen[key] = true
+					print("[hud-drive] mat %s" % key)
 	_save()
 	_finish()
 
 
 func _apply_track_and_car() -> void:
+	var wanted_car := OS.get_environment("HUD_DRIVE_CAR").strip_edges()
+	if wanted_car.is_empty():
+		wanted_car = "trr_porsche_992_gt3r"
 	for entry in ModLibrary.cars():
-		if String(entry.path).get_file() == "trr_porsche_992_gt3r":
+		if String(entry.path).get_file() == wanted_car:
 			GameSettings.set_value("garage", "car_path", entry.path)
 			break
+	var wanted_skin := OS.get_environment("HUD_DRIVE_LIVERY").strip_edges()
+	if not wanted_skin.is_empty():
+		GameSettings.set_skin_for_car(String(ModLibrary.cars().filter(
+			func(e): return String(e.path).get_file() == wanted_car)[0].path), wanted_skin)
 	for entry in ModLibrary.tracks():
 		if String(entry.path).get_file() == "daytona_2017":
 			GameSettings.set_value("race", "track_path", entry.path)

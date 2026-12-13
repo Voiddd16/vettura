@@ -129,6 +129,11 @@ const TC_ON := true
 var _world: WorldBody
 var _car: VehicleBody
 var _elapsed := 0.0
+## 静帧截图：`AI_LAP_SHOT_AT="12,45,78"`（秒）+ `AI_LAP_SHOT_DIR`。跑一圈时
+## 在几个时刻各存一张，用来对比视角/涂装/画质，不必录视频再抽帧。
+var _shot_times: Array[float] = []
+var _shot_dir := ""
+var _shots_taken := 0
 var _max_lap_s := 300.0
 var _target_laps := 1
 var _start: Vector3
@@ -226,6 +231,13 @@ var _upscaler_window := Vector2i.ZERO
 
 func _ready() -> void:
 	_max_lap_s = _env_float("AI_LAP_MAX_S", MAX_LAP_S_DEFAULT)
+	_shot_dir = _env_text("AI_LAP_SHOT_DIR", "")
+	for text in _env_text("AI_LAP_SHOT_AT", "").split(",", false):
+		var value := text.strip_edges().to_float()
+		if value > 0.0:
+			_shot_times.append(value)
+	if not _shot_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(_shot_dir)
 	_target_laps = int(_env_float("AI_LAP_LAPS", TARGET_LAPS_DEFAULT))
 	_require_lap = _env_float("AI_LAP_REQUIRE_LAP", 1.0) > 0.5
 	_car_dir = _res_path(_env_text("AI_LAP_CAR", CAR_DIR))
@@ -508,17 +520,18 @@ func _setup_audio() -> void:
 	if not _audio.start(64):
 		push_warning("[ai-lap] FMOD 未启动（%s），本圈无声" % _audio.last_error())
 		return
-	_audio.set_cache_dir(OS.get_cache_dir())
+	_audio.use_bundled_master_bank()
 	if not _audio.load_car_path(_car_dir):
 		push_warning("[ai-lap] 声效 bank 加载失败（%s），本圈无声" % _audio.last_error())
 		return
 	_audio.set_view(_view == "cockpit")
+	_audio.set_redline_rpm(_car.redline_rpm())
 
 	_audio_ready = true
 	print("[ai-lap] audio on: bank=%s" % _audio.soundbank_path())
-	print("[ai-lap] audio layers: %s" % _audio.fallback_summary())
+	print("[ai-lap] audio: %s" % _audio.summary())
 
-## 每帧把车辆状态喂给混音层。
+## 每帧把车辆状态喂给音频后端。
 func _update_audio(_delta: float) -> void:
 	if not _audio_ready:
 		return
@@ -529,8 +542,12 @@ func _update_audio(_delta: float) -> void:
 	var load := clampf(throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))), 0.0, 1.0)
 	_audio.set_vehicle_state(
 		rpm, throttle, load, _car.speed_kmh(),
-		_car.gear(), _car.max_wheel_slip_angle(), _car.tyre_load_norm(), _car.turbo_bar()
+		_car.gear(), _car.max_wheel_slip_angle(), _last_input[1],
+		_car.tyre_load_norm(), _car.turbo_bar()
 	)
+	if _cam != null:
+		var near_scale := 1.0 if _view == "cockpit" else 2.0
+		_audio.set_spatial(_car.global_transform, _cam.global_transform, near_scale)
 	# WAV 录制：每个物理帧推进一步混音，让音轨时长与仿真/视频时间轴一致。
 	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
 		_audio.step_audio()
@@ -796,9 +813,27 @@ func _physics_process(delta: float) -> void:
 	_update_camera(delta)
 	if _dash != null and is_instance_valid(_dash):
 		_dash.update(delta)
+	_capture_shots()
 
 	if _world.laps() >= _target_laps or _elapsed >= _max_lap_s:
 		_finish()
+
+## 到点就存一张 PNG。必须在相机更新之后调用，否则拿到的是上一帧的机位。
+func _capture_shots() -> void:
+	if _shot_dir.is_empty() or _shots_taken >= _shot_times.size():
+		return
+	if _elapsed < _shot_times[_shots_taken]:
+		return
+	var index := _shots_taken
+	_shots_taken += 1
+	var image := get_viewport().get_texture().get_image()
+	if image == null:
+		return
+	var path := "%s/%s_t%03d.png" % [_shot_dir, _view, int(_shot_times[index])]
+	image.save_png(path)
+	print("[ai-lap] shot -> %s (t=%.1f lap=%d)" % [
+		ProjectSettings.globalize_path(path), _elapsed, _world.laps()])
+
 
 func _contacts() -> int:
 	var count := 0
