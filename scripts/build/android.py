@@ -443,7 +443,10 @@ def step_lib(args: argparse.Namespace) -> None:
     with Step("安装 Rust Android 目标"):
         run(["rustup", "target", "add", *targets])
 
-    features = ["--features", "fmod"] if fmod_enabled(args) else []
+    # `ext/audio` 的 `default = ["fmod"]`：关掉时必须同时传 `--no-default-features`，
+    # 否则"不带 FMOD"的 `.so` 仍然 `DT_NEEDED libfmod.so`，而导出不会注入运行期库
+    # → 真机启动 dlopen 失败（导出期的守卫只是兜底，别让它成为唯一防线）。
+    audio_flags = ["--features", "fmod"] if fmod_enabled(args) else ["--no-default-features"]
     # profile 由 `build.py` 按 flavor 传下来；单独跑 `android.py lib` 时默认 release
     # （和以前的硬编码行为一致，不会静默改变命令行用法）。
     profile = getattr(args, "profile", "release")
@@ -453,7 +456,7 @@ def step_lib(args: argparse.Namespace) -> None:
         clang = clang_path(ndk, abi)
         if not clang.exists():
             raise RuntimeError(f"NDK clang 不存在：{clang}")
-        with Step(f"编译扩展 {abi}（{target}）{' + fmod' if features else ''}"):
+        with Step(f"编译扩展 {abi}（{target}）{' + fmod' if fmod_enabled(args) else ''}"):
             build = ROOT / "target" / target / profile
             llvm_bin = clang.parent
             env = {
@@ -475,7 +478,7 @@ def step_lib(args: argparse.Namespace) -> None:
                 candidate = llvm_bin / suffix
                 if candidate.exists():
                     env[f"{tool}_{target}"] = str(candidate)
-            if features:
+            if fmod_enabled(args):
                 # build.rs 靠它定位 SDK（api/）与运行期目录；虽然也能从祖先目录的
                 # `.cache/fmod` 推出来，显式传一份省得踩缓存目录被改名的坑。
                 env["FMOD_CACHE_DIR"] = str(FMOD_CACHE)
@@ -499,8 +502,8 @@ def step_lib(args: argparse.Namespace) -> None:
             destination.mkdir(parents=True, exist_ok=True)
             # 没有 workspace：逐个扩展编；只有 audio 打开 fmod。
             for crate, rel, lib in extensions.EXTENSIONS:
-                crate_features = features if crate == "vettura-ext-audio" else []
-                tag = " + fmod" if crate_features else ""
+                crate_features = audio_flags if crate == "vettura-ext-audio" else []
+                tag = " + fmod" if fmod_enabled(args) and crate == "vettura-ext-audio" else ""
                 print(f"  cargo build {crate}{tag}")
                 run(["cargo", "build", "--manifest-path", extensions.manifest(rel),
                      *release_flag, "--target", target, *crate_features], env=env)

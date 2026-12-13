@@ -449,8 +449,17 @@ def build_variant(variant: Variant, plan: Plan) -> dict[str, Path]:
         if not native:
             command += ["--target", variant.triple]
         # FMOD 只链进 audio 扩展，其它扩展不该被它拖下水。
-        if plan.fmod and native and crate == "vettura-ext-audio":
-            command += ["--features", "fmod"]
+        #
+        # **两个方向都要显式指定**：`ext/audio` 的 `default = ["fmod"]`，所以
+        # 只加 `--features fmod` 关不掉它——`--no-fmod` 必须配 `--no-default-features`，
+        # 否则"关掉 FMOD"的构建照样链 `libfmod`，而导出又不会带上运行期库，
+        # 结果是音频扩展在装机后 dlopen 失败（Android 有导出期守卫会拦住，
+        # 桌面则是静默坏掉）。
+        if native and crate == "vettura-ext-audio":
+            if plan.fmod:
+                command += ["--features", "fmod"]
+            else:
+                command += ["--no-default-features"]
         with android_script.Step(f"编译 {crate} · {variant.title}（{profile}）"):
             android_script.run(command)
 
@@ -523,6 +532,50 @@ def finalize_macos(plan: Plan, artifacts: dict[str, list[Path]]) -> None:
         print(f"  universal：{output}（{output.stat().st_size / 1e6:.1f} MB）")
 
 
+def native_library_needs_fmod(variant: Variant, plan: Plan) -> bool:
+    """刚编出的 audio 扩展是否真的链了 FMOD（扫二进制里的动态库名）。
+
+    不用 `plan.fmod` 判断：`--fmod` 但缺 SDK 时 `build.rs` 会退化成 stub，
+    产物里根本没有 FMOD 依赖，这时再拷运行期库既没意义又可能触发一次下载。
+    """
+    base = ROOT / "target" if is_native(variant) else ROOT / "target" / variant.triple
+    library = base / plan.profile / extensions.lib_filename("vettura_ext_audio", variant.platform)
+    if not library.is_file():
+        return False
+    data = library.read_bytes().lower()
+    return any(marker in data for marker in (b"libfmod.dylib", b"fmod.dll", b"libfmod.so"))
+
+
+def distribute_fmod(variant: Variant, plan: Plan, output: Path) -> None:
+    """把 FMOD 运行期库放到导出的可执行文件旁边。
+
+    `.gdextension` 用 `@loader_path` / 同目录找库，而 Godot 导出只搬 `res://`
+    里的东西——`libfmod*.dylib` / `fmod.dll` / `libfmod.so` 都不在其中。少了这一步，
+    装好的机器上音频扩展 dlopen 失败：游戏能跑，但完全没声音，日志里只有一行
+    "GDExtension library not found"（桌面没有 Android 那样的导出期守卫）。
+
+    macOS 传 `.app`，`pack_fmod.resolve_dest()` 会落到 `Contents/MacOS`
+    （Godot 把可执行文件与扩展都放那里）。
+    """
+    if not plan.fmod or variant.platform not in ("macos", "windows", "linux"):
+        return
+    if not native_library_needs_fmod(variant, plan):
+        print("  [fmod] 产物未链 FMOD（SDK 缺失时是 stub），跳过运行期库分发")
+        return
+    import pack_fmod  # 只有真要用时才导入；它依赖音频分簇里的 fetch_fmod
+
+    # **必须过 `resolve_dest`**：`pack()` 只往传入的目录里拷，不会自己展开
+    # `.app`。直接传 `.app` 会把 dylib 丢在 bundle 根目录（dyld 只看
+    # `Contents/MacOS`，那边找不到库 —— 等于白拷）。
+    # 非 macOS 的导出物是**文件**（`Vettura.exe` / `Vettura.x86_64`），要传它的
+    # 父目录，否则 `pack()` 会在那个名字上建一个目录。
+    dest = output if output.suffix == ".app" else output.parent
+    dest = pack_fmod.resolve_dest(dest, variant.platform)
+    with android_script.Step(f"分发 FMOD 运行期库（{variant.platform}）"):
+        pack_fmod.pack(variant.platform, dest, plan.profile,
+                       android_script.FMOD_CACHE, offline=True)
+
+
 def export_variant(variant: Variant, plan: Plan) -> None:
     if not variant.preset:
         raise SystemExit(f"{variant.title} 还没有导出预设，只能编译库"
@@ -552,6 +605,8 @@ def export_variant(variant: Variant, plan: Plan) -> None:
                 f"往上翻它的 ERROR 行（常见：目标目录不存在、模板缺失、"
                 f"release 模板没配签名）")
         print(f"  产物：{output}")
+
+    distribute_fmod(variant, plan, output)
 
 
 def describe(plan: Plan) -> list[str]:

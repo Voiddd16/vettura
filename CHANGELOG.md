@@ -5,6 +5,32 @@
 
 ## 未发布
 
+### 修复：`--no-fmod` 关不掉 FMOD；桌面导出不带运行库
+
+排查"桌面 CI 明明绿了，是不是根本没接 FMOD"时发现的两个问题。
+
+**1. `--no-fmod` 只是"不要求、不注入"，并没有关掉 feature。**
+`ext/audio` 的 `default = ["fmod"]`，只少传 `--features fmod` 会被 default 加回来。
+实测（本机有 SDK）：`build.py -p macos+arm64 --no-fmod` 出来的 dylib 仍然
+`@rpath/libfmod.dylib`；Android 的 `.so` 仍然 `DT_NEEDED libfmod.so`。配上"导出
+不注入运行库"就是安装后 dlopen 失败（Android 有导出期守卫会拦，桌面静默没声音）。
+现在关闭时显式传 `--no-default-features`（`build.py` 与 `android.py` 两处），
+并且 step 标题 / `+ fmod` 标签改按实际开关打印，不再谎报。
+
+**2. 桌面导出不拷 FMOD 运行期库。**
+`pack_fmod.py` 早就支持桌面（含 `.app` → `Contents/MacOS`），但 `build.py` 只在
+Android 那条路上调用它。带 FMOD 的桌面包因此少 `libfmod*.dylib` / `fmod.dll` /
+`libfmod.so`，装好的机器上音频扩展加载失败，日志里只有一行
+`GDExtension library not found`。现在 `export_variant()` 收尾时按需分发。
+
+判断"要不要拷"看**二进制的动态库名**而不是 `--fmod` 开关：`--fmod` 但缺 SDK 时
+`build.rs` 会退化成 stub，此时拷库没意义、还会顺手触发一次 SDK 下载。
+
+顺带澄清一处长期误解：桌面 CI 的绿是**静默降级**——`--features fmod` 传了，
+但 CI 没有 SDK，`build.rs` 走 `fmod_sdk_missing`，产物里根本没有 `libfmod` 依赖
+（`readelf` 确认只有 libc/libgcc/ld）。也就是说 CI 的桌面包一直没有音频，
+只是没人因此变红。现在无凭证时显式走 `--no-fmod`，行为与产物一致。
+
 ### 修复：音频一次性实例泄漏、物理子步预算、`set_vehicle_state` 位置参数
 
 三处来自代码审查：

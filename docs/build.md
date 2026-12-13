@@ -675,8 +675,8 @@ DYLD_LIBRARY_PATH="$BUILD/lib" /tmp/vettura-probe /tmp/vettura-probe-json
 
 ## 9. 按场景组合命令
 
-FMOD 默认**不链接**；要真正播放 AC 车模声浪时，先用主工程 Python 脚本拉 SDK，
-再启用 `fmod` feature：
+FMOD **默认开启**（`ext/audio` 的 `default = ["fmod"]`），否则游戏完全没声音。
+要真正播放 AC 车模声浪，先用主工程 Python 脚本拉 SDK：
 
 ```bash
 cd scripts
@@ -690,6 +690,11 @@ cargo build --manifest-path ext/audio/Cargo.toml --features fmod
 `build.rs` 会定位 `.cache/fmod/runtime/<os>` 或 `FMOD_SDK_PATH`；找不到就以 stub
 编译。启用后 Godot 侧出现 `FmodSystem`；不启用时 `start()` 返回 `false`，
 `last_error()` 会说明原因。版本 / 兼容规则 / 限制见 [audio.md](audio.md)。
+
+> **关掉 FMOD 必须用 `--no-fmod`**，`build.py` 会给 `ext/audio` 传
+> `--no-default-features`。只去掉 `--features fmod` 是不够的——`default` 会把它
+> 加回来，产物照样 `DT_NEEDED libfmod`，而导出又不会带上运行期库，装机后音频
+> 扩展 dlopen 失败（Android 的导出期守卫会拦住，桌面则是静默没声音）。
 
 Android 不能只跑一次 `cargo build`——运行期库必须躺进 APK 的 `lib/<abi>/`：
 
@@ -786,7 +791,13 @@ godot --headless --path . res://probes/fmod_probe.tscn
 
 ### 发行打包
 
-导出包要自带 FMOD runtime（只动态链接，SDK 不入库）：
+导出包要自带 FMOD runtime（只动态链接，SDK 不入库）。`build.py --export` 已经
+自动做这一步：只要编译出来的 audio 扩展确实链了 FMOD，就把运行期库放到可执行
+文件旁（macOS 是 `Vettura.app/Contents/MacOS/`，Windows / Linux 是可执行文件
+同目录），判断依据是扫二进制的动态库名而不是 `--fmod` 开关——SDK 缺失时走的是
+stub，这时不拷、也不会顺手触发一次下载。
+
+手动做（或排查"装了但没声音"）时等价于：
 
 ```bash
 cargo build --manifest-path ext/audio/Cargo.toml --release --features fmod
@@ -794,6 +805,9 @@ godot --headless --path . --export-release "macOS" ../dist
 cd scripts
 python3 pack_fmod.py --platform macos --dest ../dist/Vettura.app   # .app 自动落到 Contents/MacOS
 ```
+
+漏了这一步的症状是：游戏能跑但没有声音，日志里只有一行
+`GDExtension library not found`（扩展的 rpath 是 `@loader_path`，找不到 `libfmod`）。
 
 Android 的发行物是一个 APK，`pack_fmod.py` 会改包并重签，所以顺序是
 「先导出、再注入」：
