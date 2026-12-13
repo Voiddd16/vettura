@@ -41,7 +41,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  GODOT_VERSION: "4.7.2"
+  # 与 nightly 同一个版本；macOS 4.8 起按架构分包，fetch_godot.py 自己挑。
+  GODOT_VERSION: "4.8"
   # Windows runner 的控制台代码页不是 UTF-8，Python 打印中文会抛
   # UnicodeEncodeError（实测在 fetch_godot.py 第一步就挂）。统一强制 UTF-8。
   PYTHONIOENCODING: utf-8

@@ -13,7 +13,7 @@ config_version=5
 config/name="Vettura"
 config/version="0.0.1"
 run/main_scene="res://game/lobby.tscn"
-config/features=PackedStringArray("4.7", "Forward Plus")
+config/features=PackedStringArray("4.8", "Forward Plus")
 config/icon="res://icon.svg"
 
 [autoload]
@@ -38,6 +38,12 @@ window/size/viewport_width=1280
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+; Godot 4.8 新增了内建的 `ui_toggle_fullscreen`（Alt/Option+Enter、macOS Ctrl+Cmd+F），
+; 而我们的 `game_fullscreen` 已经绑了 Alt+Enter 并自己走 `GameSettings.toggle_fullscreen()`
+; （要持久化 [video] window_mode、再让 RenderQuality 重算 MSAA/上采样档位）。
+; 两条都留着就是一次按键切两次 = 看起来「按了没反应」。这里关掉引擎那条，
+; 全屏仍由 game_input.gd → GameSettings 一条链处理。
+window/size/enable_toggle_fullscreen_shortcut=false
 
 [editor_plugins]
 
@@ -78,6 +84,23 @@ textures/default_filters/anisotropic_filtering_level=3
 ; 移动端 4×：8× 在 tile GPU 上采样次数接近翻倍，手机上换来的清晰度
 ; 基本看不出来，掉的却是实打实的带宽和电。
 textures/default_filters/anisotropic_filtering_level.mobile=2
+
+; ---------------------------------------------------------------------------
+; Godot 4.8 新增的屏幕空间特性：桌面开、移动端显式关
+; ---------------------------------------------------------------------------
+; 屏幕空间接触阴影（4.8 新增）：方向光在 1 m 内按深度补一层短阴影，补的是
+; 「车胎压地、路肩/护栏底部贴边」这类 CSM 分辨率不够的接触处。我们原本只有
+; game/render/contact_shadow.gdshader 那块跟随车底的投影贴图（几何无关的近似），
+; 两者互补：贴图负责车底一大片，接触阴影负责贴边那一两厘米。
+; 移动端关：多一遍全屏深度采样 + 1 m 内的深度比较，手机上换来的贴合感不值这个带宽。
+lights_and_shadows/contact_shadow/enabled=true
+lights_and_shadows/contact_shadow/enabled.mobile=false
+; 多次反弹 AO 近似（4.8 新增）：SSAO 结果带环境色反弹，白线/亮路肩旁边的墙和
+; 车身底面不再「AO 一压就死黑」。只在 Forward+ 的 SSAO 通道上加一次近似，
+; 比直接调 ssao_intensity 更保细节（见 game/render/render_quality.gd）；移动端没有
+; SSAO，跟着关。
+lights_and_shadows/multi_bounce_occlusion/enabled=true
+lights_and_shadows/multi_bounce_occlusion/enabled.mobile=false
 
 ; ---------------------------------------------------------------------------
 ; 移动端渲染限额（feature override：只在 `mobile` 特性下生效）

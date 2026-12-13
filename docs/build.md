@@ -13,7 +13,7 @@
 | Cargo | 随 Rust 安装 | `cargo --version` |
 | rustfmt / clippy | 由 `rust-toolchain.toml` 声明 | `cargo fmt --version` / `cargo clippy --version` |
 | Xcode Command Line Tools（macOS） | 编译 dylib 与链接需要 | `xcode-select -p` |
-| Godot | 4.7（当前工程 4.7.2），仅运行扩展时需要 | `godot --version` |
+| Godot | 4.8（工程 `config/features` 为 `"4.8"`），仅运行扩展时需要 | `godot --version` |
 | Python（可选） | ≥ 3.10，仅 `scripts/` 下的工程脚本需要；只用标准库，无需 pip/uv | `python3 --version` |
 
 首次拉取仓库后，建议先确认工具链：
@@ -181,7 +181,7 @@ godot --headless --path . --editor --quit
 1. `target/debug/libvettura_ext_*.dylib` 是否真的存在；
 2. `.gdextension` 中的路径是否与 `target` 目录一致；
 3. `godot` crate 的 feature 是否为 `api-4-7`（在根 `Cargo.toml` 中）；
-4. Godot 版本是否为 4.7。
+4. Godot 版本是否为 4.8。
 
 > 不要随意设置 `CARGO_TARGET_DIR`。`.gdextension` 写死了
 > `res://target/...`，改变 target 目录会导致 Godot 找不到库。
@@ -310,12 +310,14 @@ Actions 页面手动触发。目的只有一个——**每天都有一次「从�
 CI 上没装 Godot，用 `scripts/fetch_godot.py` 拉一份：
 
 ```bash
-python3 scripts/fetch_godot.py --version 4.7.2 --dest .cache/godot
+python3 scripts/fetch_godot.py --version 4.8 --dest .cache/godot
 # 末行打印 "[godot] 可执行文件：<path>"，workflow 用 sed 取出来传给 --godot
 ```
 
-它按 Godot 官方 release 的命名约定拼地址；官方改名时会 404 并把完整 URL 打出来，
-用 `--url <zip>` 覆盖即可，不用改代码。
+它按 Godot 官方 release 的命名约定拼地址。**4.8 起 macOS 官方包按架构拆成
+`macos.arm64` / `macos.x86_64`（`macos.universal` 已 404）**，脚本会按本机/runner
+架构挑，并逐个候选试到能下为止；Linux `linux.x86_64`、Windows `win64.exe` 的命名没变。
+官方再改名时会 404 并把试过的完整 URL 打出来，用 `--url <zip>` 覆盖即可，不用改代码。
 
 > `build.py` 的 `--godot` 默认值在找不到 Godot 时不再直接退出，只有真正导出才由
 > `require_godot()` 报错。所以 `check` / `test` / 只编库在没有 Godot 的机器上也能跑。
@@ -382,7 +384,7 @@ macOS       排除 platform/android|ios|windows|linux/*
 
 ### 为什么不用 `EditorExportPlugin._export_file`
 
-实测（Godot 4.7，本项目默认 `script_export_mode=2` 二进制 tokens）：
+实测（Godot 4.7 时测的，本项目默认 `script_export_mode=2` 二进制 tokens）：
 
 | 文件类型 | `_export_file` 能裁吗 |
 | --- | --- |
@@ -801,7 +803,7 @@ python3 scripts/build.py apk --fmod
 | 现象 | 原因与处理 |
 | --- | --- |
 | `cargo build` 后 `target/debug` 里没有 dylib | 正常：没有 workspace，`cargo build` 只编当前 crate；构建扩展用 `python3 scripts/build.py host` |
-| Godot 报找不到 GDExtension | 检查 dylib 是否存在、`.gdextension` 路径、Godot 是否为 4.7 |
+| Godot 报找不到 GDExtension | 检查 dylib 是否存在、`.gdextension` 路径、Godot 是否为 4.8 |
 | 链接错误或 `cc` 找不到 | macOS 安装 Xcode CLT：`xcode-select --install` |
 | `rust-version` 不满足 | 升级 Rust：`rustup update stable` |
 | 调试构建太慢 / 运行卡顿 | 根 `Cargo.toml` 已设 `opt-level = 1`（依赖为 3），不要改成 0 |

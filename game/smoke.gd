@@ -52,31 +52,48 @@ func _check_wheels() -> void:
 	if _main._wheels.size() != 4:
 		_fail("expected 4 bound wheel dummies, got %s" % _main._wheels.size())
 
+## 帧率无关地等一个条件成立（最多 `seconds` 秒）。
+##
+## 以前这里用固定 `create_timer(0.15)` / 两帧就断言。冒烟跑在无头模式，但车模是
+## **分帧加载**的：4.8 上实测这段只有 ~35 ms/帧（0.15 s 才走过 4 帧），`_process`
+## 里「InputHub 合成 → HUD 每 0.1 s 刷新」还没轮到就断言了，于是误报
+## 「HUD 没反映触摸状态 / 松手没回落」——同样的时间在快机器上又是绿的。
+## 现在改成轮询：条件成立立刻过，等不到才失败，断言内容一点没放松。
+func _wait_until(check: Callable, seconds: float = 2.0) -> bool:
+	var deadline := Time.get_ticks_msec() + int(seconds * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if bool(check.call()):
+			return true
+		await get_tree().process_frame
+	return bool(check.call())
+
 func _check_touch() -> void:
 	# 直接走按钮信号，而不是绕过控件调用脚本回调——这样场景里的连线也被验证了。
 	var throttle_button := _main.get_node("CanvasLayer/TouchOverlay/ThrottleArea/ThrottleButton") as Button
 	var brake_button := _main.get_node("CanvasLayer/TouchOverlay/BrakeArea/BrakeButton") as Button
 	throttle_button.emit_signal("button_down")
 	brake_button.emit_signal("button_down")
-	await get_tree().create_timer(0.15).timeout
 
-	if _main._throttle <= 0.5:
-		_fail("throttle button did not drive _throttle")
-	if _main._brake <= 0.5:
-		_fail("brake button did not drive _brake")
+	if not await _wait_until(func() -> bool: return _main._throttle > 0.5):
+		_fail("throttle button did not drive _throttle (%.2f)" % _main._throttle)
+	if not await _wait_until(func() -> bool: return _main._brake > 0.5):
+		_fail("brake button did not drive _brake (%.2f)" % _main._brake)
 
 	# 左侧刹车/右侧油门是同一个 HUD 文本域里的两个状态位，直接看文本最省事。
 	var info := _main.get_node("HUD/Panel/Columns/Column/InfoLabel") as Label
-	if info.text.find("油门：100%") == -1 or info.text.find("刹车：100%") == -1:
+	var hud_ok := await _wait_until(func() -> bool:
+		return info.text.find("油门：100%") != -1 and info.text.find("刹车：100%") != -1)
+	if not hud_ok:
 		_fail("HUD did not reflect touch state: %s" % info.text)
 
 	# 松手后状态必须能回落，否则真机上手指离开后车会永远算在加油。
 	throttle_button.emit_signal("button_up")
 	brake_button.emit_signal("button_up")
-	await get_tree().process_frame
-	await get_tree().process_frame
-	if _main._throttle > 0.01 or _main._brake > 0.01:
-		_fail("touch state did not clear on release")
+	var cleared := await _wait_until(func() -> bool:
+		return _main._throttle <= 0.01 and _main._brake <= 0.01)
+	if not cleared:
+		_fail("touch state did not clear on release: throttle=%.2f brake=%.2f" % [
+			_main._throttle, _main._brake])
 
 func _check_camera_modes() -> void:
 	var mode_button := _main.get_node("HUD/Panel/Columns/ModeButton") as Button

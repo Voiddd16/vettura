@@ -5,7 +5,7 @@
 
 ## 项目一句话
 
-拟真赛车游戏主工程：**Godot 4.7 + 5 个独立 GDExtension + Rust（无 workspace）**。
+拟真赛车游戏主工程：**Godot 4.8 + 5 个独立 GDExtension + Rust（无 workspace）**。
 每个 crate 都是独立 Cargo 工程；kn5 / sim / audio / render 各出一个 `.gdextension`，
 **扩展之间零依赖**，共享代码放在不定义 `GodotClass` 的胶水库里。
 Rust 负责 AC 格式解析（KN5/ACD/INI）、车辆物理（Jolt 底座 + Chrono 可选后端）、
@@ -170,7 +170,7 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 8. **显示管线**：`scaling_3d_mode` / `scaling_3d_scale` / `vrs_*` 不要写在场景里，
    统一走 autoload `DisplayPipeline`（`game/render/display_pipeline.gd`）；
    `RenderQuality` 会在全屏/设置变化时覆盖。FSR3.1 需要 `engine/` 补丁，stock
-   4.7 只有 FSR1/FSR2/MetalFX/VRS/XR。
+   4.8 只有 FSR1/FSR2/MetalFX/VRS/XR。
 9. **Android 的 mods 只能从共享存储读**：`user://` 在
    `/data/data/com.vettura.game/files`，文件管理器进不去；SAF 的 `content://`
    又只有 Godot 认得（Rust `std::fs` 读不了 KN5/ACD）。所以玩家必须先在

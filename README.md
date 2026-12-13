@@ -6,7 +6,7 @@ Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标�
 
 | 项目 | 版本 |
 | --- | --- |
-| Godot | 4.7（桌面 Forward+ / 移动端 Mobile） |
+| Godot | 4.8（桌面 Forward+ / 移动端 Mobile） |
 | Rust | stable ≥ 1.94（`rust-toolchain.toml` 锁定） |
 | 物理引擎 | Jolt Physics（`project.godot` 中已启用） |
 | 目标平台 | 移动端为主，桌面端可运行 |
@@ -154,7 +154,7 @@ python3 scripts/load_probe.py --meshes 64 --vertices 1024   # 小模型快速迭
 
 ## 运行
 
-1. 用 Godot 4.7 打开本目录下的 `project.godot`。
+1. 用 Godot 4.8 打开本目录下的 `project.godot`。
 2. 首次打开时编辑器会重新生成 `.godot/` 导入缓存。
 3. 按 `F5` 运行主场景：`res://game/lobby.tscn`（游戏大厅）。
 4. 也可以用无头模式验证交互链路：

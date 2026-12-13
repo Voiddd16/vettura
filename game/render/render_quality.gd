@@ -5,6 +5,12 @@ extends Node
 ## 由本 autoload 在桌面打开。
 ## 时序：`_ready()` 早于主场景，改的是共享实例，`weather_rig` / `rain_system` 后续 duplicate 继承；
 ## 移动端不打开，保持零额外 pass。
+##
+## Godot 4.8 的两项**引擎级**开关（接触阴影 / 多次反弹 AO）不在 `Environment` 上，是
+## 渲染器初始化时读的 `ProjectSettings`，所以它们放在 `project.godot` 里，用 `.mobile`
+## feature override 关掉移动端——运行时改这两个键对已建好的渲染器无效，写在这里只会
+## 变成一行看似生效的代码。本脚本只负责把实际生效值打进启动日志，回归时一眼能看出
+## 是不是被某个 override.cfg / 平台预设改掉了。
 
 ## 云层 uniform 写入频率：变化会标脏 radiance cubemap 并重渲 256² 天空辐射图。
 ## 云漂移仅 0.012/s，10 Hz 下单步位移约 0.0012（噪声纹理不到 1 像素）看不出跳格，
@@ -58,10 +64,18 @@ func _ready() -> void:
 	call_deferred("_apply_fullscreen_profile")
 	# 云漂移仍由本脚本推进；动态分辨率在 DisplayPipeline 的 `_process` 里。
 	set_process(true)
-	print("[render-quality] method=%s ssao=%s ssr=%s upscaler=%s vrs=%s" % [
+	print("[render-quality] method=%s ssao=%s ssr=%s bounce_ao=%s contact_shadow=%s upscaler=%s vrs=%s" % [
 		RenderingServer.get_current_rendering_method(),
 		str(env.ssao_enabled), str(env.ssr_enabled),
+		_engine_flag("rendering/lights_and_shadows/multi_bounce_occlusion/enabled"),
+		_engine_flag("rendering/lights_and_shadows/contact_shadow/enabled"),
 		DisplayPipeline.active_upscaler(), String(DisplayPipeline.state().get("vrs", "off"))])
+
+
+## 引擎级开关的生效值（`project.godot` + feature override 合并后的结果）。
+## 只用于日志：这两个键在渲染器初始化时就被读走，运行期改它不会重配渲染器。
+func _engine_flag(setting: String) -> String:
+	return "on" if bool(ProjectSettings.get_setting(setting, false)) else "off"
 
 
 func _on_settings_changed(section: String, key: String, _value: Variant) -> void:
@@ -79,6 +93,16 @@ func _on_settings_changed(section: String, key: String, _value: Variant) -> void
 ## - 切换阈值写 Viewport，立刻生效（没有 LOD 数据时是空转，无害）；
 ## - 生成开关推给 kn5 扩展，下一次载入赛道/车模时才付 meshopt 的时间。
 func _apply_mesh_lod() -> void:
+	# 调试：`VETTURA_LOD_OFF=1` 关掉网格 LOD（阈值调到 1000 + 不生成 LOD）。
+	# 排查“车壳/细节在某距离消失”时先关它，能立刻区分“LOD 丢面”和“材质/剔除”。
+	if OS.get_environment("VETTURA_LOD_OFF") == "1":
+		var view := get_viewport()
+		if view != null:
+			view.mesh_lod_threshold = 1000.0
+		ProjectSettings.set_setting("vettura/mesh_lod", false)
+		ProjectSettings.set_setting("vettura/mesh_detail_cull_px", 0.0)
+		print("[render-quality] lod=off (VETTURA_LOD_OFF)")
+		return
 	var requested := String(GameSettings.get_value("video", "lod", RenderTier.LOD_AUTO))
 	var level := RenderTier.resolve_lod_level(requested)
 	var threshold := RenderTier.lod_threshold_for(level)

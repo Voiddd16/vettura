@@ -6,7 +6,7 @@
 GitHub Actions 的 runner 上没有 Godot。
 
     python3 scripts/fetch_godot.py                      # 按本机平台下载默认版本
-    python3 scripts/fetch_godot.py --version 4.7.2
+    python3 scripts/fetch_godot.py --version 4.8
     python3 scripts/fetch_godot.py --platform linux
     python3 scripts/fetch_godot.py --url <任意 zip>      # 官方改名时的逃生口
 
@@ -15,9 +15,14 @@ GitHub Actions 的 runner 上没有 Godot。
     https://github.com/godotengine/godot/releases/download/{ver}-stable/
         Godot_v{ver}-stable_{平台后缀}.zip
 
-平台后缀：`linux.x86_64` / `win64.exe` / `macos.universal`。
-**官方一旦改命名，这里会 404**——脚本会把拼出来的完整 URL 打出来，
+平台后缀：`linux.x86_64` / `win64.exe` / macOS 见下。
+**官方一旦改命名，这里会 404**——脚本会把试过的完整 URL 打出来，
 用 `--url` 覆盖即可，不用改代码。
+
+macOS 的后缀**从 4.8 起变了**：官方把包拆成单架构，`macos.universal` 在 4.8 的
+release 里是 404，只剩 `macos.arm64` / `macos.x86_64`（4.7 及更早仍然只有
+universal）。所以 macOS 走候选列表：本机架构优先 → 另一个架构 → universal，
+逐个试到 200 为止，同一个脚本既能下 4.8 也能下旧版本。
 """
 
 from __future__ import annotations
@@ -43,16 +48,36 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_VERSION = "4.7.2"
+DEFAULT_VERSION = "4.8"
 DEFAULT_DEST = ROOT / ".cache" / "godot"
 
-# 平台 → (官方 release 的文件后缀, 解压后可执行文件相对路径的候选)
-PLATFORMS: dict[str, tuple[str, list[str]]] = {
-    "linux": ("linux.x86_64", ["Godot_v{ver}-stable_linux.x86_64"]),
-    "windows": ("win64.exe", ["Godot_v{ver}-stable_win64.exe",
+# 平台 → (官方 release 的文件后缀候选, 解压后可执行文件相对路径的候选)
+PLATFORMS: dict[str, tuple[list[str], list[str]]] = {
+    "linux": (["linux.x86_64"], ["Godot_v{ver}-stable_linux.x86_64"]),
+    "windows": (["win64.exe"], ["Godot_v{ver}-stable_win64.exe",
                               "Godot_v{ver}-stable_win64_console.exe"]),
-    "macos": ("macos.universal", ["Godot.app/Contents/MacOS/Godot"]),
+    # macOS 的后缀按版本/架构现算（见 platform_suffixes），这里只放解压后的路径：
+    # 单架构包解出来仍是 `Godot.app`，内部结构没变。
+    "macos": ([], ["Godot.app/Contents/MacOS/Godot"]),
 }
+
+
+def platform_suffixes(plat: str) -> list[str]:
+    """该平台按顺序试哪些 zip 后缀。
+
+    macOS：4.8 起官方拆成单架构包（`macos.universal` 已不在 4.8 release 里），
+    4.7 及更早只有 universal。按本机架构优先，再退另一个架构、最后 universal。
+    """
+    if plat != "macos":
+        return PLATFORMS[plat][0]
+    machine = platform.machine().lower()
+    order = (["macos.arm64", "macos.x86_64"]
+             if machine in ("arm64", "aarch64") else ["macos.x86_64", "macos.arm64"])
+    return order + ["macos.universal"]
+
+
+class NotFound(Exception):
+    """该 URL 是 404 —— 换下一个候选后缀，不要直接退出。"""
 
 
 def host_platform() -> str:
@@ -60,8 +85,7 @@ def host_platform() -> str:
         platform.system(), platform.system().lower())
 
 
-def release_url(version: str, plat: str) -> str:
-    suffix, _ = PLATFORMS[plat]
+def release_url(version: str, suffix: str) -> str:
     return (f"https://github.com/godotengine/godot/releases/download/"
             f"{version}-stable/Godot_v{version}-stable_{suffix}.zip")
 
@@ -85,12 +109,22 @@ def download(url: str, target: Path) -> None:
                     print(f"\r  {done / 1e6:7.1f} / {total / 1e6:.1f} MB", end="")
         print()
     except urllib.error.HTTPError as error:
-        # 404 基本等于"版本号或文件名不对"。把 URL 打全，让人能直接改。
         target.unlink(missing_ok=True)
+        if error.code == 404:
+            # 版本号/文件名不对 —— 交给调用方换下一个候选后缀。
+            raise NotFound(url) from error
         raise SystemExit(
             f"[godot] 下载失败：HTTP {error.code}\n"
             f"        地址：{url}\n"
-            f"        多半是版本号或官方改名的原因；用 --url 直接给一个能下的 zip") from error
+            f"        网络或 GitHub 侧的问题，稍后重试即可") from error
+    except urllib.error.URLError as error:
+        target.unlink(missing_ok=True)
+        raise SystemExit(
+            f"[godot] 下载失败：{error.reason}\n"
+            f"        地址：{url}\n"
+            f"        本机网络或证书问题（Python 找不到 CA 证书时就会这样，"
+            f"可换系统自带的 python3 再试）") from error
+
 
 
 def extract(archive: Path, dest: Path) -> None:
@@ -132,13 +166,38 @@ def main() -> int:
 
     dest = Path(args.dest).expanduser().resolve()
     version = args.version.strip()
-    url = args.url or release_url(version, args.platform)
-    archive = dest / Path(url).name.split("?")[0]
-
-    if archive.is_file() and not args.force:
-        print(f"[godot] 复用已下载的 {archive}")
+    if args.url:
+        candidates = [args.url]
     else:
-        download(url, archive)
+        candidates = [release_url(version, suffix)
+                      for suffix in platform_suffixes(args.platform)]
+
+    archive: Path | None = None
+    missing: list[str] = []
+    for url in candidates:
+        candidate = dest / Path(url).name.split("?")[0]
+        try:
+            if candidate.is_file() and not args.force:
+                print(f"[godot] 复用已下载的 {candidate}")
+            else:
+                download(url, candidate)
+        except NotFound:
+            if args.url:
+                raise SystemExit(
+                    f"[godot] 下载失败：HTTP 404\n"
+                    f"        地址：{url}\n"
+                    f"        检查 --url 是否给对") from None
+            print(f"[godot] 404，换下一个候选：{url}")
+            missing.append(url)
+            continue
+        archive = candidate
+        break
+
+    if archive is None:
+        raise SystemExit(
+            "[godot] 候选地址全部 404：\n"
+            + "\n".join(f"  {url}" for url in missing)
+            + f"\n  多半是版本号写错或官方改了包名；用 --url 直接给一个能下的 zip")
 
     extract(archive, dest)
     executable = locate(dest, version, args.platform)

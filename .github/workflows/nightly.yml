@@ -38,7 +38,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # 所有 job 共用一个 Godot 版本；改这里就够，fetch_godot.py 会拼下载地址。
-  GODOT_VERSION: "4.7.2"
+  # 4.8 起 macOS 官方包按架构拆成 macos.arm64 / macos.x86_64（universal 已 404），
+  # fetch_godot.py 会按 runner 架构自己挑；Linux/Windows 的包名没变。
+  GODOT_VERSION: "4.8"
   FLAVOR: ${{ inputs.flavor || 'dev' }}
 
 jobs:

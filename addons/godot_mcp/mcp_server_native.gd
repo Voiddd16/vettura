@@ -233,7 +233,12 @@ func _exit_tree() -> void:
 		_native_server.stop()
 	
 	if _main_panel:
-		EditorInterface.get_editor_main_screen().remove_child(_main_panel)
+		# Godot 4.8 起主屏幕是 Dock：`get_editor_main_screen()` 不再返回面板真正的父节点
+		# （退出时它指向别处/为 null），拿它 remove_child 会报
+		# `Condition "child->data.parent != this" is true`。从实际父节点摘即可。
+		var panel_parent: Node = _main_panel.get_parent()
+		if panel_parent != null:
+			panel_parent.remove_child(_main_panel)
 		_main_panel.queue_free()
 		_main_panel = null
 
@@ -917,7 +922,12 @@ func _create_main_screen_panel() -> void:
 		_log_error("Failed to instantiate MCP panel")
 		return
 	
-	EditorInterface.get_editor_main_screen().add_child(_main_panel)
+	# 4.8 起主屏幕是 Dock，`get_editor_main_screen()` 已弃用且可能拿不到宿主；
+	# 兜底退到编辑器根控件，至少面板还在，不会凭空消失。
+	var host: Control = EditorInterface.get_editor_main_screen()
+	if host == null:
+		host = EditorInterface.get_base_control()
+	host.add_child(_main_panel)
 	_make_visible(false)
 	
 	if _main_panel.has_method("set_plugin"):

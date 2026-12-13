@@ -13,6 +13,8 @@ extends Node3D
 ##
 ## 期望最后一行 `[layout-smoke] PASS`，退出码 0。
 
+const SafeArea := preload("res://game/safe_area.gd")
+
 const SIZES := [
 	Vector2i(640, 360),   # 窄桌面小窗
 	Vector2i(960, 540),
@@ -63,6 +65,7 @@ func _ready() -> void:
 			garage.get_node("%OpenButton"),
 			garage.get_node("%CloseButton"),
 		])
+		ok = _check_safe_margins(canvas) and ok
 		print("[layout-smoke] %s %s" % [label, "OK" if ok else "FAIL"])
 		_ok = _ok and ok
 
@@ -72,6 +75,28 @@ func _ready() -> void:
 	else:
 		push_error("[layout-smoke] FAIL")
 		get_tree().quit(1)
+
+## 安全区边距的回归护栏。
+##
+## 4.8 把 `DisplayServer.get_display_safe_area()` 改成返回**屏幕局部**坐标，而
+## `window_get_position()` 是桌面全局坐标。`safe_area.gd` 以前直接相减，双屏机器上
+## 会算出「右边距 = 副屏桌面偏移」（实测 497 px、下边距 1280 px），HUD 被挤成一条
+## 并整体偏移。这里用与调用方相同的入口算一遍，四边都不许超过画布的 1/4。
+func _check_safe_margins(canvas: Vector2) -> bool:
+	var probe := Control.new()
+	add_child(probe)
+	var edges := SafeArea.insets(probe, 0.0)
+	probe.queue_free()
+	var limit := maxf(canvas.x, canvas.y) * 0.25
+	var ok := true
+	for key in ["left", "top", "right", "bottom"]:
+		var value := float(edges[key])
+		if value > limit:
+			push_error("[layout-smoke] 安全区边距 %s=%.0f 超过画布的 1/4（%.0f），"
+					% [key, value, limit] + "多半是坐标系混用")
+			ok = false
+	return ok
+
 
 ## 一组控件：全部在画布内 + 两两不相交。失败时打印具体矩形。
 func _check_group(label: String, controls: Array) -> bool:
