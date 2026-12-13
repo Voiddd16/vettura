@@ -732,9 +732,17 @@ func _update_audio() -> void:
 	var rpm := _car.engine_rpm()
 	var load := clampf(_throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))),
 			0.0, 1.0)
-	_audio.set_vehicle_state(rpm, _throttle, load, _car.speed_kmh(),
-			_car.gear(), _car.max_wheel_slip_angle(), _brake, _car.tyre_load_norm(),
-			_car.turbo_bar())
+	_audio.set_vehicle_state({
+		"rpm": rpm,
+		"throttle": _throttle,
+		"load": load,
+		"speed": _car.speed_kmh(),
+		"gear": _car.gear(),
+		"slip": _car.max_wheel_slip_angle(),
+		"brake": _brake,
+		"tyre_load": _car.tyre_load_norm(),
+		"turbo_bar": _car.turbo_bar(),
+	})
 	# `distance_scale` 落到 FMOD 的 rolloff scale：座舱贴着车用 1.0，外部机位离车
 	# ~6 m，放大到 2.0 保持近场响度。TV / 自由相机用官方 `DISTANCE_SCALE=7`。
 	var near_scale := 1.0 if _camera_mode == CAMERA_COCKPIT else 2.0

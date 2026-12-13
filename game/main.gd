@@ -238,7 +238,8 @@ func _update_showroom_audio() -> void:
 	if not _audio_ready:
 		return
 	var rpm := 1200.0 + _throttle * 5000.0
-	_audio.set_vehicle_state(rpm, _throttle, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0)
+	# 展厅只有转速与油门有效；车速/挡位/滑移沿用上一帧（字典里不传就保持原值）。
+	_audio.set_vehicle_state({"rpm": rpm, "throttle": _throttle})
 	_audio.set_spatial(_car_pivot.global_transform, _camera.global_transform, 1.0)
 	_audio.set_occlusion(0.0)
 
@@ -268,6 +269,12 @@ func _setup_audio(path: String) -> void:
 		_audio_ready = false
 		return
 	_audio.set_view(false)
+	# 换车时先清零：`set_vehicle_state` 是"缺键沿用上一帧"，展厅只推转速与油门，
+	# 不清零的话上一辆车留下的车速/挡位会让风噪与传动声继续响。
+	_audio.set_vehicle_state({
+		"rpm": 0.0, "throttle": 0.0, "load": 0.0, "speed": 0.0,
+		"gear": 0, "slip": 0.0, "brake": 0.0, "tyre_load": 0.0, "turbo_bar": 0.0,
+	})
 	_apply_audio_volumes()
 	_audio_ready = true
 	_audio_car_path = path

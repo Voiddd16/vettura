@@ -540,11 +540,17 @@ func _update_audio(_delta: float) -> void:
 	var throttle: float = _last_input[0]
 	# 没有独立的发动机负载信号，用油门配合转速做近似：高转全油门负载也略降。
 	var load := clampf(throttle * (0.4 + 0.6 * (1.0 - clampf(rpm / 9000.0, 0.0, 1.0))), 0.0, 1.0)
-	_audio.set_vehicle_state(
-		rpm, throttle, load, _car.speed_kmh(),
-		_car.gear(), _car.max_wheel_slip_angle(), _last_input[1],
-		_car.tyre_load_norm(), _car.turbo_bar()
-	)
+	_audio.set_vehicle_state({
+		"rpm": rpm,
+		"throttle": throttle,
+		"load": load,
+		"speed": _car.speed_kmh(),
+		"gear": _car.gear(),
+		"slip": _car.max_wheel_slip_angle(),
+		"brake": _last_input[1],
+		"tyre_load": _car.tyre_load_norm(),
+		"turbo_bar": _car.turbo_bar(),
+	})
 	if _cam != null:
 		var near_scale := 1.0 if _view == "cockpit" else 2.0
 		_audio.set_spatial(_car.global_transform, _cam.global_transform, near_scale)

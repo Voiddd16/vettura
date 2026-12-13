@@ -202,37 +202,58 @@ impl FmodSystem {
 
     /// 推入本帧车辆状态；每帧调用一次即可，参数转发在 `update` 里统一执行。
     ///
-    /// `slip` 传四个轮子里最大的侧偏角（弧度）；`brake` 是刹车踏板 0..1
-    /// （`wheel` 事件用）；`turbo_bar` 传真实涡轮压力（bar），无涡轮车传 0，
-    /// 引擎会退回"油门 × 转速"近似。
-    #[allow(clippy::too_many_arguments)]
+    /// 用字典而不是位置参数：这个接口原来是 9 个连续的 `f32`/`i64`，
+    /// `slip`/`brake`/`tyre_load` 三个 0..1 的量挨在一起，调用方漏一个或换顺序
+    /// 编译期完全看不出来——本项目已经因此漏过一次（整圈录制时 `brake` 没传，
+    /// 播放出来的声音对不上）。改成按名字取，缺键就用上一帧的值。
+    ///
+    /// 键（都可省略）：
+    ///
+    /// | 键 | 含义 |
+    /// | --- | --- |
+    /// | `rpm` / `throttle` / `load` | 转速、油门 0..1、发动机负载 0..1 |
+    /// | `speed` | 车速 **km/h**（事件参数 `speed` / `drivetrain_speed` 都是这个量级） |
+    /// | `gear` | 挡位：`-1` 倒挡、`0` 空挡、`1` 一挡… |
+    /// | `slip` | 四轮最大侧偏角（弧度） |
+    /// | `brake` | 刹车踏板 0..1（`wheel` 事件用） |
+    /// | `tyre_load` | 轮胎载荷归一化（`1.0` = 静态单角载荷），`0` = 没提供 |
+    /// | `turbo_bar` | 真实涡轮压力（bar），无涡轮车传 0 |
+    ///
+    /// ```gdscript
+    /// _audio.set_vehicle_state({
+    ///     "rpm": rpm, "throttle": _throttle, "speed": _car.speed_kmh(),
+    ///     "gear": _car.gear(), "slip": _car.max_wheel_slip_angle(),
+    /// })
+    /// ```
     #[func]
-    pub fn set_vehicle_state(
-        &mut self,
-        rpm: f32,
-        throttle: f32,
-        load: f32,
-        speed: f32,
-        gear: i64,
-        slip: f32,
-        brake: f32,
-        tyre_load: f32,
-        turbo_bar: f32,
-    ) -> bool {
+    pub fn set_vehicle_state(&mut self, state: Dictionary<Variant, Variant>) -> bool {
         let Some(engine) = self.engine.as_mut() else {
             return self.fail("FMOD runtime is not ready");
         };
-        engine.set_vehicle_state(VehicleParams {
-            rpm,
-            throttle,
-            load,
-            speed,
-            gear: gear as i32,
-            slip,
-            brake,
-            tyre_load,
-            turbo_bar,
-        });
+        // 以当前值为基线：缺键沿用上一帧，而不是被悄悄清成 0。
+        let params = engine.vehicle_params();
+        // 取数值要兼容 GDScript 的 int（`"gear": 5` 是 INT，`"rpm": 3000.0` 是
+        // FLOAT）。`Variant::to::<f64>()` 在 strict 模式下拒绝 INT，会直接 panic，
+        // 所以两种都试一遍，非数值（字符串等）当作没传。
+        let number = |key: &str| -> Option<f32> {
+            let value = state.get(key)?;
+            if let Ok(value) = value.try_to::<f64>() {
+                return Some(value as f32);
+            }
+            value.try_to::<i64>().ok().map(|value| value as f32)
+        };
+        let params = VehicleParams {
+            rpm: number("rpm").unwrap_or(params.rpm),
+            throttle: number("throttle").unwrap_or(params.throttle),
+            load: number("load").unwrap_or(params.load),
+            speed: number("speed").unwrap_or(params.speed),
+            gear: number("gear").map_or(params.gear, |gear| gear as i32),
+            slip: number("slip").unwrap_or(params.slip),
+            brake: number("brake").unwrap_or(params.brake),
+            tyre_load: number("tyre_load").unwrap_or(params.tyre_load),
+            turbo_bar: number("turbo_bar").unwrap_or(params.turbo_bar),
+        };
+        engine.set_vehicle_state(params);
         true
     }
 

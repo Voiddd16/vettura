@@ -191,7 +191,7 @@ SDK 由 `scripts/fetch_fmod.py` 拉到 `.cache/fmod/runtime/<os>/`；
 | `set_master_bank(path)` | 显式指定 `common.bank` |
 | `load_car_path(path)` | 加载车 bank + 建常驻实例 |
 | `set_view(cockpit)` | 座舱用 `_int`、车外用 `_ext` |
-| `set_vehicle_state(rpm, throttle, load, speed, gear, slip, brake, tyre_load, turbo_bar)` | 每帧一次 |
+| `set_vehicle_state(dict)` | 每帧一次；键见下，缺键沿用上一帧 |
 | `set_volume(group, 0..1)` | 音量分组：`master` / `engine` / `tyres` / `effects` |
 | `start_event(name)` / `stop_event(name)` | 按住播放（喇叭）：按下起、松开停 |
 | `set_paused(bool)` | 暂停整条 `bus:/`（设置页、切后台） |
@@ -201,6 +201,21 @@ SDK 由 `scripts/fetch_fmod.py` 拉到 `.cache/fmod/runtime/<os>/`；
 | `trigger_event(name)` | 一次性事件（喇叭/车门） |
 | `stop()` | 卸载（换车） |
 | `is_linked()` / `is_ready()` / `last_error()` / `summary()` / `peak_db()` | 诊断 |
+
+`set_vehicle_state` 的键（都可省略，缺键沿用上一帧，所以可以只推变化的量）：
+
+| 键 | 单位 / 范围 | 说明 |
+| --- | --- | --- |
+| `rpm` / `throttle` / `load` | rpm / 0..1 / 0..1 | 转速、油门、发动机负载 |
+| `speed` | **km/h** | 对应事件参数 `speed` / `drivetrain_speed`（`[0..500]` / `[0..350]`） |
+| `gear` | `-1` 倒挡、`0` 空挡、`1..` 前进挡 | 换挡事件的边沿判定 |
+| `slip` | 弧度 | 四轮最大侧偏角 |
+| `brake` | 0..1 | `wheel` 事件的刹车啸叫 |
+| `tyre_load` | 归一化，`1.0` = 静态单角载荷 | `[SKIDS] ENTRY_POINT` 判的就是它 |
+| `turbo_bar` | bar | `0` = 无涡轮，退回"油门 × 转速"近似 |
+
+> 注意 `speed` 走 km/h，而音量曲线里的 `SPEED_GAIN_*` 用 **m/s**——两者不是同一个量，
+> 别把 `params.speed` 直接拿去做曲线（`SoundConfig::wind_volume` 内部会换算）。
 
 `probes/fmod_probe.tscn` 是冒烟：起播 + 半秒后量峰值。`game/drive.gd` 与
 `probes/ai_lap.gd` 是实际接入点（每帧 `set_vehicle_state`，WAV 模式下额外 `step_audio()`）。

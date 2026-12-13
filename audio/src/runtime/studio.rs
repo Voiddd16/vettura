@@ -745,10 +745,13 @@ impl StudioBackend {
         let mut alive = Vec::with_capacity(self.oneshots.len());
         for shot in std::mem::take(&mut self.oneshots) {
             match shot.instance.get_playback_state() {
-                Ok(PlaybackState::Stopped) => {
+                // 查不出状态说明这个实例已经失效（bank 卸载过、句柄被系统回收），
+                // 与"放完了"等价，都必须 `release`：`libfmod` 的 `EventInstance`
+                // 是 `Copy` 且没有 `Drop` 实现，丢进 `Err(_) => {}` 就再也释放不掉，
+                // 一个实例占一个 FMOD 句柄，查询持续失败时会一路累积。
+                Ok(PlaybackState::Stopped) | Err(_) => {
                     let _ = shot.instance.release();
                 }
-                Err(_) => {}
                 Ok(_) => alive.push(shot),
             }
         }

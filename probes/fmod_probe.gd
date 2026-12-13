@@ -62,7 +62,11 @@ func _ready() -> void:
 	var rpm_override := OS.get_environment("FMOD_PROBE_RPM")
 	if not rpm_override.is_empty():
 		rpm = float(rpm_override)
-	if not _audio.set_vehicle_state(rpm, 0.85, 0.6, 260.0, 5, 0.0, 0.0, 0.0, 0.0):
+	var state := {
+		"rpm": rpm, "throttle": 0.85, "load": 0.6, "speed": 260.0, "gear": 5,
+		"slip": 0.0, "brake": 0.0, "tyre_load": 0.0, "turbo_bar": 0.0,
+	}
+	if not _audio.set_vehicle_state(state):
 		_fail("set_vehicle_state failed: " + _audio.last_error())
 	# 3D：车在原点朝 -Z，相机在车后 8 m、高 1.5 m（默认机位），走一遍距离/锥角链路。
 	var car_xform := Transform3D(Basis(), Vector3.ZERO)

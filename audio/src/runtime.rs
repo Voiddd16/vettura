@@ -130,6 +130,12 @@ pub struct AudioEngine {
     sound: crate::sound::SoundConfig,
     /// 车 / 听者位置；默认都在原点。
     spatial: SpatialState,
+    /// 最近一次推入的车辆状态。
+    ///
+    /// 留一份副本是为了支持**部分更新**：调用方只传变化的那几个量时，没传的键
+    /// 沿用上一帧（[`AudioEngine::vehicle_params`]）。也能在没有链接 FMOD 的
+    /// 构建里保存状态，行为与链接版一致。
+    params: VehicleParams,
 }
 
 impl AudioEngine {
@@ -148,6 +154,7 @@ impl AudioEngine {
                 engine: Some(StudioBackend::start(max_channels)?),
                 sound: crate::sound::SoundConfig::default(),
                 spatial: SpatialState::default(),
+                params: VehicleParams::default(),
             })
         }
         #[cfg(not(fmod_sdk_found))]
@@ -364,16 +371,21 @@ impl AudioEngine {
 
     /// 推入本帧车辆状态；参数转发在 [`AudioEngine::update`] 里统一执行。
     pub fn set_vehicle_state(&mut self, params: VehicleParams) {
+        self.params = params;
         #[cfg(fmod_sdk_found)]
         {
             if let Some(engine) = self.engine.as_mut() {
                 engine.set_vehicle_state(params);
             }
         }
-        #[cfg(not(fmod_sdk_found))]
-        {
-            let _ = params;
-        }
+    }
+
+    /// 最近一次推入的车辆状态。
+    ///
+    /// 调用方做**部分更新**时的基线：只覆盖它真正知道的那几个量，其余沿用上一帧
+    /// （例如车库只关心转速与油门，没有车速/挡位）。
+    pub fn vehicle_params(&self) -> VehicleParams {
+        self.params
     }
 
     /// 手动触发一次性事件（`horn` / `door` / `limiter` 这类由游戏侧决定时机的）。
