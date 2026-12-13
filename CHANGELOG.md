@@ -5,6 +5,26 @@
 
 ## 未发布
 
+### 修复：音频一次性实例泄漏、物理子步预算、`set_vehicle_state` 位置参数
+
+三处来自代码审查：
+
+- **`studio.rs` `reap_oneshots`**：`get_playback_state()` 出错时原来走
+  `Err(_) => {}`，`OneShot` 被 drop 但从未 `release()`。`libfmod` 的
+  `EventInstance` 是 `Copy` 且**没有 `Drop`**，这条路径会一路漏掉 FMOD 句柄。
+  现在与 `Stopped` 一样处理（先 `release` 再丢弃）。
+- **`world.rs` `max_substeps` 16 → 32**：600 Hz 步长下 16 步只够 26.7 ms/帧
+  （≈37.5 fps），30 fps 需要 20 步却被截断，`step()` 丢掉多余累加器 → 物理与
+  墙钟脱钩，表现为慢动作、圈速被拉长。按 53 ms（≈18.75 fps）给 32 步。
+- **`set_vehicle_state` 改用字典**：原来是 9 个连续的 `f32`/`i64`，
+  `slip`/`brake`/`tyre_load` 三个 0..1 的量挨在一起，漏一个或换顺序**编译期
+  完全看不出来**（本项目已经因此漏过一次 `brake`，录制出来的声音对不上）。
+  现在按键取值，缺键沿用上一帧，于是展厅只需要推 `rpm`/`throttle`。
+  键表见 `docs/audio.md`。
+
+顺带修掉 `probes/hud_drive_probe.gd` 的一处解析错误（`var car := _drive._car`
+在"警告即错误"下让整个脚本加载失败，`HUD_DRIVE_DUMP_MATS=1` 那条路径从来没跑过）。
+
 ### 修复：外部涂装“没加载”——其实是 detail 层把涂装乘成了深灰拉丝
 
 选 `1_2022_st_racing_28` 时整车是深灰拉丝，看着像涂装没生效。实际涂装贴图
