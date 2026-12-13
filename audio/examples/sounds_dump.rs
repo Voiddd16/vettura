@@ -49,7 +49,10 @@ fn main() {
     let acd = root.join("data.acd");
     if acd.exists() {
         let probe = match key.as_deref() {
-            Some(key) => vettura_acdata::AcdArchive::from_path_with_key(&acd, key),
+            Some(name) => vettura_acdata::AcdArchive::from_path_with_key(
+                &acd,
+                &vettura_acdata::derive_key(name),
+            ),
             None => vettura_acdata::AcdArchive::from_path(&acd),
         };
         match probe {
@@ -79,8 +82,13 @@ fn read_sounds(root: &std::path::Path, key: Option<&str>) -> Option<String> {
         return Some(text);
     }
     let path = root.join("data.acd");
+    // 第二个参数是**车名**（会先派生 key），不是派生后的 key 字符串。
     let archive = match key {
-        Some(key) => vettura_acdata::AcdArchive::from_path_with_key(&path, key).ok()?,
+        Some(name) => {
+            let derived = vettura_acdata::derive_key(name);
+            println!("key override: '{name}' -> {derived}");
+            vettura_acdata::AcdArchive::from_path_with_key(&path, &derived).ok()?
+        }
         None => vettura_acdata::AcdArchive::from_path(&path).ok()?,
     };
     let bytes = archive.get("sounds.ini")?;

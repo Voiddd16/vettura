@@ -20,10 +20,15 @@
 //!
 //! # Key
 //!
-//! The key is derived from the **car folder name** (the parent directory of
-//! `data.acd`), formatted as eight decimal numbers joined by `-`. The ASCII
+//! The key is derived from the **car id** (the parent directory of `data.acd`,
+//! lowercased), formatted as eight decimal numbers joined by `-`. The ASCII
 //! bytes of that string are the actual cipher key. This is why an extracted
 //! `data.acd` becomes unreadable after being moved to another folder.
+//!
+//! AC 的 car id 一律小写，而 `TRR_GT3_audi_r8_lms_evo_ii` 这种 mod 目录名带大写：
+//! 直接用目录名派生会解出二进制乱码（看起来"能解析"、内容却是垃圾）。所以
+//! [`AcdArchive::from_path`] 先按小写派生，再用**内容是否像文本**校验，失败才回退
+//! 到原样大小写。
 
 use std::path::Path;
 
@@ -55,8 +60,34 @@ impl AcdArchive {
                     path.display()
                 ))
             })?;
-        let key = derive_key(folder);
-        Self::from_path_with_key(path, &key)
+        let bytes = std::fs::read(path)?;
+        let lower = folder.to_ascii_lowercase();
+
+        // 先小写（AC 的 car id 规则），再原样。用内容校验选，而不是"第一个能解析的"：
+        // 错误的 key 一样能走完结构（长度都合法），只是解出来是垃圾。
+        let mut attempts: Vec<&str> = vec![lower.as_str()];
+        if lower != folder {
+            attempts.push(folder);
+        }
+        let mut fallback = None;
+        let mut last_error = None;
+        for name in attempts {
+            let key = derive_key(name);
+            match Self::from_bytes(&bytes, &key) {
+                Ok(archive) if archive.looks_decrypted() => return Ok(archive),
+                // 结构合法但内容不像文本：记下来当兜底，别把原来能用的场景弄坏。
+                Ok(archive) => {
+                    fallback.get_or_insert(archive);
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if let Some(archive) = fallback {
+            return Ok(archive);
+        }
+        Err(last_error.unwrap_or_else(|| {
+            Error::InvalidAcd(format!("cannot derive a working key for '{}'", path.display()))
+        }))
     }
 
     pub fn from_path_with_key(path: impl AsRef<Path>, key: &str) -> Result<Self> {
@@ -145,6 +176,22 @@ impl AcdArchive {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// 内容像不像明文：取第一个非空条目，按 UTF-8 解，允许少量替换字符，
+    /// 并要求出现 INI/JSON 的结构字符。
+    ///
+    /// ACD 里的文件都是文本（`.ini` / `.lut` / `.json`），所以"解出来是文本"
+    /// 足以区分正确 key 与错误 key。
+    fn looks_decrypted(&self) -> bool {
+        let Some(entry) = self.entries.iter().find(|entry| !entry.data.is_empty()) else {
+            return false;
+        };
+        let sample = &entry.data[..entry.data.len().min(512)];
+        let text = String::from_utf8_lossy(sample);
+        let total = text.chars().count().max(1);
+        let broken = text.chars().filter(|c| *c == '\u{FFFD}').count();
+        broken * 20 <= total && (text.contains('[') || text.contains('=') || text.contains(';'))
     }
 
     pub fn get(&self, name: &str) -> Option<&[u8]> {
@@ -393,6 +440,35 @@ mod tests {
             matches!(err, Error::InvalidAcd(_)),
             "expected InvalidAcd, got {err:?}"
         );
+    }
+
+    /// 目录名带大写、key 用小写 car id：AC 的真实规则。
+    #[test]
+    fn derives_key_from_the_lowercase_car_id() {
+        let key = derive_key("test_car_name");
+        let key_bytes = key.as_bytes();
+        let plaintext = b"[HEADER]\r\nVERSION=3\r\n";
+        let mut encoded = Vec::new();
+        for (i, &byte) in plaintext.iter().enumerate() {
+            let value = byte.wrapping_add(key_bytes[i % key_bytes.len()]);
+            encoded.extend_from_slice(&(value as u32).to_le_bytes());
+        }
+        let mut container = Vec::new();
+        container.extend_from_slice(&8i32.to_le_bytes());
+        container.extend_from_slice(b"aero.ini");
+        container.extend_from_slice(&(plaintext.len() as u32).to_le_bytes());
+        container.extend_from_slice(&encoded);
+
+        let root = std::env::temp_dir().join(format!("vettura_acd_{}", std::process::id()));
+        let car = root.join("Test_Car_Name"); // 目录名带大写
+        std::fs::create_dir_all(&car).unwrap();
+        let path = car.join("data.acd");
+        std::fs::write(&path, &container).unwrap();
+
+        let archive = AcdArchive::from_path(&path).expect("lowercase key should decrypt");
+        assert_eq!(archive.get("aero.ini"), Some(plaintext.as_slice()));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

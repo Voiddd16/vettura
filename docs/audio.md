@@ -191,7 +191,7 @@ Bank 字节 ──► fsb_chunks()            切出 bank 内所有 FSB5
 | 引擎层 | ext 5 / int 6 | **ext 9 / int 14** | 层数完全由 bank 决定 |
 | 录制转速来源 | 区间规则（名字无数字） | **全部来自采样名**（`3229c` / `8236e` …） | 名字解析是真数据 |
 | `transmission` 层 | 3 条 | **0 条**（只有一条 `transmission`，无档位后缀） | 数据缺口，不猜 |
-| `sounds.ini` | 读到了（`data.acd` 旧式 XOR） | **读不到**（`data.acd` 新式加密，解出乱码） | 已加"认不出键就不用"校验 |
+| `sounds.ini` | 读到了 | **一开始读不到，已修**：ACD 的 key 用**小写 car id**，而目录名是 `TRR_GT3_...`；`from_path` 现在先按小写派生、再用「解出来像不像文本」校验 | 修完 R8 读到 `MINRPM=5500`（默认是 3500），992 不受影响 |
 | 整圈峰值 / RMS | −3.2 dBFS / −19.3 dB | **−1.0 dBFS / −11.9 dB** | R8 采样母带 RMS −9 dB，比 992 响 7 dB |
 
 三处**因为换车才暴露**的问题（前两个已修）：
@@ -254,8 +254,9 @@ done
   engine.ini 的 `MIX_VOLUME`；前者还没关联到采样（`INST → WAIB → 采样` 缺一跳），
   后者 R8 这类 mod 根本没提供。可选的补救：加载时测每条循环采样的 RMS 做归一化
   （要读 PCM），或加一份 per-car 标定增益。
-- **新式加密的 `data.acd` 解不开**（R8 LMS Evo II）：文件名表是明文，内容用另一套
-  加密，XOR 派生 key 解出来是二进制。现在 `sounds.ini` 会退回默认值，不报错。
+- **`data.acd` 的 key 是「小写 car id」**，不是目录名原样。目录名带大写（`TRR_GT3_…`）
+  时用原样派生会解出二进制乱码 —— 而且结构完全合法，只是内容是垃圾。`from_path`
+  现在先试小写、再用「第一个条目按 UTF-8 解是否像文本」校验，失败才回退原样。
 
 
 1. Core API 的 `Channel::set_frequency` 单位是 **Hz**，不是倍率；用 `set_pitch`
