@@ -16,14 +16,72 @@
 | `post_fx.gdshader` | 桌面：暗角、径向色散、胶片颗粒、轻锐化、可选桶形畸变 |
 | `post_fx_vignette.gdshader` | 移动端：不读屏幕纹理的径向暗角 |
 | `sky.gdshader` | 程序化天空：大气渐变、太阳/月亮、两层云、夜间星空 |
-| `weather_rig.gd` / `weather_rig.tscn` | 天气状态机：wetness 驱动天空/太阳/雾/湿路面/ReflectionProbe/接触阴影，10 Hz 云漂移 |
+| `weather_rig.gd` / `weather_rig.tscn` | 天气状态机：wetness 驱动天空/太阳/雾/湿路面/ReflectionProbe/每辆车一份的接触阴影（逐帧跟随、按地面法线躺平），10 Hz 云漂移 |
 | `wet_road.gdshader` | 湿路面：albedo/normal/AO + 统一 wetness 的粗糙度/反射 |
-| `contact_shadow.gdshader` | 车底接触阴影（跟随车辆，随湿度加深） |
+| `car_mirror.gd` + `mirror_glass.gdshader` | 后视镜：4:1 的 `SubViewport` 纹理（384×96，high 档 MSAA + far 800 m），镜子相机排除整车层，车模 `MIRROR_*` 材质替换成镜面 shader |
+| `contact_shadow.gdshader` | 车底接触阴影：每辆车一份、逐帧跟随、按地面法线躺平（倾斜赛道）、圆角矩形 SDF，尺寸取车模 AABB；强度 0.58（干）→ 0.86（湿），中心按光照方向水平偏移——雨里方向光阴影被削弱，这是主要的贴地线索 |
 
 环境资源是工程根目录的 `game_environment.tres`（`project.godot` 的
 `environment/defaults/default_environment`）。**屏幕空间特性的 enabled 开关
 不要写进 `.tres`**，否则 Android 的 Mobile 后端会刷“仅 Forward+ 可用”警告；
 统一由 `render_quality.gd` 在运行时处理。
+
+## Godot 4.8 的引擎级开关（在 `project.godot`，不在 `Environment` 上）
+
+| 键 | 桌面 | 移动端 | 作用 |
+| --- | --- | --- | --- |
+| `rendering/lights_and_shadows/contact_shadow/enabled` | on | off（`.mobile` override） | 屏幕空间接触阴影：方向光在 1 m 内按深度补一层短阴影，补车胎/路肩/护栏「贴地」的最后那一两厘米；与 `contact_shadow.gdshader`（车底跟随贴图，几何无关的近似）互补 |
+| `rendering/lights_and_shadows/multi_bounce_occlusion/enabled` | on | off | 多次反弹 AO 近似：AO 结果带环境色反弹，亮路肩/白线旁边的墙和车身底面不再「一压就死黑」。比调 `ssao_intensity` 更保细节 |
+
+两者都是渲染器**初始化时**读的 `ProjectSettings`，运行期再写不会重配渲染器，
+所以只能落在 `project.godot`；用 `.mobile` feature override 关掉移动端，
+Android 既不刷警告也不付这份带宽。这跟上面「.tres 里不写开关、运行时按后端分支」
+是两条不同的路径：`Environment` 属性可以运行期改，引擎级开关不行。
+
+`RenderQuality` 启动日志会打印实际生效值（含 `override.cfg` 覆盖后的结果）：
+
+```text
+[render-quality] method=forward_plus ssao=true ssr=true bounce_ao=on contact_shadow=on ...
+```
+
+A/B 对照：在工程根临时放 `override.cfg`，跑完删掉。
+
+```bash
+cat > override.cfg <<'EOF'
+[rendering]
+lights_and_shadows/contact_shadow/enabled=false
+lights_and_shadows/multi_bounce_occlusion/enabled=false
+EOF
+SHOT_DIR=/tmp/track_off SHOTS="sf:-150,12,120:150,5,-84" \
+    godot --path . res://probes/track_shots.tscn
+rm override.cfg
+```
+
+`probes/track_shots.tscn` 固定机位截图，差异应集中在几何与地面的接触边
+（看台排椅、护栏立柱底部、建筑墙角）；出现整屏噪点或大块暗晕才是没吃住，
+该把对应开关退回 `false`。
+
+## 整屏后处理的像素预算（实测）
+
+M1 / 2880×1800 全屏 / 纽北 + 4 车（`drive.tscn`，动态分辨率已到 0.35 下限）：
+
+| 配置 | GPU 帧时间 | FPS |
+| --- | --- | --- |
+| 默认（完整后处理 + 4.8 两个新效果） | 21~24 ms | 39~44 |
+| 关掉 `RenderFX` | 17.7~22.5 ms | 42~53 |
+| 换成廉价暗角 shader（不读屏幕纹理） | 比完整档少 ~1.3 ms | — |
+| 关掉 SSAO+SSIL+SSR | 少 ~2.0 ms | +2.7 |
+| 关掉 4.8 的接触阴影 + 多次反弹 AO | 无差异（噪声内） | — |
+
+结论：前端（2D 画布 ≈2.1 ms + 整屏后处理 ≈2.2~3.4 ms）占一帧的 20%~25%，其余是 3D。
+`scaling_3d_scale` 只压 3D，压不到后处理——所以 `post_fx.gd` 自己在窗口超过
+12 MP（≈5K）时退到只做暗角的廉价档（`VETTURA_POST_FX_MAX_PIXELS` 可覆盖阈值，
+0 = 永不降档）。4K（8.3 MP）仍保留完整档：它还要靠锐化补偿 3D 上采样。
+
+> 坑：`Viewport.get_texture().get_size()` 在 `canvas_items` 拉伸下报的是**画布空间**
+> 尺寸（窗口 × 拉伸系数，也就是设计分辨率 × 拉伸系数²），不是帧缓冲像素数。
+> 全屏 2880×1800、基准 1280×720 时它报 6480×4050（2.25×），但实测后处理开销对应的
+> 是窗口像素量级（5.2 MP），不是 26 MP。判断开销请用 `DisplayServer.window_get_size()`。
 
 ## 调试
 

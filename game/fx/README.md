@@ -29,6 +29,7 @@ fx.attach(world, [car], camera)
 
 | 文件 | 效果 | 数据来源 |
 | --- | --- | --- |
+| `skid_marks.gd` | 滑痕：MultiMesh 环形缓冲（2200 段 / 0.25 m 一段 / 离地 0.02 m / alpha 随滑移），`VehicleBody` 的滑移与接地驱动 | `wheel_contact` / `max_wheel_slip_ratio` |
 | `rain/rain_system.gd` | Mobile 3D 雨：双层 GPUParticles 雨丝、湿材质、水花、MultiMesh 涟漪、可选屏幕雨痕 | `RAIN_FX` / 天气 |
 | `grass_fx.gd` + `grass_blade.gdshader` | 按 GRASS_MATERIALS 三角形 / SurfaceMap 分块铺草 + 图集草卡片 + 世界空间噪声风场 + 车推草 + alpha-to-coverage 软边 + 湿草变暗 | `GRASS_FX` + track mesh + 天气 |
 | `lighting_fx.gd` | `LIGHT_SERIES` / `EMISSIVE_LIGHT` / `LIGHT_POLLUTION` → Omni/SpotLight3D；赛道/车辆记录分开搜，车灯跟随网格 | `LIGHTING*` records |
@@ -47,7 +48,11 @@ fx.attach(world, [car], camera)
 - `quality`：`off` / `low` / `medium` / `high` / `ultra`
 
 湿材质默认最多 1400 个 surface；草 medium 9000（相机局部，62% 进 26 m 近景层）、high 16000、ultra 22000 + 全赛道底色 30000；灯光最多 48 盏。
-这些是 v1 的移动端安全上限，后续按真实性能数据调。
+雨：low/medium/high = 2500/10000/16000 粒，桌面 Forward+ 再 ×2（high = 32000），
+移动端按渲染方式 ×0.5；雨丝按 0.34/0.48/0.62 m 标定长度画，发射盒 24–48 m。
+草叶淡出到撒点半径（桌面 78 m / 移动 57 m），边界用 dither dissolve，不是均匀 alpha 渐变。
+这些是 v1 的移动端安全上限，后续按真实性能数据调。草地/雨天的取色与依据见
+[`docs/rendering-references.md`](../../docs/rendering-references.md)。
 
 ### 每帧预算
 

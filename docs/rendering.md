@@ -237,6 +237,18 @@ print(DisplayPipeline.state())        # 当前 upscaler/scale/vrs/target
 DisplayPipeline.refresh()             # 重新扫描 engine/mods 并探测能力
 ```
 
+#### 3.4.1 调试：按原生分辨率出图
+
+`VETTURA_RENDER_SCALE=1.0` 会跳过像素预算与动态分辨率，按窗口的原生像素渲染
+（`display_pipeline.apply_profile()` 的早退分支）。验收小部件（后视镜、滑痕、轮胎印）
+必须用它——默认全屏预算会把 2880×1800 渲在 40% 再上采样，细节全糊。
+
+```bash
+VETTURA_RENDER_SCALE=1.0 FX_SHOT_AT=1 FX_QUIT_AT=2 \
+  /Applications/Godot.app/Contents/MacOS/Godot --path . --resolution 1280x720 \
+  res://probes/fx_probe.tscn
+```
+
 ### 3.5 视距与视锥剔除
 
 Godot 会对每个 `MeshInstance3D` 自动做**视锥剔除**；赛道视觉按
@@ -437,7 +449,7 @@ godot --verbose --path . res://game/drive.tscn     # 桌面：会打印 VRS 调�
 | --- | --- | --- |
 | `txDiffuse` | ALBEDO | |
 | `txNormal` / `txNormalDetail` | NORMAL / DETAIL_NORMAL | |
-| `txDetail` | DETAIL_ALBEDO（MULTIPLY, `uv2_scale`） | 车漆涂装颜色的来源 |
+| `txDetail` | DETAIL_ALBEDO（MUL, UV2 + `uv2_scale`）+ DETAIL_MASK | 车漆涂装颜色的来源；遮罩见 4.1 |
 | `txMaps` | AO 贴图 | AC 的 R 通道是 specular 强度，这里近似成遮蔽 |
 | `ksSpecularEXP` | `roughness = sqrt(2/(exp+2))` | 路面类下限 0.6 |
 | `isAdditive == 2` | clearcoat | 车漆单独清漆层 |
@@ -449,6 +461,33 @@ godot --verbose --path . res://game/drive.tscn     # 桌面：会打印 VRS 调�
 （没有 AC 的 envmap，低粗糙度会反射成纯白）。湿路面由 `WeatherRig` 在运行时
 换成 `wet_road.gdshader`，按统一 wetness 部分恢复介电高光并压低金属度，
 避免太阳低角度反射成过曝白斑。
+
+### 4.1 `txDetail` 必须带 `1 - diffuse.a` 遮罩
+
+AC 的 `considerDetails`（`mods/imitate/acc-shaders/recreated/include_new/base/utils_ps.fx`）
+是**带遮罩**的乘法，不是无条件相乘：
+
+```hlsl
+txDiffuseValue = lerp(txDiffuseValue, txDetailValue * txDiffuseValue, 1 - txDiffuseValue.a);
+```
+
+权重是 `1 - diffuse.a`：`diffuse.a == 1` 的地方 detail 完全不生效。Godot 的
+detail 层本身不带这个遮罩，必须由 `godot/kn5/src/texture.rs` 的
+`detail_mask_from_diffuse()` 把 `1 - diffuse.a` 烘成一张 L8 贴图接到
+`detail_mask`（该参数采样 UV1 的 R 通道，正好对齐）。
+
+漏掉遮罩的后果是实打实的 bug：BMW M4 GT3 的 `EXT_Carpaint_Inst` 涂装贴图
+（`EXT_Skin.dds`，alpha 是二值遮罩）被 detail 槽里的碳纤维纹
+`T_CarbonFiber_Twill_R.dds`（均值 0.13）无条件乘遍全身，整车涂装变成深灰
+拉丝——看上去就像"外部涂装根本没加载"。
+
+同理 `detail_uv_layer` 必须是 **UV2（枚举值 1）**，否则 `uv2_scale`
+（= `detailUVMultiplier`）不生效，detail 纹理按 1:1 铺满整个 UV 空间，
+碳纤维/alcantara 的编织纹理会直接消失。
+
+排查提示：`AcCar` 属于 **sim 扩展**，它静态链接了自己那份
+`vettura-godot-kn5`。只重编 `ext/kn5` 不会改变 `AcCar.instantiate()` 的行为，
+必须同时重编 `ext/sim`。
 
 ### 4.1 赛道视觉的投影策略
 
@@ -563,7 +602,15 @@ VETTURA_FORCE_MOBILE=1 VETTURA_MOBILE_LOW_END=1 /Applications/Godot.app/Contents
 VETTURA_FORCE_MOBILE=1 /Applications/Godot.app/Contents/MacOS/Godot --path . res://game/drive.tscn
 ```
 
-## 7. 边界
+## 7. 与 rustyAC 的差异
+
+`docs/rendering-vs-rustyac.md` 是逐项对照（材质/阴影/反射/天空/后处理/车辆/装饰/FX/平台），
+`docs/rustyac-review.md` 是项目级的优点/缺点与取舍。
+一句话：他们位级复刻 AC 的 D3D11 渲染器（跑玩家安装里的 `.fxo`），我们在 Godot Forward+ 上
+按语义重建。**值得抄的**：车底假阴影用 mod 自带的 `body_shadow.png` +
+`ambient_shadows.ini` 尺寸；**我们领先的**：后处理、雨/草/湿、移动端与 macOS。
+
+## 8. 边界
 
 - 不执行 CSP `.fx` / Lua，不做运行时 shader 注入；
 - 云/星空/湿路面是程序化近似，不是 CSP WeatherFX 的逐像素复刻；

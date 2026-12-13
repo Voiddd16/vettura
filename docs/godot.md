@@ -2,10 +2,14 @@
 
 ## 版本
 
-- Godot 4.7（工程 `project.godot` 使用 4.7.2）
-- `godot` crate 0.5.5，feature `api-4-7`
+- Godot 4.8 stable（工程 `project.godot` 的 `config/features` 为 `"4.8"`）
+- `godot` crate 0.5.5，feature `api-4-7`（crate 尚未提供 `api-4-8`；GDExtension
+  ABI 向后兼容，`api-4-7` 编出来的扩展在 4.8 运行时正常加载，启动日志会打印
+  `API v4.7 … runtime v4.8`，这是预期的）
 - `godot` crate 额外启用 `register-docs`，用于把 Rust 文档注释发布到 Godot 编辑器
 - 扩展产物：4 个 `libvettura_ext_*.dylib`（macOS），各由一个 `.gdextension` 加载
+- `.gdextension` 的 `compatibility_minimum` 保持 `"4.7"`：它声明的是**最低**支持版本，
+  扩展没有用 4.8 的新 API，写 4.7 反而能让 4.7 用户继续加载
 
 ## 构建
 
@@ -190,26 +194,38 @@ if not audio.start(96):
 else:
     var car := AcCar.new()
     car.open("res://cars/my_car")
-    audio.set_cache_dir(OS.get_cache_dir())   # FSB 解包落点（Android 必须）
+    # master bank（bus:/ 混音树）：内置资源在 user://mods/bundled/audio/
+    audio.use_bundled_master_bank()
     audio.load_car_path(car.car_root())
-    audio.set_view(true)                      # 座舱 = _int 采样
+    audio.set_view(true)                      # 座舱 = _int 事件
     audio.set_vehicle_state(
         car.engine_rpm(), throttle, load, car.speed_kmh(),
-        car.gear(), car.max_wheel_slip_angle())
+        car.gear(), car.max_wheel_slip_angle(), brake, car.tyre_load_norm(),
+        car.turbo_bar())
+    audio.set_spatial($Car.global_transform, $Camera3D.global_transform, 1.0)
 ```
 
-- `start(max_channels)` 启动 FMOD Core；建议 96（每条循环采样常驻一个 channel）；
-- `set_cache_dir(path)` FSB 解包临时文件的落点，Android 必须传
-  `OS.get_cache_dir()`（`/tmp` 在 APK 沙箱不可写）；
-- `load_car_path(path)` 定位 `<car>/sfx/<id>.bank`，切出 FSB5、按角色建立混音层；
-- `set_view(cockpit)` 决定用 `_int` 还是 `_ext` 采样；
-- `set_vehicle_state(rpm, throttle, load, speed, gear, slip)` 每帧调用一次，
-  `process()` 里统一消费；
-- `stop()` 卸载混音层（换车）；`event_names()` / `event_count()` 只读诊断。
+- `start(max_channels)` 启动 FMOD Studio；建议 96；
+- `use_bundled_master_bank()` 指向内置 `common.bank`（找不到返回 `false`，此时按
+  `bundled/audio/` → 工作目录 → `.cache/ac/sfx/` 找），也可用 `set_master_bank(path)`
+  显式指定；
+- `load_car_path(path)` 定位 `<car>/sfx/<id>.bank`，按 GUID 查事件并起播常驻实例；
+- `set_view(cockpit)` 决定用 `_int` 还是 `_ext` 事件；
+- `set_vehicle_state(rpm, throttle, load, speed, gear, slip, brake, tyre_load, turbo_bar)`
+  每帧调用一次，`process()` 里统一消费；
+- `set_spatial(car, listener, distance_scale)` 传 `Transform3D`（朝向决定 `Event Cone
+  Angle`），`distance_scale` 是 FMOD 的 rolloff scale（越大衰减越快）；
+- `set_occlusion(0..1)` 额外的直达声遮挡；环境遮挡用
+  `WorldBody.occlusion(camera_pos, car_pos, car)`（Jolt 射线）喂进来；
+- `set_redline_rpm(rpm)` 断油转速，驱动 `limiter` 事件；
+- `set_volume(group, 0..1)` 四档音量（`master` / `engine` / `tyres` / `effects`）；
+  设置页改音量后调它，`bus:/` 与 `grp_*` 总线组会跟着变；
+- `start_event("horn")` / `stop_event("horn")` 按住播放；`set_paused(bool)` 暂停总线；
+- `trigger_event(name)` 手动放一次性事件（喇叭/车门）；
+- `stop()` 卸载（换车）；`event_names()` / `event_count()` / `summary()` / `peak_db()`
+  只读诊断。
 
-**没有** `play()` / `set_parameter()` / `set_listener()`：AC bank 是 FEV 容器，
-没有 Studio 的 `bus:/` 混音树，事件实例起不来；发声完全走 FSB 混音
-（详见 [audio.md](audio.md)）。
+事件由 FMOD Studio 播（详见 [audio.md](audio.md)），本扩展只做加载与参数转发。
 
 未启用 `fmod` feature 时这些接口仍存在，但 `start()` 返回 `false` 并在
 `last_error()` 里说明原因；SDK 下载与版本锁定见 [audio.md](audio.md)。
@@ -555,8 +571,26 @@ python3 scripts/record_ai_lap.py --keep-avi                       # 保留中间
 - KN5 顶点可能上百万，转换时避免逐顶点 `Variant` 调用，使用
   `PackedVector3Array` 等批量类型；
 - DDS 贴图可能 12MB+，注意显存和加载时间（退化路径会解压成 RGBA8）；
-- Godot 4.7 的 GDExtension API 与 `godot` crate 版本必须匹配，升级时同步改
-  `api-4-x` feature；
+- Godot 4.8 的 GDExtension API 与 `godot` crate 版本必须匹配，升级时同步改
+  `api-4-x` feature（当前 crate 只有 `api-4-7`，在 4.8 运行时按 ABI 向后兼容工作）；
+- **全屏快捷键只有一条链**：4.8 内建了 `ui_toggle_fullscreen`（Alt/Option+Enter、
+  macOS Ctrl+Cmd+F），而我们的 `game_fullscreen` 已经绑了 Alt+Enter 并自己走
+  `GameSettings.toggle_fullscreen()`（要持久化 `[video] window_mode`、再让
+  `RenderQuality` 重算 MSAA/上采样档位）。两条同时存在时一次按键切两次，
+  表现为「按了没反应」，所以 `project.godot` 里关掉了引擎那条
+  （`display/window/size/enable_toggle_fullscreen_shortcut=false`）。
+  新增全屏入口时改 `game/input/game_input.gd`，不要再启用引擎的那条；
+- **手柄陀螺仪的零位只认我们自己那份**：4.8 起引擎默认开
+  `set_joy_motion_sensors_auto_calibration_enabled()`（4.7 没有），会自动把慢速转动
+  当漂移归零，并且手动校准结束后自动校准会接着跑。体感视角是角速度积分、倾斜转向
+  用重力中位，两套零位一起跑会互相覆盖，所以 `game_input.gd::_enable_joy_motion()`
+  在打开传感器前显式关掉了引擎那套。真机想改用引擎的校准，先删那一行再 A/B。
+- **`get_display_safe_area()` 的坐标系在 4.8 变了**：它现在接受 `screen` 参数、返回
+  **屏幕局部**坐标（原点 0,0），而 `window_get_position()` 一直是桌面全局坐标；4.7
+  及更早安全区走 `screen_get_usable_rect()`，是全局的。直接相减在双屏机器上会得到
+  「右边距 = 副屏桌面偏移」这类荒谬值（实测右 497 px / 下 1280 px，HUD 被挤成一条
+  并整体偏移）。`game/safe_area.gd` 已统一折算到屏幕局部；新增用窗口/屏幕坐标的代码
+  先确认两边是不是一个坐标系（`layout_smoke` 里有一条边距 ≤ 画布 1/4 的护栏）。
 - 节点名里的 `:` 和 `.` 会被 Godot 自己换成 `_`，`sanitize_node_name()` 提前做掉，
   保证脚本侧拿到的名字与预期一致。
 
