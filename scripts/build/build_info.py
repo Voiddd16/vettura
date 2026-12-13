@@ -55,7 +55,7 @@ def project_version() -> str:
 
 
 def godot_version(godot: Path | None) -> str:
-    """`godot --version` 输出形如 `4.7.2.stable.official.<hash>`，取前三段。"""
+    """`godot --version` 输出形如 `4.8.stable.official.<hash>`，取前三段。"""
     if godot is None:
         return ""
     try:

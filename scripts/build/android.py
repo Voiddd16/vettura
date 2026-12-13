@@ -127,7 +127,7 @@ def require_godot(godot: Path | str) -> Path:
         return path
     raise SystemExit(
         f"找不到 Godot：{godot}\n"
-        "  本地：装 Godot 4.7（或用 --godot 指定路径）\n"
+        "  本地：装 Godot 4.8（或用 --godot 指定路径）\n"
         "  CI / 无 Godot 的机器：python3 scripts/fetch_godot.py "
         "（会下载到 .cache/godot 并打印可执行文件路径）")
 
@@ -141,7 +141,7 @@ _VERSION_CACHE: dict[str, str] = {}
 
 
 def godot_full_config(godot: Path) -> str:
-    """`4.7.2.stable.official.xxx` → `4.7.2.stable`（导出模板目录名）。"""
+    """`4.8.stable.official.xxx` → `4.8.stable`（导出模板目录名）。"""
     cached = _VERSION_CACHE.get(str(godot))
     if cached:
         return cached
@@ -156,7 +156,7 @@ def godot_full_config(godot: Path) -> str:
 
 
 def godot_release_tag(godot: Path) -> str:
-    """godot-builds 的 release tag：`4.7.2-stable`。"""
+    """godot-builds 的 release tag：`4.8-stable`。"""
     config = godot_full_config(godot)
     version, flavour = config.rsplit(".", 1)
     return f"{version}-{flavour}"
@@ -177,8 +177,32 @@ def templates_dir(godot: Path) -> Path:
     return godot_user_dir() / "export_templates" / godot_full_config(godot)
 
 
-def editor_settings_file() -> Path:
-    return godot_user_dir() / "editor_settings-4.7.tres"
+def engine_minor() -> str:
+    """工程声明的引擎主次版本（`project.godot` 的 `config/features` 第一项）。"""
+    try:
+        text = (ROOT / "project.godot").read_text(encoding="utf-8")
+    except OSError:
+        return "4.8"
+    match = re.search(r'config/features=PackedStringArray\("([^"]+)"', text)
+    return match.group(1) if match else "4.8"
+
+
+def editor_settings_file(godot: Path | None = None) -> Path:
+    """Godot 编辑器设置文件。**版本号写在文件名里**（`editor_settings-4.8.tres`），
+    必须跟实际在用的 Godot 主次版本对齐：写进 4.7 的文件 4.8 读不到，反过来也一样。
+
+    顺序：按给定 Godot 的 `--version` 算 → 工程的 `config/features`。以前这里
+    硬编码 `editor_settings-4.7.tres`，升级引擎后 `android settings` 会把 SDK 路径
+    写进一个没人读的文件，导出时又报「没配 Android SDK」。
+    """
+    user_dir = godot_user_dir()
+    if godot is not None and str(godot).strip() and Path(godot).exists():
+        try:
+            major_minor = godot_full_config(Path(godot)).rsplit(".", 1)[0]
+            return user_dir / f"editor_settings-{major_minor}.tres"
+        except SystemExit:
+            pass
+    return user_dir / f"editor_settings-{engine_minor()}.tres"
 
 
 def android_sdk() -> Path | None:
@@ -335,7 +359,7 @@ def step_settings(args: argparse.Namespace) -> None:
             f"缺少 Java SDK（{java}）或 Android SDK（{sdk}）；"
             "请先装 OpenJDK 17 与 Android SDK"
         )
-    target = editor_settings_file()
+    target = editor_settings_file(Path(args.godot) if args.godot else None)
     settings = {
         "export/android/android_sdk_path": str(sdk),
         "export/android/java_sdk_path": str(java),

@@ -21,7 +21,7 @@
 刻意不碰的东西：
 - `~/Library/Application Support/Godot/export_templates/`——删了等于卸载
   导出模板，要重新 `python3 scripts/android.py templates` 才能导出；
-- `user://`（含车库面板导入的车模库）与 `editor_settings-4.7.tres`；
+- `user://`（含车库面板导入的车模库）与 `editor_settings-4.*.tres`（版本号随引擎变）；
 - `.cache/` 里的 FMOD SDK——重新下载要 fmod.com 账号，想清直接手动删。
 """
 

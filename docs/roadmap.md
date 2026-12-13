@@ -302,7 +302,7 @@ Jolt 的目标登记。
 ## Phase 12：车内仪表盘与电子后视镜（规划）
 
 现状：驾驶位视角已经有了（`drive.gd` 的 `CAMERA_COCKPIT`），但座舱里**读不到数、
-看不到后面**——`in_cockpit` 目前只用来切音频的内外饰角色（`audio/src/runtime/roles.rs`），
+看不到后面**——`in_cockpit` 目前只用来切音频的内外事件（`_int` / `_ext`，见 `audio/src/runtime/studio.rs`），
 `render` 侧也只是记了个标志。这一阶段把「座舱内可读信息」补齐，并且要能活在手机上。
 
 ### 仪表盘：让三维仪表动起来

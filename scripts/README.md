@@ -286,9 +286,12 @@ CI 上没有 Godot，用 `scripts/fetch_godot.py` 下载：
 
 ```bash
 python3 scripts/fetch_godot.py                 # 下载到 .cache/godot 并打印可执行路径
-python3 scripts/fetch_godot.py --version 4.7.2 --platform linux
+python3 scripts/fetch_godot.py --version 4.8 --platform linux
 python3 scripts/fetch_godot.py --url <zip>     # 官方改名时的逃生口
 ```
+
+macOS 从 4.8 起官方包按架构拆分（`macos.arm64` / `macos.x86_64`，`macos.universal`
+只在 4.7 及更早存在），脚本按本机架构挑候选，不用手动指定。
 
 `build.py` 的 `--godot` 默认值在找不到 Godot 时**不再直接退出**（返回占位
 `godot`）；只有真正要导出时才由 `require_godot()` 报清晰错误。这样
