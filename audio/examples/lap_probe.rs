@@ -141,9 +141,9 @@ fn main() {
             let lerp = |(from, to): (f32, f32)| from + (to - from) * t;
             // 车沿 -Z 前进；每帧按当前速度推进（60 Hz）。
             let speed_mps = lerp(segment.speed) / 3.6;
-            if camera == "flyby" {
-                car_z -= speed_mps / HZ as f32;
-            } else if camera == "chase" || camera == "trackside" {
+            // 座舱的听者跟着车走，车动不动都听不出差别；其余机位要靠车位移
+            // 才能听到衰减变化。
+            if matches!(camera.as_str(), "flyby" | "chase" | "trackside") {
                 car_z -= speed_mps / HZ as f32;
             }
             let car_position = [0.0, 0.5, car_z];
@@ -188,6 +188,17 @@ fn main() {
         sound.backfire_max_gas,
         sound.backfire_trigger_gas,
         sound.engine_position,
+    );
+    println!(
+        "engine.ini: crossfade ext={:.0} int={:.0} mix_volume ext={:.2} int={:.2} pedal_gamma={:.2} coast_gamma={:.2} occlusion={:.2} distance_scale={:.1}",
+        sound.engine.crossfade_exterior,
+        sound.engine.crossfade_cockpit,
+        sound.engine.mix_volume_exterior,
+        sound.engine.mix_volume_cockpit,
+        sound.engine.pedal_gamma,
+        sound.engine.coast_gamma,
+        sound.engine.cockpit_occlusion,
+        sound.engine.distance_scale,
     );
     println!(
         "layers: {}",

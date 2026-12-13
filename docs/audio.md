@@ -45,7 +45,7 @@ form type，所以"看到 FEV 就说是 Designer"是错的。
 | 风噪音量由 **`air_pressure`** 驱动（AP<1 = 尾流），v1.9 重做 | 还没做：现在只看速度；要做得给 `VehicleParams` 加 `air_pressure` |
 | `engine_ext` 距离衰减 6 m → 350 m；track/free 相机整体 ×7（42 / 2450 m） | 还没做：我们是非空间化播放，只有一条总线 |
 | `[SKIDS] ENTRY_POINT`（按轮胎载荷）`MIX_VOLUME=0.7` `PITCH_BASE=0.43` `PITCH_GAIN=0.12` | 用的是 slip 阈值（0.05–0.35），语义不同；载荷还没进 `VehicleParams`。官方开发车实际是 `ENTRY_POINT=0.45` |
-| `CROSSFADE_RANGE=500`（层交叉宽度）、`OUT=15000`（顶层的上界=红线两倍）、`PEDAL_MIX GAMMA=0.5 / COAST_GAMMA=1.1` | 我们现在淡出 120–300、上界取 bank 区间、油门窗口线性。这是 `engine.ini` 的旧格式语义，但和 `PMLB` 的区间结构一致，可作为调参依据 |
+| `CROSSFADE_RANGE`（层交叉宽度，车外 500 / 车内 400）、`OUT=15000`（顶层上界=红线两倍）、`PEDAL_MIX GAMMA=0.5 / COAST_GAMMA=1.1`、`MIX_VOLUME`（车外 1.0 / 车内 0.75） | **已接入**：`SoundConfig::for_car_dir()` 读 `sfx/engine.ini` / `sfx/engineINT.ini`（车模没有就用官方默认 500/400、1.0/0.75、0.5/1.1）。淡出宽度 = `CROSSFADE_RANGE/2` 每侧；给油层权重 = `归一化油门^GAMMA`；车内电平乘 `MIX_VOLUME`。`COAST_GAMMA` 不参与（`decel` 常驻，没有 coast 门控） |
 | 产品须署名 "FMOD" + "Firelight Technologies Pty Ltd." | 发行前要加进 credits，见 `docs/audio.md` 末节 |
 
 ## 版本与链接
@@ -99,11 +99,16 @@ Bank 字节 ──► fsb_chunks()            切出 bank 内所有 FSB5
   视角/编号）内部按 `mic_rank`（车尾近麦 → 车尾远麦 → 车头 → 未标注）保留最靠前
   的那条，再用它吞掉同 base 更窄的副本。只删副本，不跨 base 合并 —— `on_low`
   与 `on_high` 这种真正不同的层不会被误伤。
-- **覆盖权重**：区间内 1.0，区间**外**两侧各 120–300 rpm 线性淡出。淡出必须朝外：
+- **覆盖权重**：区间内 1.0，区间**外**两侧各 `CROSSFADE_RANGE/2` 线性淡出
+  （车外 250 rpm、车内 200 rpm，来自 `sfx/engine.ini` / `engineINT.ini`）。淡出必须朝外：
   朝内的话相邻两层的交界点（A 的 end == B 的 start）会同时变 0，实测整段掉 5 dB。
 - `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 **0.2–1.0** 上 → 给油层随油门淡入、
   收油层（`decel`）常驻。AC 的原始设计**不是** on/off 互斥交叉；旧代码在
   `throttle=0.5` 时把两层各压一半，正好把车外引擎压薄。
+  淡入曲线是 `((throttle − 0.2)/0.8)^GAMMA`，`GAMMA` 取 `sfx/engineINT.ini` 的
+  `[PEDAL_MIX] GAMMA`（官方 0.5 → 开方）。throttle 0.4 时权重 0.5，线性只有 0.25，
+  给油音色提前进来。等功率归一化会把总响度拉回 1，所以 **GAMMA 改的是 on/off 比例，
+  不是总音量**。车内总电平另乘 `MIX_VOLUME=0.75`（车外 1.0）。
 - `upsh*` / `dwsh*` 是 `rpms` 表里的**换挡过渡层**：只在换挡后 14 帧内发声，
   且**必须和换挡方向一致**（`upsh*` 只在上挡响、`dwsh*` 只在下挡响）。过渡层是
   瞬态，所以只吃"方向 + 包络"，**不吃 rpm 区间** —— `upsh*` 录的是 5200–7400，

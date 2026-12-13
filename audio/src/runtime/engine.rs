@@ -152,6 +152,15 @@ struct EngineLayer {
     position: SamplePosition,
 }
 
+/// 权重计算需要的混音参数（来自 `engine.ini` / `engineINT.ini`）。
+#[derive(Debug, Clone, Copy)]
+struct MixParams {
+    /// 相邻层的交叉宽度（rpm，总宽；每侧一半）。
+    crossfade: f32,
+    /// 给油门控曲线的指数（`[PEDAL_MIX] GAMMA`，0.5 = 开方）。
+    pedal_gamma: f32,
+}
+
 /// 参与权重计算的字段（不含 channel），把纯函数和 FMOD 句柄解耦。
 #[derive(Debug, Clone, Copy)]
 struct LayerGate {
@@ -756,7 +765,7 @@ impl FallbackAudio {
         let rpm_norm = ((rpm - idle_ref) / (9000.0 - idle_ref).max(1.0)).clamp(0.0, 1.0);
 
         if self.uses_event_layers() {
-            self.mix_engine_set(cockpit, rpm, throttle);
+            self.mix_engine_set(cockpit, rpm, throttle, sound);
         } else {
             // 老路径：bank 没有事件参数表时按名字分三层 + 等功率 on/off 交叉。
             // 怠速层只在 idle_ref 之上 45% 的窗口内淡出，不参与高转混音。
@@ -944,7 +953,13 @@ impl FallbackAudio {
     ///    （`engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 上）；
     /// 2. 门控全空时不再"退回全层"，而是让所有不覆盖的层静音（区间就是权威）；
     /// 3. 同一 rpm 覆盖多条时按等功率归一，而不是只取相邻两条。
-    fn mix_engine_set(&mut self, cockpit: bool, rpm: f32, throttle: f32) {
+    fn mix_engine_set(
+        &mut self,
+        cockpit: bool,
+        rpm: f32,
+        throttle: f32,
+        sound: &crate::sound::SoundConfig,
+    ) {
         let (preferred, other) = if cockpit {
             (&self.engine_int, &self.engine_ext)
         } else {
@@ -963,6 +978,13 @@ impl FallbackAudio {
             return;
         }
 
+        // 混音参数来自 `engine.ini` / `engineINT.ini`（车外 500 / 车内 400，
+        // GAMMA=0.5，MIX_VOLUME 车外 1.0 / 车内 0.75）。
+        let mix = MixParams {
+            crossfade: sound.engine.crossfade(cockpit),
+            pedal_gamma: sound.engine.pedal_gamma,
+        };
+
         // 换挡包络：换挡后 14 帧内线性衰减到 0。
         // `None` = 不在换挡窗口里；`Some(方向)` = 正在这个方向的换挡窗口内。
         let shift_phase = if self.shift_hold > 0 {
@@ -974,7 +996,16 @@ impl FallbackAudio {
         let mut weights: Vec<f32> = active
             .layers
             .iter()
-            .map(|layer| layer_weight(layer.gate(), shift_phase, envelope, rpm, throttle))
+            .map(|layer| {
+                layer_weight(
+                    layer.gate(),
+                    shift_phase,
+                    envelope,
+                    rpm,
+                    throttle,
+                    mix,
+                )
+            })
             .collect();
 
         // 车外视角同时有车头/车尾录音时只留车尾：两组不同位置的录音叠在一起
@@ -1002,7 +1033,8 @@ impl FallbackAudio {
         // 转速越高越响（和旧路径的 `0.55 + 0.45 × rpm_norm` 一个思路）：
         // 归一化会把总功率压成 1，如果没有这条，低转多层反而比高转单层更响。
         let rpm_gain = 0.55 + 0.45 * ((rpm - 900.0) / 7600.0).clamp(0.0, 1.0);
-        let loudness = (0.75 + 0.25 * throttle) * rpm_gain;
+        // `MIX_VOLUME`：官方车内是 0.75，等于车外减 2.5 dB。
+        let loudness = (0.75 + 0.25 * throttle) * rpm_gain * sound.engine.mix_volume(cockpit);
         for (layer, weight) in active.layers.iter().zip(&weights) {
             let volume = if *weight <= 0.0 {
                 0.0
@@ -1522,6 +1554,7 @@ fn layer_weight(
     envelope: f32,
     rpm: f32,
     throttle: f32,
+    mix: MixParams,
 ) -> f32 {
     if let Some(needed) = gate.direction {
         return if shift_phase == Some(needed) {
@@ -1530,12 +1563,12 @@ fn layer_weight(
             0.0
         };
     }
-    let mut weight = coverage(gate.start_rpm, gate.end_rpm, rpm);
+    let mut weight = coverage(gate.start_rpm, gate.end_rpm, rpm, mix.crossfade);
     if weight <= 0.0 {
         return 0.0;
     }
     if let Some((low, high)) = gate.throttle {
-        weight *= throttle_window(throttle, low, high);
+        weight *= throttle_window(throttle, low, high, mix.pedal_gamma);
     }
     weight
 }
@@ -1548,10 +1581,11 @@ fn layer_weight(
 ///
 /// 旧实现是"只播相邻两条 + 门控全空退回全层"：前者在重叠区间漏采样，后者会在
 /// 6200–7000 这种空档把五条完全不同音高的录音一起放出来。
-fn coverage(start: f32, end: f32, rpm: f32) -> f32 {
-    // 淡出宽度按区间宽度的 12% 取，但夹在 120–300 rpm：区间很宽的老采样
-    // （`decel` 一条覆盖 6200 rpm）如果按比例淡出，会在高转和下一层叠 900 rpm。
-    let fade = ((end - start) * 0.12).clamp(120.0, 300.0);
+fn coverage(start: f32, end: f32, rpm: f32, crossfade: f32) -> f32 {
+    // 淡出宽度 = 官方 `CROSSFADE_RANGE` 的一半（每侧）：车外 500 → 250 rpm，
+    // 车内 400 → 200 rpm。以前是"区间宽度 12% 夹 120–300"，纯拍的；宽区间
+    // （`decel` 一条覆盖 6200 rpm）会横向吃掉 300 rpm 和下一层叠在一起。
+    let fade = (crossfade * 0.5).max(50.0);
     if rpm < start - fade || rpm > end + fade {
         return 0.0;
     }
@@ -1564,13 +1598,20 @@ fn coverage(start: f32, end: f32, rpm: f32) -> f32 {
     1.0
 }
 
-/// 参数窗口：[low, high] 内为 1，`low` 处 15% 宽度淡入。
-fn throttle_window(value: f32, low: f32, high: f32) -> f32 {
+/// 参数窗口：归一化到 `[low, high]` 后按 `gamma` 上升。
+///
+/// 官方 `[PEDAL_MIX] GAMMA=0.5` 的注释是 "gamma<1 will increase the power side
+/// faster"，即 `throttle^0.5`。以前用的是 `low` 处 15% 线性淡入，等于把给油层
+/// 在 0.2–0.32 之间缓慢挤进来，和官方的开方曲线差得远。
+///
+/// `COAST_GAMMA=1.1` 目前不参与：我们的 `decel` 是常驻层（没有 coast 门控），
+/// 这一点和官方 `LOAD_MODE=TWO_POINTS` 的收油侧一致。
+fn throttle_window(value: f32, low: f32, high: f32, gamma: f32) -> f32 {
     if value < low || value > high {
         return 0.0;
     }
-    let fade = ((high - low) * 0.15).max(0.03);
-    ((value - low) / fade).clamp(0.0, 1.0)
+    let span = (high - low).max(1e-3);
+    ((value - low) / span).clamp(0.0, 1.0).powf(gamma.max(0.05))
 }
 
 /// 把一个 FSB 子采样变成循环 channel，并挂到车辆总线上。
@@ -1742,6 +1783,12 @@ pub(super) fn fmod_error<E: std::fmt::Display>(error: E) -> AudioError {
 mod tests {
     use super::*;
 
+    /// 测试默认用官方车外的参数（CROSSFADE_RANGE=500、GAMMA=0.5）。
+    const MIX: MixParams = MixParams {
+        crossfade: 500.0,
+        pedal_gamma: 0.5,
+    };
+
     fn steady(start: f32, end: f32) -> LayerGate {
         LayerGate {
             start_rpm: start,
@@ -1766,31 +1813,77 @@ mod tests {
         let dwsh = transition("dwsh_rear", 5200.0, 7400.0);
         // 升挡瞬间：8600 rpm，远高于 upsh 层的区间上界，仍然要响；
         // 反方向的 dwsh 一条都不能响（之前这里错放了降挡摩擦声）。
-        assert!(layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0) > 0.0);
-        assert_eq!(layer_weight(dwsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0), 0.0);
+        assert!(layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0, MIX) > 0.0);
+        assert_eq!(layer_weight(dwsh, Some(ShiftDirection::Up), 1.0, 8600.0, 1.0, MIX), 0.0);
     }
 
     #[test]
     fn downshift_only_opens_dwsh_layers() {
         let upsh = transition("upsh_rear_3", 5200.0, 7400.0);
         let dwsh = transition("dwsh_rear", 5200.0, 7400.0);
-        assert!(layer_weight(dwsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0) > 0.0);
-        assert_eq!(layer_weight(upsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0), 0.0);
+        assert!(layer_weight(dwsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0, MIX) > 0.0);
+        assert_eq!(layer_weight(upsh, Some(ShiftDirection::Down), 1.0, 7400.0, 0.0, MIX), 0.0);
     }
 
     #[test]
     fn transition_layers_are_silent_outside_the_shift_window() {
         let upsh = transition("upsh1", 5200.0, 7400.0);
-        assert_eq!(layer_weight(upsh, None, 0.0, 6300.0, 1.0), 0.0);
+        assert_eq!(layer_weight(upsh, None, 0.0, 6300.0, 1.0, MIX), 0.0);
     }
 
     #[test]
     fn transition_envelope_decays() {
         let upsh = transition("upsh_front", 5200.0, 7400.0);
-        let loud = layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 6300.0, 1.0);
-        let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0);
+        let loud = layer_weight(upsh, Some(ShiftDirection::Up), 1.0, 6300.0, 1.0, MIX);
+        let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0, MIX);
         assert!((loud - TRANSITION_WEIGHT).abs() < 1e-4);
         assert!(quiet < loud * 0.35);
+    }
+
+    #[test]
+    fn crossfade_width_comes_from_engine_ini() {
+        let layer = steady(1000.0, 3000.0);
+        // 车外 500 → 每侧 250：3200（超出 200）还有 0.2 尾音，3300 静音。
+        let wide = MixParams {
+            crossfade: 500.0,
+            pedal_gamma: 0.5,
+        };
+        assert!((layer_weight(layer, None, 0.0, 3200.0, 1.0, wide) - 0.2).abs() < 1e-3);
+        assert_eq!(layer_weight(layer, None, 0.0, 3300.0, 1.0, wide), 0.0);
+        // 车内 400 → 每侧 200：3150 还有 0.25，3200 已经静音。
+        let narrow = MixParams {
+            crossfade: 400.0,
+            pedal_gamma: 0.5,
+        };
+        assert!((layer_weight(layer, None, 0.0, 3150.0, 1.0, narrow) - 0.25).abs() < 1e-3);
+        assert_eq!(layer_weight(layer, None, 0.0, 3200.0, 1.0, narrow), 0.0);
+    }
+
+    #[test]
+    fn pedal_gamma_lifts_the_power_side_earlier() {
+        let gated = LayerGate {
+            start_rpm: 1000.0,
+            end_rpm: 9000.0,
+            throttle: Some((0.2, 1.0)),
+            direction: None,
+        };
+        // 官方 GAMMA=0.5：throttle 0.4 时归一化 0.25 → 开方后 0.5。
+        let official = layer_weight(gated, None, 0.0, 5000.0, 0.4, MIX);
+        assert!((official - 0.5).abs() < 1e-3);
+        // 线性（旧行为）只有 0.25。
+        let linear = layer_weight(
+            gated,
+            None,
+            0.0,
+            5000.0,
+            0.4,
+            MixParams {
+                crossfade: 500.0,
+                pedal_gamma: 1.0,
+            },
+        );
+        assert!((linear - 0.25).abs() < 1e-3);
+        assert!(official > linear);
     }
 
     #[test]
@@ -1822,7 +1915,7 @@ mod tests {
             throttle: None,
             direction: None,
         };
-        assert!(layer_weight(acc, None, 0.0, 10_000.0, 1.0) > 0.0);
+        assert!(layer_weight(acc, None, 0.0, 10_000.0, 1.0, MIX) > 0.0);
     }
 
     #[test]
@@ -1855,8 +1948,8 @@ mod tests {
     #[test]
     fn steady_layers_still_respect_rpm_and_throttle_windows() {
         let acc = steady(7000.0, 9000.0);
-        assert!(layer_weight(acc, None, 0.0, 8000.0, 1.0) > 0.0);
-        assert_eq!(layer_weight(acc, None, 0.0, 6000.0, 1.0), 0.0);
+        assert!(layer_weight(acc, None, 0.0, 8000.0, 1.0, MIX) > 0.0);
+        assert_eq!(layer_weight(acc, None, 0.0, 6000.0, 1.0, MIX), 0.0);
 
         let gated = LayerGate {
             start_rpm: 1000.0,
@@ -1864,7 +1957,7 @@ mod tests {
             throttle: Some((0.2, 1.0)),
             ..steady(1000.0, 9000.0)
         };
-        assert_eq!(layer_weight(gated, None, 0.0, 5000.0, 0.0), 0.0);
-        assert!(layer_weight(gated, None, 0.0, 5000.0, 0.8) > 0.0);
+        assert_eq!(layer_weight(gated, None, 0.0, 5000.0, 0.0, MIX), 0.0);
+        assert!(layer_weight(gated, None, 0.0, 5000.0, 0.8, MIX) > 0.0);
     }
 }

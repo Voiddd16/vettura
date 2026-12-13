@@ -29,6 +29,90 @@ pub enum EnginePosition {
     Front,
 }
 
+/// `sfx/engine.ini` 与 `sfx/engineINT.ini` 是两份，键名相同、值不同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineView {
+    /// `sfx/engine.ini`：车外。
+    Exterior,
+    /// `sfx/engineINT.ini`：车内。
+    Cockpit,
+}
+
+/// `sfx/engine.ini` / `engineINT.ini` 的 `[HEADER]` 与 `[PEDAL_MIX]`。
+///
+/// 这几个值是 AC 引擎混音真正在用的参数，以前我们在代码里拍的
+/// （淡出 120–300 rpm、油门窗口线性、车内车外同一电平）。
+///
+/// 官方开发车实测：
+///
+/// ```ini
+/// ; engine.ini               ; engineINT.ini
+/// MIX_VOLUME=1               MIX_VOLUME=0.75
+/// COCKPIT_OCCLUSION=0.65     CROSSFADE_RANGE=400
+/// CROSSFADE_RANGE=500        [PEDAL_MIX] GAMMA=0.5 COAST_GAMMA=1.1
+/// DISTANCE_SCALE=6
+/// [PEDAL_MIX] GAMMA=0.5 COAST_GAMMA=1.1
+/// ```
+///
+/// 注意 `CROSSFADE_RANGE` 车内是 **400**、车外 **500**，不是同一个数。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineMixConfig {
+    /// `[HEADER] MIX_VOLUME`：车外 1.0 / 车内 0.75（车内轻 2.5 dB）。
+    pub mix_volume_exterior: f32,
+    pub mix_volume_cockpit: f32,
+    /// `[HEADER] CROSSFADE_RANGE`：相邻层的交叉宽度（rpm）。0 表示按官方注释
+    /// 退回 500。
+    pub crossfade_exterior: f32,
+    pub crossfade_cockpit: f32,
+    /// `[HEADER] COCKPIT_OCCLUSION`：座舱对**车外**声源的遮挡系数。
+    /// 我们靠 `engine_int` 整表切换来实现，不叠加这个系数（字段仅记录）。
+    pub cockpit_occlusion: f32,
+    /// `[HEADER] DISTANCE_SCALE`：FMOD 3D 的距离缩放。语义未确认（不等于
+    /// `Audio Pipeline 1.9` 里 6 m→350 m 那两个界），仅记录。
+    pub distance_scale: f32,
+    /// `[PEDAL_MIX] GAMMA`：给油侧混合曲线的指数（0.5 = 开方，上升更快）。
+    pub pedal_gamma: f32,
+    /// `[PEDAL_MIX] COAST_GAMMA`：收油侧。我们的 `decel` 常驻、没有 coast 门控，
+    /// 所以目前不参与计算，仅记录。
+    pub coast_gamma: f32,
+}
+
+impl Default for EngineMixConfig {
+    fn default() -> Self {
+        Self {
+            mix_volume_exterior: 1.0,
+            mix_volume_cockpit: 0.75,
+            crossfade_exterior: 500.0,
+            crossfade_cockpit: 400.0,
+            cockpit_occlusion: 0.65,
+            distance_scale: 6.0,
+            pedal_gamma: 0.5,
+            coast_gamma: 1.1,
+        }
+    }
+}
+
+impl EngineMixConfig {
+    /// 某视角的交叉宽度；非正值按官方注释退回 500。
+    pub fn crossfade(&self, cockpit: bool) -> f32 {
+        let value = if cockpit {
+            self.crossfade_cockpit
+        } else {
+            self.crossfade_exterior
+        };
+        if value > 0.0 { value } else { 500.0 }
+    }
+
+    /// 某视角的引擎总电平。
+    pub fn mix_volume(&self, cockpit: bool) -> f32 {
+        if cockpit {
+            self.mix_volume_cockpit
+        } else {
+            self.mix_volume_exterior
+        }
+    }
+}
+
 /// `data/sounds.ini` 解析结果。缺字段时用官方默认值。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundConfig {
@@ -61,6 +145,9 @@ pub struct SoundConfig {
 
     pub gear_distance_scale: f32,
     pub engine_position: EnginePosition,
+
+    /// `sfx/engine.ini` / `engineINT.ini`（不在 `sounds.ini` 里，单独解析）。
+    pub engine: EngineMixConfig,
 }
 
 impl Default for SoundConfig {
@@ -95,6 +182,7 @@ impl Default for SoundConfig {
 
             gear_distance_scale: 7.0,
             engine_position: EnginePosition::Rear,
+            engine: EngineMixConfig::default(),
         }
     }
 }
@@ -106,16 +194,109 @@ impl SoundConfig {
     /// 所以必须传车目录、不能传 `data.acd` 的路径。
     pub fn for_car_dir(car_root: impl AsRef<std::path::Path>) -> Self {
         let root = car_root.as_ref();
+        let mut config = Self::default();
         if let Ok(text) = std::fs::read_to_string(root.join("data/sounds.ini")) {
-            return Self::from_ini(&text);
-        }
-        if let Ok(archive) = vettura_acdata::AcdArchive::from_path(root.join("data.acd"))
+            config = Self::from_ini(&text);
+        } else if let Ok(archive) = vettura_acdata::AcdArchive::from_path(root.join("data.acd"))
             && let Some(bytes) = archive.get("sounds.ini")
             && let Ok(text) = std::str::from_utf8(bytes)
         {
-            return Self::from_ini(text);
+            config = Self::from_ini(text);
         }
-        Self::default()
+
+        // `sfx/engine.ini`（车外）与 `sfx/engineINT.ini`（车内）。这两个文件不在
+        // `data.acd` 里，只在 `sfx/` 目录；992 这类 mod 干脆没有（参数已被编译进
+        // bank 的 `PMLB`），这时用官方默认值 500 / 400。
+        for (file, view) in [
+            ("sfx/engine.ini", EngineView::Exterior),
+            ("sfx/engineINT.ini", EngineView::Cockpit),
+        ] {
+            if let Ok(text) = std::fs::read_to_string(root.join(file)) {
+                config.apply_engine_ini(&text, view);
+            }
+        }
+        config
+    }
+
+    /// 解析一份 `sfx/engine.ini` / `engineINT.ini`（`[HEADER]` + `[PEDAL_MIX]`）。
+    ///
+    /// 返回认得的键数，便于诊断（0 = 文件不存在或格式不对）。
+    pub fn apply_engine_ini(&mut self, text: &str, view: EngineView) -> usize {
+        let mut section = String::new();
+        let mut applied = 0usize;
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty()
+                || line.starts_with("//")
+                || line.starts_with(';')
+                || line.starts_with('#')
+            {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                section = name.trim().to_ascii_uppercase();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            // 这个文件两种行尾注释都有：`6 // VOLUME SCALING`、`0.5 ; gas mix`。
+            let value = value
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let Ok(number) = value.parse::<f32>() else {
+                continue;
+            };
+            if !number.is_finite() {
+                continue;
+            }
+            let key = key.trim().to_ascii_uppercase();
+
+            let recognised = match (section.as_str(), key.as_str()) {
+                ("HEADER", "MIX_VOLUME") => {
+                    match view {
+                        EngineView::Exterior => self.engine.mix_volume_exterior = number,
+                        EngineView::Cockpit => self.engine.mix_volume_cockpit = number,
+                    }
+                    true
+                }
+                ("HEADER", "CROSSFADE_RANGE") => {
+                    match view {
+                        EngineView::Exterior => self.engine.crossfade_exterior = number,
+                        EngineView::Cockpit => self.engine.crossfade_cockpit = number,
+                    }
+                    true
+                }
+                ("HEADER", "COCKPIT_OCCLUSION") => {
+                    self.engine.cockpit_occlusion = number;
+                    true
+                }
+                ("HEADER", "DISTANCE_SCALE") => {
+                    self.engine.distance_scale = number;
+                    true
+                }
+                ("PEDAL_MIX", "GAMMA") => {
+                    self.engine.pedal_gamma = number;
+                    true
+                }
+                ("PEDAL_MIX", "COAST_GAMMA") => {
+                    self.engine.coast_gamma = number;
+                    true
+                }
+                _ => false,
+            };
+            if recognised {
+                applied += 1;
+            }
+        }
+
+        applied
     }
 
     /// 解析一份 `sounds.ini` 文本。未知的 section / key 直接忽略。
@@ -308,12 +489,72 @@ POSITION=rear
     }
 
     #[test]
+    #[ignore = "needs .cache/ac/devcar (official SDK dev car)"]
+    fn reads_the_official_engine_ini() {
+        let config = SoundConfig::for_car_dir("../.cache/ac/devcar");
+        // 官方 `engine.ini` 车外 500 / 1.0，`engineINT.ini` 车内 400 / 0.75。
+        assert_eq!(config.engine.crossfade_exterior, 500.0);
+        assert_eq!(config.engine.crossfade_cockpit, 400.0);
+        assert_eq!(config.engine.mix_volume_exterior, 1.0);
+        assert_eq!(config.engine.mix_volume_cockpit, 0.75);
+        assert_eq!(config.engine.pedal_gamma, 0.5);
+        assert_eq!(config.engine.coast_gamma, 1.1);
+        // `DISTANCE_SCALE=6 // VOLUME SCALING WITH DISTANCE` 的行尾注释要能处理。
+        assert_eq!(config.engine.distance_scale, 6.0);
+    }
+
+    #[test]
     #[ignore = "needs mods/trr_porsche_992_gt3r"]
     fn reads_the_packed_sounds_ini_of_a_real_car() {
         let config = SoundConfig::for_car_dir("../mods/trr_porsche_992_gt3r");
         // 992 的 data 是 data.acd，能读到就说明解密链通了；读不到会退回默认值。
         assert_eq!(config.engine_position, super::EnginePosition::Rear);
         assert!(config.backfire_min_rpm >= 1000.0);
+    }
+
+    #[test]
+    fn engine_ini_is_split_by_view() {
+        let mut config = SoundConfig::default();
+
+        // 车外：500 / 1.0；行尾 `//` 注释要能吃掉。
+        let exterior = "\
+[HEADER]
+MIX_VOLUME=1
+CROSSFADE_RANGE=500
+COCKPIT_OCCLUSION=0.65
+DISTANCE_SCALE=6 // VOLUME SCALING WITH DISTANCE
+
+[PEDAL_MIX]
+GAMMA=0.5 ; gas mix
+COAST_GAMMA=1.1
+";
+        assert_eq!(config.apply_engine_ini(exterior, super::EngineView::Exterior), 6);
+        assert_eq!(config.engine.crossfade_exterior, 500.0);
+        assert_eq!(config.engine.mix_volume_exterior, 1.0);
+
+        // 车内：400 / 0.75，不能覆盖车外那一套。
+        let cockpit = "\
+[HEADER]
+MIX_VOLUME=0.75
+CROSSFADE_RANGE=400
+
+[PEDAL_MIX]
+GAMMA=0.5
+";
+        assert_eq!(config.apply_engine_ini(cockpit, super::EngineView::Cockpit), 3);
+        assert_eq!(config.engine.crossfade_cockpit, 400.0);
+        assert_eq!(config.engine.mix_volume_cockpit, 0.75);
+        assert_eq!(config.engine.crossfade_exterior, 500.0);
+        assert_eq!(config.engine.mix_volume_exterior, 1.0);
+
+        // 交叉宽度与电平按视角取。
+        assert_eq!(config.engine.crossfade(false), 500.0);
+        assert_eq!(config.engine.crossfade(true), 400.0);
+        assert_eq!(config.engine.mix_volume(false), 1.0);
+        assert_eq!(config.engine.mix_volume(true), 0.75);
+        // `CROSSFADE_RANGE=0` 按官方注释退回 500。
+        config.engine.crossfade_exterior = 0.0;
+        assert_eq!(config.engine.crossfade(false), 500.0);
     }
 
     #[test]

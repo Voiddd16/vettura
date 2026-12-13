@@ -33,7 +33,10 @@ AC1 用的是 **FMOD Studio 1.08.12**，`.bank` 是 Studio bank，容器是 `RIF
 
 - **引擎层来自 bank 的事件参数表**（`PMLB` 表头 `0x20` 就是事件 GUID）：
   `engine_ext` / `engine_int` 各一套采样，`set_view()` 切换整套，不再按 `_ext`/`_int` 名字筛；
-- 覆盖权重按 rpm 区间算，**区间外**朝外淡出 120–300 rpm（朝内淡出会让交界处塌掉）；
+- 覆盖权重按 rpm 区间算，**区间外**朝外淡出 `CROSSFADE_RANGE/2`（车外 250 / 车内 200，
+  来自 `sfx/engine.ini`；朝内淡出会让交界处塌掉）；
+- 给油层权重 `((throttle−low)/(high−low))^GAMMA`（官方 0.5，开方）；车内电平乘
+  `MIX_VOLUME=0.75`；
 - `engine_int` 的 `throttle` 表把 `onthrottle` 挂在 0.2–1.0 → 给油层随油门淡入、收油层常驻
   （不是 on/off 互斥交叉）；
 - `upsh*`/`dwsh*` 是换挡过渡层：只在换挡窗口内、且**方向一致**时响
