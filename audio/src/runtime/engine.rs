@@ -50,9 +50,20 @@ const BACKFIRE_VOLUME: f32 = 0.45;
 /// 引擎层允许的变调范围（相对采样录制转速）。AC 的 autopitch 本来就是宽范围，
 /// 之前夹到 0.75–1.20 会让高转听起来"上不去"。
 /// 变调范围。`decel` 这类一条覆盖 1000–7200 的老采样，低转需要 0.24 左右才算
-/// 物理正确（6 缸点火频率 ∝ 转速）；夹到 0.6 会把低转拉高一个八度以上。
+/// 物理正确（点火频率 ∝ 转速）；夹到 0.6 会把低转拉高一个八度以上。
+///
+/// 上限 4.0：R8 V10 的 `3229c` 覆盖 5600–20000、录制在 3229，拉到 8500 红线需要
+/// 2.63 倍；夹在 1.6 时实测 7000/8000 rpm 的主频只有理论的一半（291/583、
+/// 333/667），放宽到 4.0 后回到 580/667（误差 <1%）。992 的层 root 都来自区间
+/// 规则（max 需求 9000/7000 = 1.29），所以不受影响。
 const ENGINE_PITCH_MIN: f32 = 0.32;
-const ENGINE_PITCH_MAX: f32 = 1.60;
+const ENGINE_PITCH_MAX: f32 = 4.00;
+/// 过渡层的最大区间宽度：超过它就不是"换挡那一下"，而是覆盖整个转速域的稳态层。
+///
+/// 992 的 `upsh1` 5870–7400（1530）、`dwsh` 7000–9000（2000）都远小于它；
+/// R8 的 `upshift` 是 2000–7800（5800），属于稳态层，只是名字撞上了 `upsh`。
+const SHIFT_TRANSITION_MAX_WIDTH: f32 = 3000.0;
+
 /// 换挡过渡层（`upsh*` / `dwsh*`）的发声窗口，按 60 Hz 帧计。
 const SHIFT_HOLD_FRAMES: u32 = 14;
 /// 过渡层权重：换挡瞬间 0.7，等功率归一后压不到引擎本体（它只是"呼"一下，
@@ -202,7 +213,7 @@ impl EngineLayer {
     }
 
     fn pitch(&self, rpm: f32) -> f32 {
-        (rpm / self.root_rpm.max(1.0)).clamp(ENGINE_PITCH_MIN, ENGINE_PITCH_MAX)
+        pitch_ratio(rpm, self.root_rpm)
     }
 }
 
@@ -1445,7 +1456,7 @@ fn build_engine_set(
                         .find(|entry| entry.subsound == subsound)
                         .map(|entry| (entry.start, entry.end))
                 }),
-            direction: shift_direction(&sample.name),
+            direction: shift_direction(&sample.name, start, end),
             position: sample_position(&sample.name.to_ascii_lowercase()),
         });
     }
@@ -1531,7 +1542,15 @@ fn layer_base(name: &str) -> String {
         .join("_")
 }
 
-fn shift_direction(name: &str) -> Option<ShiftDirection> {
+/// 名字里的换挡方向 —— **只对窄区间生效**。
+///
+/// 过渡层录的是换挡那一下，区间宽度只有 1.5–2.2k rpm；而 `upshift` 这种名字在
+/// 有的 bank 里是覆盖 2000–7800 的稳态层（R8 V10 就是），只按名字判会把它当瞬态，
+/// 结果是 2000–7800 整段稳态少一层。所以加了区间宽度门槛。
+fn shift_direction(name: &str, start_rpm: f32, end_rpm: f32) -> Option<ShiftDirection> {
+    if end_rpm - start_rpm > SHIFT_TRANSITION_MAX_WIDTH {
+        return None;
+    }
     let name = name.to_ascii_lowercase();
     if name.contains("upsh") {
         Some(ShiftDirection::Up)
@@ -1540,6 +1559,11 @@ fn shift_direction(name: &str) -> Option<ShiftDirection> {
     } else {
         None
     }
+}
+
+/// `pitch = rpm / 录制转速`，夹在 [`ENGINE_PITCH_MIN`]..[`ENGINE_PITCH_MAX`]。
+fn pitch_ratio(rpm: f32, root_rpm: f32) -> f32 {
+    (rpm / root_rpm.max(1.0)).clamp(ENGINE_PITCH_MIN, ENGINE_PITCH_MAX)
 }
 
 /// 单层在某个 rpm / 油门 / 换挡相位下的权重。
@@ -1803,7 +1827,7 @@ mod tests {
             start_rpm: start,
             end_rpm: end,
             throttle: None,
-            direction: shift_direction(name),
+            direction: shift_direction(name, start, end),
         }
     }
 
@@ -1838,6 +1862,36 @@ mod tests {
         let quiet = layer_weight(upsh, Some(ShiftDirection::Up), 0.3, 6300.0, 1.0, MIX);
         assert!((loud - TRANSITION_WEIGHT).abs() < 1e-4);
         assert!(quiet < loud * 0.35);
+    }
+
+    #[test]
+    fn wide_upshift_named_layer_stays_steady() {
+        // R8 V10 的 `upshift` 覆盖 2000–7800，是稳态层；按名字判会把它当瞬态，
+        // 结果是这段稳态少一层。
+        assert_eq!(shift_direction("upshift", 2000.0, 7800.0), None);
+        // 992 的窄区间过渡层仍然生效。
+        assert_eq!(
+            shift_direction("upsh1", 5870.0, 7400.0),
+            Some(ShiftDirection::Up)
+        );
+        assert_eq!(
+            shift_direction("dwsh_rear", 6800.0, 9000.0),
+            Some(ShiftDirection::Down)
+        );
+        assert_eq!(shift_direction("decel", 1000.0, 7000.0), None);
+    }
+
+    #[test]
+    fn pitch_follows_rpm_without_being_cut_in_half() {
+        // R8 V10 的 `3229c`：录在 3229，拉到 8500 需要 2.63 倍。
+        // 旧上限 1.6 时实测主频只有理论的一半（291 vs 583）。
+        assert!((pitch_ratio(8500.0, 3229.0) - 2.63).abs() < 0.02);
+        assert!((pitch_ratio(7000.0, 3229.0) - 2.17).abs() < 0.02);
+        // 992 的层（root 从区间推，最大需求 9000/7000）不受影响。
+        assert!((pitch_ratio(9000.0, 7000.0) - 1.29).abs() < 0.02);
+        // 极端值仍然被夹住，不会把采样拉到荒谬。
+        assert_eq!(pitch_ratio(20_000.0, 1647.0), ENGINE_PITCH_MAX);
+        assert_eq!(pitch_ratio(500.0, 8000.0), ENGINE_PITCH_MIN);
     }
 
     #[test]

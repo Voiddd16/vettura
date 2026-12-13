@@ -37,6 +37,9 @@ required-features = ["fmod"]
 name = "lap_probe"
 required-features = ["fmod"]
 
+[[example]]
+name = "sounds_dump"
+
 [profile.dev]
 opt-level = 1
 

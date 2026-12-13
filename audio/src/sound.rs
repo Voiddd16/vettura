@@ -22,6 +22,11 @@
 //! 注意 `SPEED_GAIN_*` 用的是 **m/s**：200 km/h（55.6 m/s）时
 //! `0.0005×55.6 + 0.0002×55.6² ≈ 0.65`，正好落在 `VOLUME_GAIN=0.95` 以内。
 
+/// `data/sounds.ini` 至少要有这么多键被认出，才认为文件是可读的。
+///
+/// 官方与常见车模都有 10+ 个键；解密失败时是 0。
+const MIN_RECOGNISED_KEYS: usize = 3;
+
 /// `[ENGINE] POSITION`：排气在车尾还是车头（决定用哪一组层）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnginePosition {
@@ -199,9 +204,15 @@ impl SoundConfig {
             config = Self::from_ini(&text);
         } else if let Ok(archive) = vettura_acdata::AcdArchive::from_path(root.join("data.acd"))
             && let Some(bytes) = archive.get("sounds.ini")
-            && let Ok(text) = std::str::from_utf8(bytes)
         {
-            config = Self::from_ini(text);
+            // 解出来必须是**可读的 INI**：新式加密的 `data.acd`（R8 LMS Evo II）
+            // 会返回一堆二进制乱码，这里认不出键就保持默认值，而不是把乱码当配置。
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                let (parsed, matched) = Self::from_ini_scored(text);
+                if matched >= MIN_RECOGNISED_KEYS {
+                    config = parsed;
+                }
+            }
         }
 
         // `sfx/engine.ini`（车外）与 `sfx/engineINT.ini`（车内）。这两个文件不在
@@ -301,8 +312,18 @@ impl SoundConfig {
 
     /// 解析一份 `sounds.ini` 文本。未知的 section / key 直接忽略。
     pub fn from_ini(text: &str) -> Self {
+        Self::from_ini_scored(text).0
+    }
+
+    /// 解析并返回「认出了几个键」。
+    ///
+    /// 用于识别**解密失败的 `data.acd`**：新式加密的车模（R8 LMS Evo II 就是）
+    /// 会解出二进制乱码，一条合法 `key=value` 都没有。这时候如果静默用默认值，
+    /// 表面上一切正常、实际所有参数都不是车模给的 —— 所以要用得分判断。
+    pub fn from_ini_scored(text: &str) -> (Self, usize) {
         let mut config = Self::default();
         let mut section = String::new();
+        let mut matched = 0usize;
 
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -320,10 +341,12 @@ impl SoundConfig {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            config.apply(&section, key.trim(), value.trim());
+            if config.apply(&section, key.trim(), value.trim()) {
+                matched += 1;
+            }
         }
 
-        config
+        (config, matched)
     }
 
     /// 写入单个键；返回是否认得它（诊断用）。
@@ -510,6 +533,19 @@ POSITION=rear
         // 992 的 data 是 data.acd，能读到就说明解密链通了；读不到会退回默认值。
         assert_eq!(config.engine_position, super::EnginePosition::Rear);
         assert!(config.backfire_min_rpm >= 1000.0);
+    }
+
+    #[test]
+    fn garbled_acd_is_not_used_as_config() {
+        // 新式加密的 `data.acd` 解出来是这种二进制乱码：没有一条合法 key=value。
+        let garbage = "bPGNB[RDOKV\\]POINQ:7(;1GNXcVOLUME<,.5B\u{18}eppbdims}hg\u{1a}zb";
+        let (config, matched) = SoundConfig::from_ini_scored(garbage);
+        assert_eq!(matched, 0, "乱码不应该认出任何键");
+        assert_eq!(config, SoundConfig::default(), "认不出键就保持默认值");
+
+        // 正常文件轻松过阈值。
+        let (_, matched) = SoundConfig::from_ini_scored(FA01);
+        assert!(matched >= super::MIN_RECOGNISED_KEYS);
     }
 
     #[test]
