@@ -24,8 +24,9 @@
 
 /// `data/sounds.ini` 至少要有这么多键被认出，才认为文件是可读的。
 ///
-/// 官方与常见车模都有 10+ 个键；解密失败时是 0。
-const MIN_RECOGNISED_KEYS: usize = 3;
+/// 不能定高：有的车模整份文件只有一个 `[ENGINE] POSITION`（M4 GT3 就是这样，
+/// 其余全用默认值）。真正的乱码判断交给 [`looks_like_text`] 的坏字符比例。
+const MIN_RECOGNISED_KEYS: usize = 1;
 
 /// `[ENGINE] POSITION`：排气在车尾还是车头（决定用哪一组层）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,13 +206,13 @@ impl SoundConfig {
         } else if let Ok(archive) = vettura_acdata::AcdArchive::from_path(root.join("data.acd"))
             && let Some(bytes) = archive.get("sounds.ini")
         {
-            // 解出来必须是**可读的 INI**：新式加密的 `data.acd`（R8 LMS Evo II）
-            // 会返回一堆二进制乱码，这里认不出键就保持默认值，而不是把乱码当配置。
-            if let Ok(text) = std::str::from_utf8(bytes) {
-                let (parsed, matched) = Self::from_ini_scored(text);
-                if matched >= MIN_RECOGNISED_KEYS {
-                    config = parsed;
-                }
+            // 用 lossy 解码：不少车模的 `sounds.ini` 带 GBK 中文注释，严格 UTF-8 会
+            // 整份失败（M4 GT3 就是这样，结果所有参数都退回默认值）。
+            // 乱码的风险由 `matched` 兜住 —— 错误 key 解出来的字节里没有合法 `key=value`。
+            let text = String::from_utf8_lossy(bytes);
+            let (parsed, matched) = Self::from_ini_scored(&text);
+            if matched >= MIN_RECOGNISED_KEYS && looks_like_text(&text) {
+                config = parsed;
             }
         }
 
@@ -419,6 +420,19 @@ impl SoundConfig {
     }
 }
 
+/// 解出来的字节像不像文本。
+///
+/// 错误 key 解出的内容里替换字符（U+FFFD）与控制字符会占很大比例；GBK 注释只会
+/// 产生少量替换字符（M4 GT3 的 `sounds.ini` 就是 GBK）。阈值 5%。
+fn looks_like_text(text: &str) -> bool {
+    let total = text.chars().count().max(1);
+    let bad = text
+        .chars()
+        .filter(|c| *c == '\u{FFFD}' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+        .count();
+    bad * 20 <= total
+}
+
 /// 只接受有限值，其它（空、`nan`、文本）一律忽略。
 fn set(slot: &mut f32, value: Option<f32>) -> bool {
     match value {
@@ -536,12 +550,24 @@ POSITION=rear
     }
 
     #[test]
+    fn single_section_file_is_still_used() {
+        // M4 GT3：整份 `sounds.ini` 只有一个 `[ENGINE] POSITION=front`。
+        let (config, matched) = SoundConfig::from_ini_scored("[ENGINE]\nPOSITION=front\n");
+        assert_eq!(matched, 1);
+        assert!(matched >= super::MIN_RECOGNISED_KEYS);
+        assert_eq!(config.engine_position, super::EnginePosition::Front);
+        assert!(super::looks_like_text("[ENGINE]\nPOSITION=front\n"));
+    }
+
+    #[test]
     fn garbled_acd_is_not_used_as_config() {
-        // 新式加密的 `data.acd` 解出来是这种二进制乱码：没有一条合法 key=value。
-        let garbage = "bPGNB[RDOKV\\]POINQ:7(;1GNXcVOLUME<,.5B\u{18}eppbdims}hg\u{1a}zb";
-        let (config, matched) = SoundConfig::from_ini_scored(garbage);
+        // 错误 key 解出的真实字节形态：随机字节经 lossy 解码后满是替换字符与控制字符。
+        let bytes: Vec<u8> = (0u32..256).map(|i| (i.wrapping_mul(37) + 11) as u8).collect();
+        let garbage = String::from_utf8_lossy(&bytes).into_owned();
+        let (config, matched) = SoundConfig::from_ini_scored(&garbage);
         assert_eq!(matched, 0, "乱码不应该认出任何键");
         assert_eq!(config, SoundConfig::default(), "认不出键就保持默认值");
+        assert!(!super::looks_like_text(&garbage), "乱码不应该通过文本校验");
 
         // 正常文件轻松过阈值。
         let (_, matched) = SoundConfig::from_ini_scored(FA01);

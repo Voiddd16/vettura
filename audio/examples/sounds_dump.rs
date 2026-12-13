@@ -71,7 +71,21 @@ fn main() {
     }
     println!();
 
-    let config = vettura_audio::SoundConfig::for_car_dir(&root);
+    // 定位 `POSITION` 附近的原始字节：不可见前缀会让 section/key 匹配失败，
+    // 而 `trim()` 打印出来看不出来。
+    if let Some(bytes) = read_sounds(&root, key.as_deref())
+        && let Some(at) = bytes.find("POSITION")
+    {
+        let start = at.saturating_sub(32);
+        println!("POSITION 附近字节: {:02x?}", &bytes.as_bytes()[start..(at + 40).min(bytes.len())]);
+        println!();
+    }
+
+    // 给了 key 就显示「用这个 key 解出来的配置」，否则用正常运行路径。
+    let config = match (key.as_deref(), read_sounds(&root, key.as_deref())) {
+        (Some(_), Some(text)) => vettura_audio::SoundConfig::from_ini(&text),
+        _ => vettura_audio::SoundConfig::for_car_dir(&root),
+    };
     println!("===== 解析结果 =====");
     println!("{config:#?}");
 }
