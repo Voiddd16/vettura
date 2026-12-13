@@ -306,6 +306,17 @@ Actions 页面手动触发。目的只有一个——**每天都有一次「从�
 3. **Windows 有导出预设**（`export_presets.example.cfg` 的 `Windows Desktop`，
    导出到 `build/windows/Vettura.exe`），但 nightly 只编库——Windows 的导出验证
    放在 dev-build，nightly 保持「最快给出能不能编」的定位。
+4. **FMOD 是要账号才能下载的二进制依赖，靠 secrets 注入**。`scripts/fetch_fmod.py`
+   用 `FMOD_USER` / `FMOD_PASS` 登录 fmod.com 拉 SDK，仓库里没有也不该有凭证。
+   两个 workflow 都是：secret 在 → 拉 SDK（`.cache/fmod` 带缓存）并正常带 FMOD
+   构建；secret 不在 → 传 `--no-fmod`，**产物没有声音但能跑**，CI 保持绿。
+   必须门控的原因是 **Android 会在 `require_fmod()` 处硬失败**（缺
+   `libfmod.so` / `libfmodstudio.so`），桌面只是链接期放行未解析符号、到运行时
+   才炸——所以以前只有 Android 红。
+
+   要出有声包：仓库 Settings → Secrets and variables → Actions 加
+   `FMOD_USER` / `FMOD_PASS`（FMOD 账号，不是 GitHub 的）。本地等价做法是在
+   仓库根写 `.fmod.env`（已在 `.gitignore` 里）。
 
 CI 上没装 Godot，用 `scripts/fetch_godot.py` 拉一份：
 

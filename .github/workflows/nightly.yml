@@ -10,6 +10,10 @@
 # 2. **`export_presets.cfg` 不入库**，所以每个 job 先 `cp export_presets.example.cfg`。
 # 3. **Windows 只编库、不导出**：nightly 的定位只是「能不能编出来」的证据，
 #    导出的验证放在 dev-build（它有 `Windows Desktop` 预设，出 exe）。
+# 4. **FMOD 靠 secrets 注入，缺凭证就退 `--no-fmod`**。SDK 要用 fmod.com 账号
+#    下载（`scripts/fetch_fmod.py`，凭证 `FMOD_USER` / `FMOD_PASS`），仓库里没有。
+#    Android 又是在 `require_fmod()` 处**硬失败**的目标，所以这里必须显式门控，
+#    否则 nightly 每天红一次。没有凭证时产物无声音，但能编出来、能跑。
 #
 # 失败时的排查顺序：先看 `check` job（它最快），再看对应平台的产物步骤。
 
@@ -127,12 +131,40 @@ jobs:
         shell: bash
         run: python scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
 
+      # 没有凭证就退 `--no-fmod`（见文件头第 4 条）。
+      - name: 缓存 FMOD SDK
+        uses: actions/cache@v4
+        with:
+          path: .cache/fmod
+          key: ${{ runner.os }}-fmod-20222
+          restore-keys: |
+            ${{ runner.os }}-fmod-
+
+      - name: 拉取 FMOD SDK
+        id: fmod
+        shell: bash
+        env:
+          FMOD_USER: ${{ secrets.FMOD_USER }}
+          FMOD_PASS: ${{ secrets.FMOD_PASS }}
+        run: |
+          if [ -z "$FMOD_USER" ] || [ -z "$FMOD_PASS" ]; then
+            echo "::warning::没有 FMOD 凭证（secrets.FMOD_USER / FMOD_PASS），本次产物不含音频。"
+            echo "flag=--no-fmod" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python scripts/fetch_fmod.py
+          echo "flag=" >> "$GITHUB_OUTPUT"
+
       # 分成两个 step 而不是在命令行里拼 `${{ matrix.export && '--export' || '' }}`：
       # 那个写法在 `run: |` 的续行里会留下一个**空参数**，argparse 直接报
       # "unrecognized arguments"，而且报错位置跟真正原因差很远。
+      # FMOD 开关同理，用 shell 变量 `$FMOD_FLAG`：未加引号的空变量展开成**零个**
+      # 参数，不会留下空串。
       - name: 编译并导出（--no-bundle）
         if: matrix.export
         shell: bash
+        env:
+          FMOD_FLAG: ${{ steps.fmod.outputs.flag }}
         run: |
           python scripts/build.py \
             --platform "${{ matrix.platform }}" \
@@ -140,18 +172,22 @@ jobs:
             --godot "${{ steps.godot.outputs.path }}" \
             --no-bundle \
             --export \
-            --yes
+            --yes \
+            $FMOD_FLAG
 
       # 没有导出预设的平台（当前是 Windows）：只编库 + 跑测试。
       # 给 --export 会报"没有导出预设"，这是预期而非故障。
       - name: 编译库（该平台没有导出预设）
         if: ${{ !matrix.export }}
         shell: bash
+        env:
+          FMOD_FLAG: ${{ steps.fmod.outputs.flag }}
         run: |
           python scripts/build.py \
             --platform "${{ matrix.platform }}" \
             --flavor "$FLAVOR" \
-            --yes
+            --yes \
+            $FMOD_FLAG
 
       - name: 上传产物
         if: matrix.export
@@ -207,8 +243,34 @@ jobs:
         shell: bash
         run: python3 scripts/build/android.py templates --godot "${{ steps.godot.outputs.path }}"
 
+      # Android 是唯一会因缺 FMOD 运行期库而**硬失败**的目标（见文件头第 4 条）。
+      - name: 缓存 FMOD SDK
+        uses: actions/cache@v4
+        with:
+          path: .cache/fmod
+          key: ${{ runner.os }}-fmod-android-20222
+          restore-keys: |
+            ${{ runner.os }}-fmod-
+
+      - name: 拉取 FMOD SDK（Android ABI）
+        id: fmod
+        shell: bash
+        env:
+          FMOD_USER: ${{ secrets.FMOD_USER }}
+          FMOD_PASS: ${{ secrets.FMOD_PASS }}
+        run: |
+          if [ -z "$FMOD_USER" ] || [ -z "$FMOD_PASS" ]; then
+            echo "::warning::没有 FMOD 凭证（secrets.FMOD_USER / FMOD_PASS），本次产物不含音频。"
+            echo "flag=--no-fmod" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/fetch_fmod.py --android
+          echo "flag=" >> "$GITHUB_OUTPUT"
+
       - name: 编译并导出 APK（--no-bundle）
         shell: bash
+        env:
+          FMOD_FLAG: ${{ steps.fmod.outputs.flag }}
         run: |
           python3 scripts/build.py \
             --platform android+arm64 \
@@ -216,7 +278,8 @@ jobs:
             --godot "${{ steps.godot.outputs.path }}" \
             --no-bundle \
             --export \
-            --yes
+            --yes \
+            $FMOD_FLAG
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
