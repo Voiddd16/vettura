@@ -118,14 +118,28 @@ pub fn apply(
         godot_material.set_texture(base_material_3d::TextureParam::NORMAL, &texture);
     }
 
-    // 细节层：AC 是 `albedo *= detail(uv * detailUVMultiplier)`，Godot 的
-    // MULTIPLY 混合 + `uv2_scale` 正好等价。没有 UV2 的模型（`needs_uv2` 为
-    // false）接上去只会把整张贴图糊成一个颜色，所以由 `detail_uv_scale > 0`
-    // 与网格侧是否生成 TEX_UV2 共同把关。
+    // 细节层。AC 的 `considerDetails`（`mods/imitate/acc-shaders/.../utils_ps.fx`）
+    // 是**带遮罩**的乘法：
+    //
+    // ```hlsl
+    // txDiffuseValue = lerp(txDiffuseValue, txDetailValue * txDiffuseValue, 1 - txDiffuseValue.a);
+    // ```
+    //
+    // 权重是 `1 - diffuse.a`，而不是无条件相乘。Godot 的 detail 层本身不带这个
+    // 遮罩，所以要把 `1 - diffuse.a` 生成一张贴图交给 `detail_mask`
+    // （[`super::texture::detail_mask_from_diffuse`]）。不接遮罩的后果是实打实的
+    // bug：BMW M4 GT3 的 `EXT_Carpaint_Inst` 涂装贴图 alpha 是二值遮罩，detail 槽
+    // 挂的却是均值 0.13 的碳纤维纹，整车涂装被乘成深灰拉丝，看上去就是"外部涂装
+    // 根本没加载"。
+    //
+    // 采样走 UV2（`detail_uv_layer = 1`）+ `uv2_scale = detailUVMultiplier`：
+    // 网格侧写了 `TEX_UV2`（= UV1），倍率由 `uv2_scale` 给。旧实现把
+    // `detail_uv_layer` 写成 0（UV1），`uv2_scale` 因此从未生效，detail 纹理按
+    // 1:1 铺满整个 UV 空间——那是"拉丝"观感的另一半原因。
     //
     // `detail_blend_mode` / `detail_uv_layer` 这两个属性 Godot 4.7 有，但本仓库
     // 的 gdext 绑定版本还没生成它们，所以走动态属性写入（不存在的属性会返回
-    // Error，这里显式忽略：老引擎没有 MULTIPLY 时退回默认 Mix 也只是细节层略亮）。
+    // Error，这里显式忽略：老引擎没有 MUL 时退回默认 Mix 也只是细节层略亮）。
     let detail_albedo = params
         .textures
         .detail
@@ -136,16 +150,29 @@ pub fn apply(
         .detail_normal
         .as_deref()
         .and_then(|name| cache.texture_by_name(name, TextureKind::DetailNormal));
+    let diffuse_texture = params
+        .textures
+        .diffuse
+        .as_deref()
+        .and_then(|name| cache.texture_by_name(name, TextureKind::Diffuse));
 
     if params.detail_uv_scale > 0.0 && (detail_albedo.is_some() || detail_normal.is_some()) {
         godot_material.set_feature(base_material_3d::Feature::DETAIL, true);
         set_property(godot_material, "detail_blend_mode", 3i32.to_variant());
-        set_property(godot_material, "detail_uv_layer", 0i32.to_variant());
+        // UV2（枚举值 1）；写成 0 会让 `uv2_scale` 彻底失效。
+        set_property(godot_material, "detail_uv_layer", 1i32.to_variant());
         set_property(
             godot_material,
             "uv2_scale",
             Vector2::new(params.detail_uv_scale, params.detail_uv_scale).to_variant(),
         );
+        // `detail_mask` 采样 UV1 的 R 通道，正好承载 AC 的 `1 - diffuse.a`。
+        if let Some(mask) = diffuse_texture
+            .as_ref()
+            .and_then(super::texture::detail_mask_from_diffuse)
+        {
+            godot_material.set_texture(base_material_3d::TextureParam::DETAIL_MASK, &mask);
+        }
         if let Some(texture) = detail_albedo {
             godot_material.set_texture(base_material_3d::TextureParam::DETAIL_ALBEDO, &texture);
         }
@@ -154,12 +181,7 @@ pub fn apply(
         }
     }
 
-    if let Some(texture) = params
-        .textures
-        .diffuse
-        .as_deref()
-        .and_then(|name| cache.texture_by_name(name, TextureKind::Diffuse))
-    {
+    if let Some(texture) = diffuse_texture {
         godot_material.set_texture(base_material_3d::TextureParam::ALBEDO, &texture);
     }
     if let Some(texture) = params

@@ -359,3 +359,73 @@ fn maybe_downscale(image: &Gd<Image>, kind: TextureKind) -> Gd<Image> {
     }
     scaled
 }
+
+/// 由 diffuse 贴图的 alpha 通道生成 Godot 的 detail mask（`1 - diffuse.a`）。
+///
+/// AC 的 `considerDetails`（`mods/imitate/acc-shaders/.../utils_ps.fx`）是**带遮罩**
+/// 的乘法：
+///
+/// ```hlsl
+/// txDiffuseValue = lerp(txDiffuseValue, txDetailValue * txDiffuseValue, 1 - txDiffuseValue.a);
+/// ```
+///
+/// 也就是 `diffuse.a` 为 1 的地方 detail 完全不生效（纯色车漆、碳纤维件本来的
+/// 颜色），只有 `diffuse.a` 为 0 的地方才乘上 detail。Godot 的 detail 层（无论是
+/// MIX / MUL）没有这个遮罩，直接接上就是把 detail 纹理**无条件**乘进整张
+/// albedo——BMW M4 GT3 的 `EXT_Carpaint_Inst` 涂装贴图 alpha 是二值遮罩，detail
+/// 槽挂的却是均值 0.13 的碳纤维纹 `T_CarbonFiber_Twill_R.dds`，整车涂装被乘成
+/// 深灰拉丝，看上去就是"外部涂装根本没加载"。
+///
+/// Godot 的 `detail_mask` 采样 UV1 的 **R 通道**，所以这里生成一张
+/// `R = 1 - diffuse.a` 的贴图交给它。diffuse 没有 alpha（DXT1）时返回 `None`，
+/// 材质退回"无遮罩"的旧行为——那类材质的 detail 本来就是全屏生效的。
+pub fn detail_mask_from_diffuse(diffuse: &Gd<ImageTexture>) -> Option<Gd<ImageTexture>> {
+    let image = diffuse.get_image()?;
+    if image.is_empty() {
+        return None;
+    }
+    let mut source = image;
+    if source.is_compressed() && source.decompress() != Error::OK {
+        return None;
+    }
+    if source.get_format() != godot::classes::image::Format::RGBA8 {
+        source.convert(godot::classes::image::Format::RGBA8);
+        if source.get_format() != godot::classes::image::Format::RGBA8 {
+            return None;
+        }
+    }
+    let width = source.get_width();
+    let height = source.get_height();
+    let rgba = source.get_data().to_vec();
+    if rgba.len() < (width as usize) * (height as usize) * 4 {
+        return None;
+    }
+    // 只留 R 通道：Godot 的 `detail_mask` 只采样 `.r`，存成 L8 比 RGBA8 省
+    // 3/4 显存（车漆 4096² 是 64 MB → 16 MB，和压缩后的 diffuse 同量级）。
+    let mut luma = Vec::with_capacity((width as usize) * (height as usize));
+    // alpha 全 1 的贴图（DXT1 之外的常见情况）在这里得到一张全黑遮罩：AC 的
+    // 权重恒为 0，detail 完全不生效。注意不能因此返回 `None`——`None` 会让材质
+    // 退回"无遮罩"的旧行为，而那正是这个 bug。
+    for pixel in rgba.chunks_exact(4) {
+        luma.push(255 - pixel[3]);
+    }
+    let Some(mut mask) = Image::create_from_data(
+        width,
+        height,
+        false,
+        godot::classes::image::Format::L8,
+        &PackedByteArray::from(luma.as_slice()),
+    ) else {
+        return None;
+    };
+    // 远处贴图会缩小，没有 mip 会闪烁成噪点。
+    if mask
+        .generate_mipmaps_ex()
+        .renormalize(false)
+        .done()
+        != Error::OK
+    {
+        godot_warn!("failed to generate mipmaps for a detail mask; using base level");
+    }
+    ImageTexture::create_from_image(&mask)
+}
