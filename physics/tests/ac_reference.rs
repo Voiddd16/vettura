@@ -1,11 +1,9 @@
-//! AC / CSP 物理观测基准的数值回归。
-//!
-//! 这些断言锁定的是**上游观测事实**（见 `docs/ac-physics-data.md`），
-//! 不是我们的运行时物理；改公式时这里会报出偏差，便于核对引用是否有误。
+//! 拟真物理基准的数值回归：验证 ISA 理想气体与胎内气体定律，
+//! 并用 AC / CSP 的公开观测值反向检验「哪些能抄、哪些不能抄」。
 
-use vettura_physics::ac_reference as ac;
+use vettura_physics::ac_reference as phys;
 
-fn close(actual: f32, expected: f32, eps: f32) {
+fn close(actual: f64, expected: f64, eps: f64) {
     assert!(
         (actual - expected).abs() <= eps,
         "期望 {expected}，实际 {actual}（容差 {eps}）"
@@ -13,61 +11,59 @@ fn close(actual: f32, expected: f32, eps: f32) {
 }
 
 #[test]
-fn vanilla_air_density_matches_observed_values() {
-    close(ac::vanilla_air_density(14.0), 1.2348, 1e-4);
-    close(ac::vanilla_air_density(26.0), 1.1856, 1e-4);
-    // 与 CSP 的 5–6 % 密度差
-    let plain = ac::vanilla_air_density(14.0);
-    let csp = ac::CSP_AIR_DENSITY_EXAMPLE_14C;
-    assert!(((plain - csp) / plain - 0.056).abs() < 0.002);
-    assert!(ac::CSP_AIR_DENSITY_SPA_14C_RANGE.0 <= csp);
-    assert!(csp <= ac::CSP_AIR_DENSITY_SPA_14C_RANGE.1);
+fn isa_air_density_matches_standard_atmosphere() {
+    // ISA 海平面 15 °C 的标准值 1.225 kg/m³
+    close(phys::ideal_air_density_kg_m3(15.0, 0.0), 1.2250, 1e-4);
+    // AC plain 的 1.2922 - 0.0041*T 在 0 °C 与理想气体重合
+    close(phys::ideal_air_density_kg_m3(0.0, 0.0), 1.2922, 1e-3);
+    // 海拔升高 → 气压下降 → 密度下降（Spa 约 400 m，14 °C ≈ 1.172）
+    let sea = phys::ideal_air_density_kg_m3(14.0, 0.0);
+    let spa = phys::ideal_air_density_kg_m3(14.0, 400.0);
+    assert!(spa < sea);
+    close(spa, 1.1721, 1e-3);
+    // 与 CSP Spa 14 °C 实测区间 1.157..1.172 的上沿相接
+    assert!((1.157..=1.173).contains(&spa));
 }
 
 #[test]
-fn tyre_pressure_laws_match_observed_values() {
-    // plain AC 静止 80 °C → 18.64 psi（与 grip_investigation.md 遥测一致）
-    close(ac::vanilla_tyre_pressure_psi(80.0), 18.64, 1e-4);
-    close(ac::vanilla_tyre_pressure_psi(26.0), ac::REFERENCE_COLD_PRESSURE_PSI, 1e-4);
-    // CSP F2004 热胎明显低于 plain AC
-    let plain_hot = ac::vanilla_tyre_pressure_psi(112.0);
-    let csp_hot = ac::csp_tyre_pressure_psi_f2004(112.0);
-    assert!(plain_hot - csp_hot > 5.0);
-    close(ac::csp_tyre_pressure_psi_f2004(112.0), 18.194, 1e-3);
+fn vanilla_air_density_formula_is_only_a_sea_level_linearisation() {
+    // 0..40 °C 内 AC 线性式与理想气体偏差 ≤ 0.51 %，说明它是海平面线性化，
+    // 但它不含海拔项，400 m 处会高估 5 % 以上——因此只抄物理式。
+    for t in 0..=40 {
+        let ac = 1.2922_f64 - 0.0041 * t as f64;
+        let ideal = phys::ideal_air_density_kg_m3(t as f64, 0.0);
+        assert!(((ac / ideal) - 1.0).abs() < 0.006, "T={t} °C 偏差过大");
+    }
+    let spa_ideal = phys::ideal_air_density_kg_m3(14.0, 400.0);
+    let spa_ac = 1.2922_f64 - 0.0041 * 14.0;
+    assert!((spa_ac / spa_ideal - 1.0) > 0.05);
 }
 
 #[test]
-fn dynamic_track_grip_is_clamped_to_85_100_percent() {
-    close(ac::dynamic_track_grip_percent(100.0, 1.0, 5), 100.0, 1e-6);
-    close(ac::dynamic_track_grip_percent(88.0, 0.5, 10), 93.0, 1e-6);
-    close(ac::dynamic_track_grip_percent(86.0, -2.0, 10), 85.0, 1e-6);
+fn tyre_pressure_gas_law_explains_both_ac_and_csp_slopes() {
+    // 10 psi @26 °C → 80 °C：CSP 的 0.084 psi/°C 与气体定律一致
+    let csp_like = phys::tyre_pressure_psi_gas_law(10.0, 26.0, 80.0);
+    close(csp_like, 14.458, 1e-3);
+    let csp_slope = (csp_like - 10.0) / (80.0 - 26.0);
+    close(csp_slope, 0.0826, 1e-3);
+
+    // 33 psi @26 °C → 80 °C：斜率 0.1594 才是 plain AC 0.16 的隐含基线
+    let vanilla_like = phys::tyre_pressure_psi_gas_law(33.0, 26.0, 80.0);
+    close(vanilla_like, 41.610, 1e-3);
+    let vanilla_slope = (vanilla_like - 33.0) / (80.0 - 26.0);
+    close(vanilla_slope, 0.1594, 1e-3);
+
+    // 因此 plain AC「10 psi 基线 + 0.16 psi/°C」不自洽，不采纳为拟真数据
+    let ac_claim = 10.0 + 0.16 * (80.0 - 26.0);
+    assert!(ac_claim - csp_like > 4.0);
 }
 
 #[test]
-fn rad_per_s_conversions_preserve_precision_paths() {
-    // 1000 rpm = 104.719755... rad/s
-    let w = 1000.0 / 60.0 * std::f64::consts::TAU;
-    close(ac::rad_per_s_to_rpm_f32(w as f32), 1000.0, 0.01);
-    close(ac::rad_per_s_to_rpm_f64(w) as f32, 1000.0, 0.001);
-}
-
-#[test]
-fn constants_match_upstream_observations() {
-    close(ac::VANILLA_PHYSICS_STEP_HZ, 333.333_34, 1e-4);
-    close(ac::AI_ULTRA_GRIP, 1.2, 1e-6);
-    close(ac::IDLE_TORQUE_FLOOR_NM, 15.0, 1e-6);
-    close(ac::NO_FUEL_DRAG_NM_PER_RPM, 0.01, 1e-6);
-    close(ac::CLUTCH_TORQUE_FALLBACK_NM, 450.0, 1e-6);
-    close(ac::IDLE_SPEED_FALLBACK_RPM, 1000.0, 1e-6);
-    close(ac::SHIFT_TIME_FALLBACK_UP_S, 0.1, 1e-6);
-    close(ac::SHIFT_TIME_FALLBACK_DOWN_S, 0.15, 1e-6);
-    close(ac::AUTOCLUTCH_SPEED_FALLBACK_LO_RPM, 1500.0, 1e-6);
-    close(ac::AUTOCLUTCH_SPEED_FALLBACK_HI_RPM, 2500.0, 1e-6);
-    assert_eq!(ac::LIMITER_RATE_FALLBACK_STEPS, 50);
-    close(ac::TURBO_LAG_SMOOTHING, 0.003, 1e-6);
-    close(ac::DEFAULT_TC_SLIP_RATIO_LIMIT, 0.08, 1e-6);
-    assert_eq!(ac::DEFAULT_TC_LEVEL, 4);
-    close(ac::TYRE_BLANKET_TEMPERATURE_C, 80.0, 1e-6);
-    close(ac::TYRE_BLANKET_RELEASE_SPEED_MPS, 10.0 / 3.6, 1e-6);
-    assert_eq!(ac::CSP_MESH_COLLIDER_KEYS.len(), 4);
+fn tyre_pressure_scales_with_cold_pressure() {
+    // 同一温升下，高冷压胎的压力涨幅更大——固定斜率做不到这一点
+    let low = phys::tyre_pressure_psi_gas_law(10.0, 26.0, 80.0) - 10.0;
+    let high = phys::tyre_pressure_psi_gas_law(33.0, 26.0, 80.0) - 33.0;
+    assert!(high > low * 1.8);
+    // 温度不变则压力不变
+    close(phys::tyre_pressure_psi_gas_law(26.0, 26.0, 26.0), 26.0, 1e-9);
 }

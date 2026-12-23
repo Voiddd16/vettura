@@ -8,6 +8,7 @@
 //! The AC-specific mapping lives in `vettura-assets`, so the physics core can
 //! be tested with synthetic cars and reused for non-AC content later.
 
+/// 经物理定律检验的拟真基准（只含 ISA 理想气体与胎内气体定律；不接入求解器）。
 pub mod ac_reference;
 pub mod backend;
 pub mod backends;

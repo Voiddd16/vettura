@@ -1,84 +1,110 @@
-# AC / CSP 物理观测数据字典（与 Vettura 逐项对照）
+# AC / CSP 物理数据拟真性审查（只引入拟真项）
 
-> 2026-12-23 建分支 `feat/rustyac-physics-data` 时整理。
-> 对照基线：`dev/void1666` 的 `HEAD`（不含当时工作区未提交的改动）。
+> 2026-12-23 建分支 `feat/rustyac-physics-data` 时整理；同日按「只引入拟真的部分」
+> 重新审查并收敛。对照基线：`dev/void1666` 的 `HEAD`（不含工作区未提交改动）。
 
-## 边界（先说清楚什么能抄）
+## 先纠正一个判断错误
 
-rustyAC 的游戏与物理代码是 **GPL-3.0-or-later**，它的 `crates/rustyac-physics` 里还含大量逆向自
-`acs.exe 1.16.4` 的函数地址与常量表。因此本分支**只搬事实层**：
+第一版把「与原版 AC 一致」当成了「更拟真」，这个标准不成立。AC 1.16 与 CSP 里
+有大量**为游戏性、性能和兼容性做的妥协**，照搬它们只会把 2014 年商业引擎的
+近似与怪癖带到我们这套独立物理里，而不是更接近真实车辆动力学。
 
-| 可以搬 | 不搬 |
-| --- | --- |
-| 公开移植报告里观测到的公式、常量、经验拟合、INI 键与默认值、遥测对照数值 | rustyAC 的 Rust 源码、结构体与方法实现 |
-| 验证口径与故障注入方法（方法论） | `acs.exe` 的函数地址、反汇编常量表 |
-| 由事实写成的对照测试与独立基准模块 | 任何 GPL 授权的代码片段 |
+需要澄清的是：第一版的 `ac_reference` **从未接入求解器**，所以运行时物理没有
+发生任何变化；问题出在筛选标准与接入建议的导向上。现已重写为
+[`physics/src/ac_reference.rs`](../physics/src/ac_reference.rs)，只保留经物理定律
+检验的公式，其余全部移入下方「拒绝清单」，避免后续被误当成可接入的拟真数据。
 
-可复用的基准已落在 [`physics/src/ac_reference.rs`](../physics/src/ac_reference.rs)，数值回归在
-[`physics/tests/ac_reference.rs`](../physics/tests/ac_reference.rs)。该模块**不接入**求解器，
-改动手感要按下面"接入建议"逐项评估。
+## 边界（版权与逆向）
 
-## 来源索引（rustyAC 公开文档）
+rustyAC 的物理与游戏代码是 **GPL-3.0-or-later**，且 `crates/rustyac-physics`
+含大量逆向自 `acs.exe 1.16.4` 的函数地址与常量表。因此无论拟真与否：
 
-已搬运：
+- **不搬**：rustyAC 的 Rust 源码、结构体/方法实现、`acs.exe` 函数地址与反汇编常量表；
+- **可参考**：公开移植报告里的观测值、验证口径，以及据此独立推导的物理公式。
 
-| 文档 | 内容 |
-|---|---|
-| `docs/port/conditions.md` | 空气密度公式、DynamicTrack、风随机、赛会条件与 setup loader、oracle 数值 |
-| `docs/port/drivetrain.md` | 刹车/发动机/传动缺省回退值、精度路径、179,784 步 bit-exact 与 12 项故障注入 |
-| `docs/port/grip_investigation.md` | plain AC vs CSP 胎压/空气密度规律、AI `ULTRA_GRIP`、会话启动状态、实驾遥测 |
+## 引入清单：仅 2 项（均为第一性原理）
 
-后续可继续搬运（已确认存在，尚未逐篇读）：`chassis.md`（若有）、`contacts.md`、
-`awd_ers.md`、`damage_sparkles.md`、`ode_stage1.md`、`leftovers.md`、`proofs.md`、
-`proof_honesty.md`、`differences.md`。
+| 项 | 公式 | 为什么不抄 AC 常数 |
+|---|---|---|
+| 空气密度 | ISA 气压 `p(h)=101325(1−2.25577e−5h)^5.25588` + 理想气体 `ρ=p/(287.058·T_K)` | AC plain 的 `1.2922−0.0041·T` 只是本式在海平面 0–40 °C 的线性化（偏差 ≤ 0.51 %），且**完全不含海拔**，Spa 400 m 处高估 5.35 %。抄物理式即可 |
+| 胎内压力 | 理想气体 `p_abs = p0_abs · T/T0`，再减大气压回表压 | 见下方推导；固定斜率无论取 0.16 还是 0.084，都不如随冷压与绝对温度演化的精确式 |
 
-## 逐项对照
+**胎压斜率的算式**（这是拒绝 plain AC 数据的硬证据）：
 
-状态：`✅` 已一致 · `⚠️` 语义不同/近似 · `➖` 未实现 · `🧪` 仅作观测记录
+`dp/dT = p_abs / T_abs`。26 °C（299.15 K）时：
 
-| 项 | AC / CSP 观测事实 | Vettura 现状 | 状态 | 落点 |
-|---|---|---|---|---|
-| 物理频率 | plain AC 固定 **3 ms/步（333.33 Hz）** | `World::fixed_dt = 1/600`（600 Hz） | ⚠️ | `world/src/world.rs:261`；有意选择，换取稳定性但无法逐 bit 对 oracle |
-| 空气密度（plain） | `1.2922 - 0.0041 × 气温°C`，与海拔无关；14 °C → `1.2348` | `weather.air_density_kg_m3` 默认 `1.225` × `exp(-altitude/8500)`，不随气温变 | ⚠️ | `world/src/world.rs:1353`、`track/src/weather.rs:66` |
-| 空气密度（CSP） | Spa 14 °C 实测 `1.157–1.172`（比 plain 少 5–6 %）；实验常数 `1.165` | 无 CSP 空气密度模型 | ➖ | `ac_reference::CSP_AIR_DENSITY_*` |
-| 胎压（plain） | `10 + 0.16 × (core - 26)` psi；80 °C → 18.64 psi | `cold + ((ideal-cold)/(optimal+window)) × temp`，由车数据派生 | ⚠️ | `physics/src/spec/tyre.rs:312` |
-| 胎压（CSP） | F2004/14 °C：`10.97 + 0.084 × (core - 26)`，误差 <0.03 psi；热胎低约 6 psi、抓地少 1–2.4 %、胎体软 22–30 % | 无 | ➖ | `ac_reference::csp_tyre_pressure_psi_f2004` |
-| 胎毯 | 80 °C 保持到 10 km/h（`TYRE_BLANKETS=1`） | 未见等效逻辑 | ➖ | `ac_reference::TYRE_BLANKET_*` |
-| 会话初始状态 | 冷压 10 psi、燃油 80 l、抓地 100 %、胎料默认 medium、TC level 4/10（`SLIP_RATIO_LIMIT=0.08`） | 由车数据/`World` 初始化 | ⚠️ | `physics/src/spec/fuel.rs` 默认 80 l 一致；TC 按闭环实现 |
-| DynamicTrack 抓地 | `clamp(start + laps × gain, 85 %, 100 %)` | 有橡胶演进，非同一公式 | ⚠️ | `track/src` 无等效；表面表在 `track/` |
-| 风 | 基础风速抽自 `[MIN, MAX]`（限 0–40 km/h）× 0.8–1.2；方向 ±20°；60 s 周期摆动 10 % | 天气有风参数，未见该抽值/摆动规则 | ⚠️ | `ac_reference::WIND_*` |
-| AI 抓地 | `ai.ini [ULTRA_GRIP] = 1.2`：离油门 +20 % 抓地；AI 关 TC/ABS 且有强稳定辅助；AI 遥测 `2.38` vs 玩家 `1.93` tyre force / N load | `world/src/ai.rs` 自有 `lateral_grip_policy` / `ULTRA_GRIP` 无对应 | ➖ | `ac_reference::AI_ULTRA_GRIP` |
-| 发动机怠速 | 低于怠速时至少 `15 Nm`（即全部怠速控制） | 未见等效下限 | ➖ | `ac_reference::IDLE_TORQUE_FLOOR_NM` |
-| 断油拖曳 | 无燃油压力时 `0.01 Nm/rpm` | 未见 | ➖ | `ac_reference::NO_FUEL_DRAG_NM_PER_RPM` |
-| 传动缺省回退 | 离合扭矩 `0 → 450 Nm`、怠速 `0 → 1000 rpm`、换挡 `0 → 0.1/0.15 s`、自动离合 `0 → 1500/2500 rpm`、限流 `0 → 50 steps`、turbo lag `0.003` | `world/src/vehicle/constraint.rs` 由 `clutch_max_torque_nm/50` 等映射 | ⚠️ | `ac_reference::*_FALLBACK_*` |
-| rad/s → rpm | 单精度 `0.15915507f × 60`（engine/shifter/fuel）；双精度 `0.15915507152579872 × 60`（autoclutch/downshift/H-shifter） | 常规换算 | ⚠️ | `ac_reference::rad_per_s_to_rpm_{f32,f64}` |
-| 限流器 | `LIMITER_HZ` 走两次整数除法，单精度比较 `(float)limiter * multiplier` | 软限速器按 60 Hz 断续断火 | ⚠️ | `docs/physics.md` §287 |
-| CSS 网格碰撞 | CSP `ENABLE_MESH_COLLIDER_SOONER=1` / `CLAMP_MESH_COLLIDERS=1` / `EXTEND_COLLIDER_BOXES=1` / `ODE_BATCH_RAYCAST=0`（Embree）；主因尚未证实 | Jolt 车-车/车-墙/赛道分块碰撞 | 🧪 | `ac_reference::CSP_MESH_COLLIDER_KEYS` |
+| 冷压（表压） | 理想气体斜率 | 对应观测 |
+|---|---|---|
+| 10 psi | `24.696/299.15 = 0.0826 psi/°C` | CSP F2004 实测 `0.084` ✅ |
+| 33 psi | `47.696/299.15 = 0.1594 psi/°C` | plain AC 固定 `0.16` ⚠️ |
 
-## 验证口径（值得借的方法）
+plain AC 同时写「26 °C 时 10 psi」和「每 °C 加 0.16 psi」，两者**互不自洽**：
+0.16 隐含约 33 psi 冷压，却套在 10 psi 基线上，80 °C 时比气体定律高 4.2 psi。
+这是放大温度对抓地/胎体刚度影响的**游戏性调参**，不是物理。CSP 的 0.084 反而
+回到了气体定律，但它仍是特定冷压下的线性近似；我们现有的
+`TyreSpec::pressure_at`（`physics/src/spec/tyre.rs:312`）已由车数据的
+`cold → ideal` 派生斜率、方向正确，真正值得做的是把线性化改成绝对温度精确式，
+而不是替换成任何固定常数。
 
-rustyAC 的物理结论不是"开起来像"，而是**同进程 oracle 逐位比对**：
+## 拒绝清单：以下 AC / CSP 观测值一律不引入
 
-- 把 `acs.exe 1.16.4` 与 Rust 移植装进同一进程，同输入逐 bit 比对每步状态；
-- `drivetrain.md`：179,784 步 100 % bit-exact，4,549,282 次力调用比对；
-- 故障注入：12 处单 bit 扰动全部被 oracle 在 0–803 步内检出；
-- `conditions.md`：7 个条件/setup 场景 55,465 步、每步 2,412 个值、3,635,394 次力调用，100 % bit-exact；
-- 实驾公平对比要求：相同 `race.ini`/`assists.ini`、相同 setup、相同辅助、同样胎毯/圈数；
-  空气/路面温度不同时 `tools/compare_laps.py` 直接打印 `NOT A FAIR PAIR`。
+| 拒绝项 | AC / CSP 数值 | 判定 | 理由 |
+|---|---|---|---|
+| AI `ULTRA_GRIP` | 离油门 +20 % 抓地（`1.2`） | ❌ 游戏性补偿 | 白送 AI 抓地力以平衡 AI 驾驶水平，违反轮胎摩擦物理；拟真做法是改进 AI 控制律 |
+| DynamicTrack 抓地 | `clamp(start + laps×gain, 85 %, 100 %)` | ❌ 游戏性简化 | 真实橡胶沉积取决于赛车线、胎料、温度、清扫与雨水，不是按圈线性增长再硬夹 85 %；我们的表面表/橡胶演进模型更细 |
+| 胎毯释放 | 80 °C 保持到 10 km/h | ⚠️ 赛事流程近似 | 胎毯预热 80 °C 属真实赛会规则，但「速度到 10 km/h 才失效」是引擎简化（真实是物理脱离）；若做应属赛事系统，不属车辆动力学 |
+| 胎压固定斜率 | plain `0.16` / CSP `0.084` psi/°C | ❌ 拟合/不自洽 | 见上方推导，固定斜率丢失冷压差异，plain 更与自身基线矛盾 |
+| CSP 薄空气常数 | Spa 14 °C `1.165`、`WIND_*` 抖动/摆动规则 | ❌ 未证实调参 | 特定赛道的观测拟合与程序化天气动画，不是可迁移物理定律 |
+| 怠速扭矩下限 | `15 Nm` | ❌ 数值 fallback | 原版全部的怠速控制就是个下限；真实怠速由发动机摩擦、附件负载与 ECU 闭环决定 |
+| 断油拖曳 | `0.01 Nm/rpm` | ❌ 数值 fallback | 引擎制动线性占位，应与排量/压缩比/转速相关 |
+| 传动缺省回退 | 离合 `450 Nm`、怠速 `1000 rpm`、换挡 `0.1/0.15 s`、自动离合 `1500/2500 rpm`、限流 `50 steps` | ❌ 数据缺失兜底 | 车数据为 0 时的替代假值；抄它等于用编造数值覆盖真实车数据，反而不拟真 |
+| rad/s→rpm 精度分裂 | 部分路径 `f32`、部分 `f64` | ❌ 实现细节 | 原版混用精度导致的数值不一致，属于要修的 bug 而非要抄的特性 |
+| TC 默认档位 | `level 4/10`、`SLIP_RATIO_LIMIT=0.08` | ❌ 辅助设定 | 驾驶员辅助的默认偏好，与车辆物理无关 |
+| CSP 网格碰撞实验键 | `ENABLE_MESH_COLLIDER_SOONER` 等 4 键 | 🧪 未证实 | 上游自己注明主因尚未证实；据此改 Jolt 碰撞设置无依据 |
+| 物理步长 | 333.33 Hz（3 ms） | ❌ 性能取舍 | 我们是 600 Hz，更高频更精确；只是因此无法与原版逐 bit 对齐，不是拟真度损失 |
 
-我们无法跑 `acs.exe` oracle（闭源 + Windows + 正版安装），但可借两条：
+## 对照表（保留事实，标明拟真性判定）
 
-1. **golden replay 哈希**：`physics` 已有跨编译器一致性待办（`docs/physics.md` §662），
-   先打通 clang/gcc 与 macOS/Linux/Android 的固定输入哈希；
-2. **能力包络探针**：`world/tests/longitudinal_probe.rs`、`steer_probe.rs` 已能输出真车
-   直线加减速与稳态转弯包络，可作为"A-B 改动有没有把物理改坏"的量化门槛。
+`✅` 物理正确可借鉴 · `❌` 游戏性/兜底，拒绝 · `⚠️` 赛事规则近似 · `🧪` 未证实
 
-## 接入建议（按风险从低到高）
+| 项 | AC / CSP 观测事实 | Vettura 现状 | 判定 |
+|---|---|---|---|
+| 物理频率 | 固定 3 ms/步 | `World::fixed_dt = 1/600` | ❌ 不抄（600 Hz 更精确） |
+| 空气密度（plain） | `1.2922 − 0.0041·T`，与海拔无关 | `1.225 × exp(-altitude/8500)`，不随气温变 | ✅ 改用理想气体（含 T 与 h） |
+| 空气密度（CSP） | Spa 14 °C 实测 `1.157–1.172` | 无 CSP 模型 | 🧪 不抄特定赛道常数 |
+| 胎压 | plain `0.16` / CSP `0.084` psi/°C | `cold + (ideal−cold)/(optimal+window) × T`，由车数据派生 | ✅ 保留派生式，改绝对温度精确式 |
+| 胎毯 | 80 °C 到 10 km/h | 无 | ⚠️ 不纳入车辆物理 |
+| DynamicTrack | `clamp(start + laps×gain, 85, 100)` | 表面表 + 橡胶演进 | ❌ 不抄 |
+| 风 | `[MIN,MAX] × 0.8–1.2`、±20°、60 s 摆动 10 % | 天气参数有风，无该抽值 | 🧪 程序化天气，非物理 |
+| AI 抓地 | `ULTRA_GRIP = 1.2` | 自有 `lateral_grip_policy` | ❌ 不抄 |
+| 发动机怠速/断油 | `15 Nm` / `0.01 Nm/rpm` | 由曲线与车数据给出 | ❌ 不抄 fallback |
+| 传动缺省回退 | 见上表 | 由车数据映射 | ❌ 不抄假值 |
+| 限流器 | `LIMITER_HZ` 两次整数除法 + 单精度比较 | 软限速器 60 Hz 断续断火 | ❌ 不抄实现细节 |
+| CSS 网格碰撞 | 4 个 CSP 实验键 | Jolt 车-车/车-墙/赛道分块 | 🧪 不据此改设置 |
 
-1. **零风险**：把 `ac_reference` 当数据字典用，后续新增 AC 映射时先查这里有没有观测基准。
-2. **低风险**：会话初始条件（胎毯 80 °C 到 10 km/h、冷压/燃油/抓地 100 %）、
-   空气密度按 `AMBIENT` 气温算 `1.2922 - 0.0041 × T`（需确认 `World` 的 `weather` 来源）。
-3. **中风险**：DynamicTrack `clamp(start + laps×gain, 85, 100)`、风抽值规则、
-   发动机怠速 15 Nm / 断油拖曳 / 传动回退值——会改变曲线手感，要配包络探针回归。
-4. **高风险，暂不动**：胎压规律（直接联动抓地与胎体刚度）、物理步长 600→333.33 Hz、
-   CSP 网格碰撞与薄空气。这几项须等 A/B 对照基线建好后再逐项试。
+## 唯一值得借的方法论
+
+rustyAC 的物理结论不是「开起来像」，而是**同进程 oracle 逐位比对**（`drivetrain.md`：
+179,784 步 bit-exact、12 项单 bit 故障注入全部被检出；`conditions.md`：55,465 步
+× 2,412 个值 bit-exact）。我们无法跑闭源 `acs.exe`，但可借两条：
+
+1. **golden replay 哈希**：`docs/physics.md` §662 的跨编译器一致性待办，先打通
+   clang/gcc 与 macOS/Linux/Android 的固定输入哈希；
+2. **能力包络探针**：`world/tests/longitudinal_probe.rs`、`steer_probe.rs` 作为
+   改动前后量化回归门槛。
+
+A/B 比较实驾时，rustyAC 要求相同 `race.ini` / `assists.ini` / setup / 胎毯 / 圈数，
+气温或路面温度不同直接判 `NOT A FAIR PAIR` —— 这条公正性纪律同样适用我们。
+
+## 接入建议（仅物理正确项，尚未改动运行时）
+
+1. `World::air_density_kg_m3()`（`world/src/world.rs:1353`）改用
+   `ideal_air_density_kg_m3(weather.air_temperature_c, altitude_m)`。
+   默认天气 32 °C 海平面下密度由 `1.225` 降至 `1.1567`（−5.6 %），会改变空力
+   与发动机进气，必须先用包络探针做 A/B 回归。
+2. `TyreSpec::pressure_at()`（`physics/src/spec/tyre.rs:312`）把线性温升改成
+   绝对温度/绝对压力精确式，保留现有 `cold_pressure_psi` / `ideal_pressure_psi`
+   参数语义（以 `optimal_c + window_c` 作为 `ideal_pressure_psi` 的标定温度）。
+   这一步同时修正现有公式在极低温区的非物理斜率截断。
+
+两项均未接入 `Simulation` / `World`；当前分支只提供经检验的基准与审查结论。
