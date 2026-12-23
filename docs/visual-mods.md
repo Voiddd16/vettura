@@ -47,6 +47,18 @@
 
 ### 2.2 `ext_config.ini`
 
+CSP 的 `ext_config.ini` 用的是 **INIpp 方言**（官方 MIT 实现
+`ac-custom-shaders-patch/inipp`），不是普通 INI。`render/src/inipp.rs` 先将其
+展平为标准 INI，再交给下面的解析与绑定：
+
+- 已展开：`...` / `…` 自动索引（`[SHADER_REPLACEMENT_...]`、`PROP_...`）、
+  `[A, B]` 共享键值、引号/转义/续行/行内注释、`[INCLUDE]` / `[INCLUDE: path]`
+  原地展开与变量传参、`$Var` / `${Var}`（子集、`:count` / `:exists` / `:vecN` 等）、
+  `[DEFAULTS]`、`[@INIPP]`、`ACTIVE = 0`；
+- 未展开（产出逐行诊断，不静默吞掉）：`$"Lua"` 表达式、`[FUNCTION:]` /
+  `[USE:*.lua]`、`[TEMPLATE:]` / `[MIXIN:]` / generator。前两类按项目安全边界
+  不执行任意 Lua；模板类需第二阶段补齐。
+
 已解析/映射：
 
 - `[SHADER_REPLACEMENT_...]`

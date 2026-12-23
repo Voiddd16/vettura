@@ -8,7 +8,7 @@
 //!
 //! 结果 [`BindingPlan`] 是可序列化、可缓存的“应用计划”，由 `gdext` 或工具消费。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ use vettura_acdata::Ini;
 use vettura_kn5::Material;
 
 use crate::fx::{FxConfig, FxValue};
+use crate::inipp::{self as inipp, Diagnostic, Severity};
 use crate::warning::CompatWarning;
 
 #[derive(Debug, Error)]
@@ -250,31 +251,61 @@ pub struct ExtConfigDocument {
     pub files: Vec<String>,
     pub sections: Vec<ExtConfigSection>,
     pub warnings: Vec<CompatWarning>,
+    /// INIpp 预处理的逐行诊断（不静默吞掉不支持的语法）。
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl ExtConfigDocument {
-    /// 解析一段文本（不处理 include；用于测试/单文件）。
+    fn push_diagnostics(&mut self, diagnostics: &[Diagnostic]) {
+        self.diagnostics.extend(diagnostics.iter().cloned());
+        for d in diagnostics {
+            let section = format!("line {}", d.line);
+            let message = format!("{}：{}", d.message, d.source);
+            let warning = match d.severity {
+                Severity::Info => CompatWarning::info(&d.source, section, message),
+                Severity::Warning => CompatWarning::warning(&d.source, section, message),
+                Severity::Error => CompatWarning::error(&d.source, section, message),
+            };
+            self.warnings.push(warning);
+        }
+    }
+}
+
+impl ExtConfigDocument {
+    /// 解析一段 INIpp 文本（不处理 include；用于测试/单文件）。
     pub fn parse_text(path: impl Into<String>, text: &str) -> Self {
         let path = path.into();
-        let ini = Ini::parse(text);
+        let options = inipp::Options {
+            allow_includes: false,
+            ..Default::default()
+        };
+        let pre = inipp::preprocess_text(&path, text, &options);
+        let ini = Ini::parse(&pre.text);
         let mut document = Self::default();
         document.files.push(path.clone());
+        document.push_diagnostics(&pre.diagnostics);
         for section in ini.sections {
             document.push_section(&path, section);
         }
         document
     }
 
-    /// 解析单个文件。
+    /// 解析单个 INIpp 文件（经 INIpp 预处理，含 `[INCLUDE]` 展开）。
     pub fn parse_file(path: &Path) -> Result<Self, ExtConfigError> {
-        let text = fs::read_to_string(path)?;
-        Ok(Self::parse_text(path.display().to_string(), &text))
+        let pre = inipp::preprocess_file(path, &inipp::Options::default())?;
+        let mut document = Self::default();
+        document.files.extend(pre.files);
+        document.push_diagnostics(&pre.diagnostics);
+        let source = path.display().to_string();
+        for section in Ini::parse(&pre.text).sections {
+            document.push_section(&source, section);
+        }
+        Ok(document)
     }
 
-    /// 递归扫描目录下的 `ext_config.ini`，并处理 `[INCLUDE]`。
+    /// 递归扫描目录下的 `ext_config.ini`，并由 INIpp 处理 `[INCLUDE]`。
     pub fn load_tree(root: &Path, options: ExtConfigOptions) -> Result<Self, ExtConfigError> {
         let mut document = Self::default();
-        let mut visited = BTreeSet::new();
         let files = find_ext_config_files(root, options.max_files);
         if files.len() >= options.max_files {
             document.warnings.push(CompatWarning::warning(
@@ -283,8 +314,13 @@ impl ExtConfigDocument {
                 format!("ext_config 文件数达到上限 {}", options.max_files),
             ));
         }
+        let inipp_options = inipp::Options {
+            max_depth: options.max_depth,
+            max_files: options.max_files,
+            ..Default::default()
+        };
         for path in files {
-            document.load_file(&path, 0, &mut visited, options)?;
+            document.load_file(&path, &inipp_options)?;
         }
         Ok(document)
     }
@@ -292,68 +328,18 @@ impl ExtConfigDocument {
     fn load_file(
         &mut self,
         path: &Path,
-        depth: usize,
-        visited: &mut BTreeSet<String>,
-        options: ExtConfigOptions,
+        options: &inipp::Options,
     ) -> Result<(), ExtConfigError> {
-        if depth > options.max_depth {
-            self.warnings.push(CompatWarning::warning(
-                path.display().to_string(),
-                "include",
-                "include 深度超过上限",
-            ));
-            return Ok(());
-        }
-
-        let key = fs::canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .display()
-            .to_string();
-        if !visited.insert(key) {
-            self.warnings.push(CompatWarning::warning(
-                path.display().to_string(),
-                "include",
-                "检测到 include 循环，已跳过",
-            ));
-            return Ok(());
-        }
-
-        let text = fs::read_to_string(path)?;
-        let source = path.display().to_string();
-        if !self.files.contains(&source) {
-            self.files.push(source.clone());
-        }
-
-        let ini = Ini::parse(&text);
-        for section in ini.sections {
-            let kind = ExtConfigKind::from_name(&section.name);
-            let entries = section
-                .entries
-                .iter()
-                .map(ConfigEntry::from)
-                .collect::<Vec<_>>();
-
-            if kind == ExtConfigKind::Include {
-                for include in include_paths(&section) {
-                    let include_path = resolve_include(path, &include);
-                    if include_path.is_file() {
-                        self.load_file(&include_path, depth + 1, visited, options)?;
-                    } else {
-                        self.warnings.push(CompatWarning::warning(
-                            source.clone(),
-                            section.name.clone(),
-                            format!("include 文件不存在：{}", include_path.display()),
-                        ));
-                    }
-                }
+        let pre = inipp::preprocess_file(path, options)?;
+        for file in &pre.files {
+            if !self.files.contains(file) {
+                self.files.push(file.clone());
             }
-
-            self.sections.push(ExtConfigSection {
-                kind,
-                name: section.name,
-                source: source.clone(),
-                entries,
-            });
+        }
+        self.push_diagnostics(&pre.diagnostics);
+        let source = path.display().to_string();
+        for section in Ini::parse(&pre.text).sections {
+            self.push_section(&source, section);
         }
         Ok(())
     }
@@ -420,48 +406,6 @@ fn find_ext_config_files(root: &Path, limit: usize) -> Vec<PathBuf> {
         walk(root, &mut out, limit, 0);
     }
     out
-}
-
-fn include_paths(section: &vettura_acdata::IniSection) -> Vec<String> {
-    let suffix = section
-        .name
-        .split_once(':')
-        .map(|(_, value)| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(suffix) = suffix {
-        return vec![suffix];
-    }
-
-    let mut paths = Vec::new();
-    for entry in &section.entries {
-        let key = entry.key.to_ascii_uppercase();
-        if matches!(
-            key.as_str(),
-            "FILE" | "PATH" | "INCLUDE" | "FILES" | "INCLUDES"
-        ) || entry.value.to_ascii_lowercase().ends_with(".ini")
-        {
-            paths.extend(split_list(&entry.value));
-        }
-    }
-    paths
-}
-
-fn resolve_include(source: &Path, include: &str) -> PathBuf {
-    // AC 模组常见 Windows 反斜杠；macOS/Linux 的 Path 不会把 `\` 当分隔符。
-    let include = include
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .replace('\\', "/");
-    let candidate = Path::new(&include);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        source
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(candidate)
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1242,6 +1186,57 @@ COMPLEX_EXPRESSION = a && b
         assert_eq!(plan.conditions.len(), 2);
         assert!(plan.conditions[0].supported);
         assert!(!plan.conditions[1].supported);
+    }
+
+    #[test]
+    fn inipp_expansion_reaches_binding_plan() {
+        let text = r#"
+[DEFAULTS]
+BodyMaterials = body, glass
+[INCLUDE]
+INCLUDE = missing.ini
+[SHADER_REPLACEMENT_...]
+MATERIALS = $BodyMaterials
+PROP_... = ksAmbient, 0.3
+PROP_... = ksDiffuse, 0.2
+[SHADER_REPLACEMENT_...]
+MATERIALS = wheel
+"#;
+        let document = ExtConfigDocument::parse_text("test.ini", text);
+        assert_eq!(document.section_count(), 2);
+        assert_eq!(document.sections[0].name, "SHADER_REPLACEMENT_0");
+        assert_eq!(document.sections[1].name, "SHADER_REPLACEMENT_1");
+        assert_eq!(
+            document.sections[0]
+                .entries
+                .iter()
+                .find(|e| e.key == "MATERIALS")
+                .unwrap()
+                .value,
+            "body,glass"
+        );
+        assert_eq!(
+            document.sections[0]
+                .entries
+                .iter()
+                .filter(|e| e.key == "PROP_0" || e.key == "PROP_1")
+                .count(),
+            2
+        );
+        let materials = [material("body"), material("glass"), material("wheel")];
+        let plan = ExtConfigResolver::new(&materials).resolve(&document);
+        assert_eq!(plan.material_overrides.len(), 2);
+        assert_eq!(plan.material_overrides[0].matched, vec!["body", "glass"]);
+        assert_eq!(
+            plan.material_overrides[0].properties.get("PROP_0"),
+            Some(&"ksAmbient,0.3".to_owned())
+        );
+        assert!(
+            document
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("include 已禁用"))
+        );
     }
 
     #[test]

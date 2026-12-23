@@ -12,6 +12,7 @@
 
 pub mod ext_config;
 pub mod fx;
+pub mod inipp;
 pub mod material;
 pub mod report;
 pub mod warning;
