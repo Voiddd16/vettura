@@ -8,6 +8,7 @@
 //! The AC-specific mapping lives in `vettura-assets`, so the physics core can
 //! be tested with synthetic cars and reused for non-AC content later.
 
+pub mod ac_reference;
 pub mod backend;
 pub mod backends;
 pub mod car_setup;
