@@ -1,19 +1,19 @@
-//! Black-box contract tests for the optional Rapier world backend.
+//! Black-box contract tests for the UNSTABLE optional Rapier world backend.
 //!
 //! The default build only runs `default_build_compiles_without_rapier`; every
-//! Rapier test is behind `feature = "rapier"` and uses only the public crate
+//! Rapier test is behind `feature = "unstable-rapier"` and uses only the public crate
 //! API (plus the concrete-only helpers documented on `RapierWorldBackend`).
 
-#[cfg(not(feature = "rapier"))]
+#[cfg(not(feature = "unstable-rapier"))]
 #[test]
 fn default_build_compiles_without_rapier() {
     // This target must compile and run without referencing any rapier3d item.
     let world = vettura_world::World::new(vettura_world::SurfaceMap::new())
-        .expect("Jolt default world still constructs without the rapier feature");
+        .expect("Jolt default world still constructs without the unstable-rapier feature");
     let _: vettura_world::JoltWorldBackend = world;
 }
 
-#[cfg(feature = "rapier")]
+#[cfg(feature = "unstable-rapier")]
 mod rapier_contract {
     use glam::{Quat, Vec3};
     use vettura_physics::{Controls, ErsMode, Pose, VehicleSpec, VehicleState};

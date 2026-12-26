@@ -1,10 +1,13 @@
-#![cfg(feature = "rapier")]
-//! Jolt / Rapier 跨后端一致性门。
+#![cfg(feature = "unstable-rapier")]
+//! Jolt / Rapier 跨后端一致性诊断门（仅 `unstable-rapier` 实验特性）。
 //!
 //! 同一份 `VehicleSpec`、同一初始 `Pose`、同一套 `Controls` 和同一个 1/600 s
 //! 固定步长，分别驱动 Jolt 的 `World` 与 `RapierWorldBackend`，再对两边读回的
 //! 观测量做断言。两边是不同求解器，不追求浮点逐位相等；数值项使用明确的绝对/
 //! 相对容差，失败信息同时打印 Jolt 与 Rapier 的值和允许误差。
+//!
+//! **本文件是开发期回归诊断，不是发货/竞技公平性门禁。** Rapier 后端不稳定、
+//! 默认关闭，竞技与线上对局只使用 Jolt；跨后端容差一致不能作为公平对战保证。
 //!
 //! 仅比较两后端共同支持的驾驶控制面（油门、制动、转向）与动力学/碰撞语义。
 //! 变速箱内部状态、以及 Rapier 当前显式拒绝的 clutch/abs/tc/ers 不在本文件

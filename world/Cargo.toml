@@ -13,9 +13,10 @@ description = "Jolt-based world physics for Vettura: surfaces, weather, car-car 
 
 [features]
 default = []
-# Experimental alternative world backend. Off by default: Jolt stays the
-# shipping engine and the default build neither compiles nor links Rapier.
-rapier = ["dep:rapier3d"]
+# UNSTABLE experimental alternative world backend. Not supported for
+# competitive play, may change without notice, and is off by default: Jolt is
+# the shipping engine and the default build neither compiles nor links Rapier.
+unstable-rapier = ["dep:rapier3d"]
 
 [dependencies]
 glam = { version = "0.34", features = ["serde"] }
@@ -26,8 +27,9 @@ tracing = "0.1"
 vettura-physics = { path = "../physics" }
 vettura-track = { path = "../track" }
 
-# Optional experimental backend. Exact version and deterministic float settings
-# are pinned here; no parallel/rayon, SIMD-8 or rendering features are enabled.
+# UNSTABLE optional experimental backend. Exact version and deterministic float
+# settings are pinned here; no parallel/rayon, SIMD-8 or rendering features are
+# enabled. Do not enable this for shipping or competitive builds.
 rapier3d = { version = "=0.36.1", optional = true, default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 
 # Jolt 5.6 through the safe `oxijolt` wrapper. The prebuilt archive is used on

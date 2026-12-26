@@ -1,7 +1,12 @@
-//! 实验性 Rapier3D 世界后端（`rapier` feature，默认关闭）。
+//! **不稳定实验后端**：Rapier3D 世界后端（`unstable-rapier` feature，默认关闭）。
+//!
+//! 这不是稳定的可选物理后端：API、行为、功能和测试都可能无预告变化，
+//! 不参与竞技公平性，也不承诺与 Jolt 的结果一致；仅用于本地实验与开发诊断。
+//! Jolt 是唯一发货/竞技后端。
 //!
 //! 本模块在真实 `rapier3d` 世界上实现冻结的 [`WorldBackend`] 契约，替代 Jolt。
-//! Jolt 仍是默认发货后端；除非启用 `rapier` feature，现有 `World` 路径不会调用本模块。
+//! Jolt 仍是默认发货后端；除非显式启用 `unstable-rapier` feature，现有
+//! `World` 路径不会编译、链接或调用本模块。
 //!
 //! # 职责边界（共享车辆动力学核心）
 //!

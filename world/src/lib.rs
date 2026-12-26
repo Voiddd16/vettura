@@ -22,9 +22,9 @@ pub use vehicle::{DriveInput, VehicleHandle, VehicleSnapshot, VehicleTuning, Whe
 pub use world::{ContactEntity, ImpactEvent, TrackObjectId, World, WorldError, WorldResult};
 pub use world_backend::{JoltWorldBackend, WorldBackend, WorldBackendError, WorldBackendResult};
 
-#[cfg(feature = "rapier")]
+#[cfg(feature = "unstable-rapier")]
 mod rapier_backend;
-#[cfg(feature = "rapier")]
+#[cfg(feature = "unstable-rapier")]
 pub use rapier_backend::RapierWorldBackend;
 
 // 赛道/环境数据层搬到了 `vettura-track`；这里保持重导出，调用方（`assets`、
