@@ -601,8 +601,8 @@ mod rapier_contract {
             f32::INFINITY,
             f32::NEG_INFINITY,
             -1.0,
-            1.0e-5,
-            0.1,
+            1.0e-7,
+            2.0,
         ] {
             assert!(
                 matches!(
@@ -614,6 +614,9 @@ mod rapier_contract {
         }
         assert!(backend.step_exact(DT).is_ok());
         assert!(backend.step_exact(1.0 / 240.0).is_ok());
+        // Same accepted range as Jolt's `World::step_exact`.
+        assert!(backend.step_exact(1.0e-5).is_ok());
+        assert!(backend.step_exact(0.1).is_ok());
 
         let empty_vertices: &[Vec3] = &[];
         let empty_triangles: &[[u32; 3]] = &[];

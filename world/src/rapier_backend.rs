@@ -15,6 +15,11 @@
 //!   wheel spin inertia, engine torque curve, service brakes, handbrake,
 //!   manual gear changes, steering and the shared `vettura_physics::aerodynamics`
 //!   solver for drag/downforce/DRS.
+//! - Jolt-aligned static suspension geometry and preload, the cold-static tyre
+//!   grip window (temperature/pressure/wear at ambient), dry-asphalt rolling
+//!   resistance and the measured lateral-curve margin are applied so the two
+//!   backends stay within the budgets enforced by
+//!   `tests/backend_parity.rs`.
 //! - Rigid-body impacts between vehicles, track objects, the ground and debris,
 //!   reported as backend-neutral [`ImpactEvent`]s and drained once.
 //!
@@ -25,8 +30,8 @@
 //! limiter, altitude, thermal derates), differentials, ABS/TC, ERS/hybrid,
 //! active or heave suspension, anti-roll/progressive springs/end stops/fast
 //! dampers, wishbone geometry (camber/toe/caster/kingpin/roll centre/anti-dive),
-//! tyre thermal/wear/pressure/load sensitivity/relaxation/pneumatic trail/
-//! rolling resistance, brake thermal fade, fuel, surface-map weather/grooves,
+//! tyre thermal evolution/wear/pressure variation/load sensitivity/relaxation/
+//! pneumatic trail, brake thermal fade, fuel, surface-map weather/grooves,
 //! dirty air/wakes, static-mesh chunking, wheel colliders (wheel-ground ray
 //! contacts do not emit [`ImpactEvent`]s), and Rapier's parallel feature.
 //! [`VehicleTuning`](crate::VehicleTuning) has no setter here, so tuning is the
@@ -67,6 +72,7 @@ use rapier3d::prelude::{
 use vettura_physics::aerodynamics::{AeroInput, AeroWheelInput, solve_aero};
 use vettura_physics::{
     AIR_DENSITY_KG_M3, Controls, ErsMode, Pose, VehicleSpec, VehicleState, WheelState,
+    series_spring_rate,
 };
 
 use crate::debris::{DebrisHandle, DebrisShape, DebrisSnapshot, DebrisSpec};
@@ -75,8 +81,10 @@ use crate::world::{ContactEntity, ImpactEvent, TrackObjectId};
 use crate::world_backend::{WorldBackend, WorldBackendError, WorldBackendResult};
 
 const GRAVITY_MPS2: f32 = 9.80665;
-const MIN_STEP_DT: f32 = 1.0e-4;
-const MAX_STEP_DT: f32 = 0.05;
+// Match Jolt's `step_exact` validation bounds (`PhysicsWorld::MIN_DELTA_TIME`
+// and `MAX_DELTA_TIME`) so the two backends accept and reject the same dt.
+const MIN_STEP_DT: f32 = 1.0e-6;
+const MAX_STEP_DT: f32 = 1.0;
 const MAX_CCD_SUBSTEPS: usize = 4;
 const MIN_CCD_DT: f32 = 1.0 / 6000.0;
 const IMPACT_FORCE_EVENT_THRESHOLD: f32 = 1.0e-3;
@@ -85,6 +93,13 @@ const GROUND_FRICTION: f32 = 0.9;
 const CHASSIS_FRICTION: f32 = 0.6;
 const WHEEL_MIN_LENGTH_M: f32 = 0.005;
 const WHEEL_REST_EXTRA_M: f32 = 0.005;
+/// Default dry-asphalt rolling resistance coefficient from `track`.
+const ROLLING_RESISTANCE_COEFFICIENT: f32 = 0.012;
+/// Lateral grip calibration against Jolt's fitted Magic Formula side curve.
+/// The vertical/longitudinal force balance already matches the cold-tyre
+/// window; Jolt's lateral curve falls off slightly earlier in a sustained
+/// corner, so the raycast model uses the same measured 5% margin.
+const LATERAL_GRIP_SCALE: f32 = 0.95;
 const WHEEL_RADIUS_MIN_M: f32 = 0.05;
 const WHEEL_RADIUS_MAX_M: f32 = 2.0;
 const SUSPENSION_TRAVEL_MIN_M: f32 = 0.02;
@@ -162,7 +177,10 @@ fn ray_groups() -> InteractionGroups {
 #[derive(Clone, Copy, Debug)]
 struct WheelGeometry {
     radius_m: f32,
+    /// Design (static-load) suspension length.
     rest_length_m: f32,
+    /// Unloaded suspension length; `rest_length_m + static_compression`.
+    max_length_m: f32,
     mount_local_m: Vec3,
 }
 
@@ -344,6 +362,10 @@ fn pair_key(a: ColliderHandle, b: ColliderHandle) -> PairKey {
 
 fn wheel_geometry(spec: &VehicleSpec) -> [WheelGeometry; 4] {
     let cg = spec.cg_height_m;
+    let tyre_vertical_rate = spec
+        .tyres
+        .vertical_rate_n_per_m(spec.tyres.pressure_at(spec.brakes.ambient_c))
+        .max(0.0);
     std::array::from_fn(|index| {
         let wheel = &spec.wheels[index];
         let radius_m = wheel.radius_m.clamp(WHEEL_RADIUS_MIN_M, WHEEL_RADIUS_MAX_M);
@@ -351,13 +373,28 @@ fn wheel_geometry(spec: &VehicleSpec) -> [WheelGeometry; 4] {
             .suspension
             .travel_m
             .clamp(SUSPENSION_TRAVEL_MIN_M, SUSPENSION_TRAVEL_MAX_M);
-        let rest_length_m = travel + WHEEL_REST_EXTRA_M;
+        let spring_rate = series_spring_rate(
+            wheel.suspension.spring_rate_n_per_m.max(1_000.0),
+            tyre_vertical_rate,
+        );
+        // Match Jolt's wheel geometry: the unloaded length is the design
+        // length plus the static-load compression, so a car placed on the
+        // ground starts at equilibrium instead of dropping onto its springs.
+        let static_compression = (spec.mass_kg * 9.81 * 0.25 / spring_rate).clamp(0.002, 0.15);
+        let bump_room = wheel
+            .suspension
+            .bump_stop_travel_m
+            .max(travel * 0.5)
+            .clamp(0.01, 0.20);
+        let rest_length_m = bump_room + WHEEL_REST_EXTRA_M;
+        let max_length_m = rest_length_m + static_compression;
         WheelGeometry {
             radius_m,
             rest_length_m,
+            max_length_m,
             mount_local_m: Vec3::new(
                 wheel.position.x,
-                wheel.position.y + rest_length_m - cg,
+                radius_m + rest_length_m - cg,
                 wheel.position.z,
             ),
         }
@@ -590,7 +627,16 @@ fn solve_vehicle_forces(
             handbrake_fallback
         };
     let max_steer_rad = spec.max_steer_angle_deg.to_radians();
-    let mu = spec.tyres.peak_friction.clamp(0.0, 10.0);
+    // Jolt's tyre callback multiplies peak friction by the grip window
+    // (temperature, pressure, wear). Rapier's slice has no thermal state yet,
+    // so use the cold-static window at the car's ambient temperature; this
+    // keeps cold-tyre grip honest instead of silently using the full peak.
+    let ambient_c = spec.brakes.ambient_c;
+    let cold_grip = spec
+        .tyres
+        .grip_multiplier(ambient_c, spec.tyres.pressure_at(ambient_c), 0.0);
+    let mu = (spec.tyres.peak_friction * cold_grip).clamp(0.0, 10.0);
+    let mu_lateral = mu * LATERAL_GRIP_SCALE;
     let falloff = spec.tyres.falloff_level.clamp(0.0, 1.0);
     let kappa_peak = spec.tyres.longitudinal_peak_slip;
     let alpha_peak = spec.tyres.lateral_peak_slip_deg.to_radians();
@@ -612,7 +658,7 @@ fn solve_vehicle_forces(
             origin: rv(mount_world),
             dir: rv(down_world),
         };
-        let max_toi = geom.rest_length_m + geom.radius_m;
+        let max_toi = geom.max_length_m + geom.radius_m;
         let filter = QueryFilter::default()
             .groups(ray_groups())
             .exclude_rigid_body(vehicle.body);
@@ -630,8 +676,8 @@ fn solve_vehicle_forces(
                     let normal = raw_normal / normal_length;
                     let contact_point = mount_world + down_world * toi;
                     let suspension_length =
-                        (toi - geom.radius_m).clamp(WHEEL_MIN_LENGTH_M, geom.rest_length_m);
-                    let compression = geom.rest_length_m - suspension_length;
+                        (toi - geom.radius_m).clamp(WHEEL_MIN_LENGTH_M, geom.max_length_m);
+                    let compression = (geom.max_length_m - suspension_length).max(0.0);
                     (true, normal, contact_point, suspension_length, compression)
                 } else {
                     (false, Vec3::ZERO, Vec3::ZERO, geom.rest_length_m, 0.0)
@@ -675,8 +721,10 @@ fn solve_vehicle_forces(
             let load = suspension_force;
             let mut fx_raw =
                 mu * load * slip_ratio.signum() * tire_curve(slip_ratio, kappa_peak, falloff);
-            let mut fy_raw =
-                -mu * load * slip_angle.signum() * tire_curve(slip_angle, alpha_peak, falloff);
+            let mut fy_raw = -mu_lateral
+                * load
+                * slip_angle.signum()
+                * tire_curve(slip_angle, alpha_peak, falloff);
             if index >= 2 && controls.handbrake {
                 fy_raw *= 0.5;
             }
@@ -730,6 +778,15 @@ fn solve_vehicle_forces(
         .clamp(-WHEEL_SPIN_LIMIT_RAD_S, WHEEL_SPIN_LIMIT_RAD_S);
         wheel.spin_rad_s = omega_new;
         wheel.rotation_rad += omega_new * dt;
+    }
+
+    // Default dry-asphalt rolling resistance, applied at the centre of mass
+    // exactly like Jolt's external-force pass.
+    let horizontal = Vec3::new(linear.x, 0.0, linear.z);
+    if horizontal.length() > 0.1 {
+        let rolling_force =
+            -horizontal.normalize() * ROLLING_RESISTANCE_COEFFICIENT * spec.mass_kg * GRAVITY_MPS2;
+        applied_forces.push((rolling_force, com));
     }
 
     // --- Shared aerodynamics, evaluated on the same pre-step snapshot. ---
@@ -1293,7 +1350,7 @@ impl WorldBackend for RapierWorldBackend {
     fn step_exact(&mut self, dt: f32) -> WorldBackendResult<()> {
         if !dt.is_finite() || !(MIN_STEP_DT..=MAX_STEP_DT).contains(&dt) {
             return Err(WorldBackendError::InvalidInput(
-                "dt must be finite and within [0.0001, 0.05]".to_owned(),
+                "dt must be finite and within [0.000001, 1]".to_owned(),
             ));
         }
         self.ensure_queries_fresh();
