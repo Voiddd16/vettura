@@ -11,6 +11,12 @@ description = "Jolt-based world physics for Vettura: surfaces, weather, car-car 
 # 独立工程：本 crate 自己就是 workspace 根。
 [workspace]
 
+[features]
+default = []
+# Experimental alternative world backend. Off by default: Jolt stays the
+# shipping engine and the default build neither compiles nor links Rapier.
+rapier = ["dep:rapier3d"]
+
 [dependencies]
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +25,10 @@ thiserror = "2"
 tracing = "0.1"
 vettura-physics = { path = "../physics" }
 vettura-track = { path = "../track" }
+
+# Optional experimental backend. Exact version and deterministic float settings
+# are pinned here; no parallel/rayon, SIMD-8 or rendering features are enabled.
+rapier3d = { version = "=0.36.1", optional = true, default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 
 # Jolt 5.6 through the safe `oxijolt` wrapper. The prebuilt archive is used on
 # supported hosts; `cross-platform-deterministic` turns on Jolt's deterministic

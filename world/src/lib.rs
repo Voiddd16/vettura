@@ -22,6 +22,11 @@ pub use vehicle::{DriveInput, VehicleHandle, VehicleSnapshot, VehicleTuning, Whe
 pub use world::{ContactEntity, ImpactEvent, TrackObjectId, World, WorldError, WorldResult};
 pub use world_backend::{JoltWorldBackend, WorldBackend, WorldBackendError, WorldBackendResult};
 
+#[cfg(feature = "rapier")]
+mod rapier_backend;
+#[cfg(feature = "rapier")]
+pub use rapier_backend::RapierWorldBackend;
+
 // 赛道/环境数据层搬到了 `vettura-track`；这里保持重导出，调用方（`assets`、
 // `gdext`、测试）继续可以用 `vettura_world::SurfaceMap` 这类路径，不必为了
 // 一次拆分改遍全仓。
