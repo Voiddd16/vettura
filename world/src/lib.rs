@@ -8,6 +8,7 @@ mod telemetry;
 mod timing;
 mod vehicle;
 mod world;
+mod world_backend;
 
 pub use ai::{AiDriver, AiDriverTuning, AiTraffic, DEFAULT_AI_SKILL, MAX_AI_SKILL};
 pub use backend::JoltBackend;
@@ -19,6 +20,7 @@ pub use telemetry::{
 pub use timing::{BACKWARD_TOLERANCE_M, DEFAULT_MAX_LATERAL_M, LapTimer, LapUpdate};
 pub use vehicle::{DriveInput, VehicleHandle, VehicleSnapshot, VehicleTuning, WheelSnapshot};
 pub use world::{ContactEntity, ImpactEvent, TrackObjectId, World, WorldError, WorldResult};
+pub use world_backend::{JoltWorldBackend, WorldBackend, WorldBackendError, WorldBackendResult};
 
 // 赛道/环境数据层搬到了 `vettura-track`；这里保持重导出，调用方（`assets`、
 // `gdext`、测试）继续可以用 `vettura_world::SurfaceMap` 这类路径，不必为了
