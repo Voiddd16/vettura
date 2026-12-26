@@ -20,6 +20,7 @@ pub mod state;
 pub mod suspension_geometry;
 pub mod tyre_model;
 pub mod units;
+pub mod vehicle_dynamics;
 
 pub use backend::VehicleBackend;
 pub use car_setup::{CarSetup, CarSetupEnums, apply_setup, setup_digest, setup_digest_hex};
@@ -44,3 +45,8 @@ pub use suspension_geometry::{
 };
 pub use tyre_model::SlipCurve;
 pub use units::GRAVITY;
+pub use vehicle_dynamics::{
+    AeroEnvironment, AppliedForce, ChassisSnapshot, DynamicsError, DynamicsInput, DynamicsOutput,
+    VehicleDynamics, WheelDynamicsState, WheelGeometry, WheelRayHit, WheelRayQuery, gear_ratio,
+    tire_curve, validate_vehicle_spec, wheel_rpm,
+};
