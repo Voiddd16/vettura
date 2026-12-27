@@ -45,6 +45,18 @@ const COCKPIT_NEAR := 0.03
 ## 也会把车顶/防滚架一起框进画面。58° 接近真车驾驶视野。
 const COCKPIT_FOV := 58.0
 
+## 分帧加载赛道的每帧时间预算（毫秒）：每帧最多推进这么久视觉模型构建，其余时间
+## 留给输入/绘制/进度条，加载页的「返回大厅」才能立刻响应（移动端进入性能）。
+const TRACK_LOAD_FRAME_BUDGET_MSEC := 8.0
+## 每次调用 Rust `step_track_visual` / `step_vehicle_visuals` 处理多少个 KN5 节点或
+## 合批工作项。取 1：内层循环按 `TRACK_LOAD_FRAME_BUDGET_MSEC` 反复调用直到到预算，
+## 这样超支最多是一个节点，而不是固定 4 个节点一起做（实测 4 节点步进可到 ~37 ms）。
+const TRACK_LOAD_STEP_TASKS := 1
+## 移动端每帧加载预算（毫秒）：手机上 8 ms 只占 ~48% 占空——Baku（4.6M 顶点）真机
+## 实测视觉阶段墙钟 40.8 s，而纯忙时约 19.5 s。放宽到 14 ms 仍每帧让出并推进进度条
+## /响应返回，但把墙钟压到接近纯忙时；桌面保持 8 ms（见 `_load_frame_budget_usec`）。
+const TRACK_LOAD_FRAME_BUDGET_MSEC_MOBILE := 14.0
+
 @onready var _camera: Camera3D = $Camera3D
 @onready var _touch_layer: CanvasLayer = $TouchLayer
 @onready var _touch_root: Control = %TouchRoot
@@ -115,6 +127,8 @@ var _touch_pedals: Dictionary = {}
 var _pedal_layer: CanvasLayer
 var _pedal_root: Control
 var _started := false
+## 加载页点了「返回大厅」/场景退出：分帧加载循环与后续车辆生成在下一个检查点退出。
+var _load_cancelled := false
 
 var _audio: FmodSystem
 var _audio_ready := false
@@ -156,7 +170,9 @@ func _ready() -> void:
 	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
-	_set_touch_visible(true)
+	# 加载期间隐藏触屏控件：踏板层比 HUD/加载遮罩更高（layer 3），不隐藏就能在
+	# 加载画面里误触油门/刹车。`_started` 为真后再打开（见 `_start_session` 末尾）。
+	_set_touch_visible(false)
 	_build_touch_pedals()
 	_build_touch_steering()
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
@@ -166,6 +182,11 @@ func _ready() -> void:
 	_update_hint()
 	_auto_hide_hint()
 	_show_loading(I18n.t("正在准备赛道…"), 0.0)
+	# 加载期间只画加载遮罩：把 3D 渲染关掉，否则每帧都在渲染越建越多的赛道模型
+	# （Baku 4.6M 顶点真机实测：帧时间被 3D 提交占满，14 ms 的加载预算只占 ~30%
+	# 占空，视觉阶段墙钟反而从 ~41 s 涨到 ~43 s）。恢复在末段预热帧（见
+	# `_start_session` 末尾），遮罩撤掉前已渲染过完整一帧。
+	get_viewport().disable_3d = true
 	await _start_session()
 
 
@@ -180,6 +201,7 @@ func _notification(what: int) -> void:
 
 
 func _exit_tree() -> void:
+	_cancel_pending_load()
 	if _audio_ready:
 		_audio.stop_event("horn")
 	GameInput.pop_nav_handler(_handle_nav)
@@ -211,9 +233,18 @@ func _set_touch_visible(visible: bool) -> void:
 		InputHub.clear_touch()
 
 
+## 每帧加载预算（微秒）：移动端用更大的预算换更短墙钟（仍每帧 `await process_frame`）。
+static func _load_frame_budget_usec() -> int:
+	var msec := TRACK_LOAD_FRAME_BUDGET_MSEC_MOBILE if RenderTier.is_mobile() \
+			else TRACK_LOAD_FRAME_BUDGET_MSEC
+	return int(msec * 1000.0)
+
+
 # ---------------------------------------------------------------- 会话加载
 
 func _start_session() -> void:
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	var session_started := Time.get_ticks_usec()
 	await get_tree().process_frame
 	if not ClassDB.class_exists("WorldBody") or not ClassDB.class_exists("AcCar"):
 		_show_error(I18n.t("GDExtension 未注册，无法加载赛道。"))
@@ -229,13 +260,20 @@ func _start_session() -> void:
 		_show_error(I18n.t("没有可用车辆。请先在大厅车辆库选择一辆车。"))
 		return
 
-	_show_loading(I18n.t("加载赛道：%s…", [track.get("name", "")]), 0.05)
+	_show_loading(I18n.t("加载赛道：%s…", [track.get("name", "")]), 0.02)
 	await get_tree().process_frame
+	if _load_cancelled:
+		return
 	_world = WorldBody.new()
 	_world.name = "WorldBody"
 	add_child(_world)
-	if not _world.load_track(_track_path, String(track.get("layout", ""))):
+	var loaded: bool = await _load_track_staged(_track_path, String(track.get("layout", "")))
+	if not loaded:
+		if _load_cancelled:
+			return
 		_show_error(I18n.t("赛道加载失败：%s", [_track_path]))
+		return
+	if _load_cancelled:
 		return
 	_track_name = String(track.get("name", ""))
 	_track_layout = String(track.get("layout", ""))
@@ -243,24 +281,46 @@ func _start_session() -> void:
 
 	_show_loading(I18n.t("生成车辆…"), 0.55)
 	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	var player_car_started := Time.get_ticks_usec()
 	var ac := AcCar.new()
 	if not ac.open(car_path):
 		_show_error(I18n.t("车辆数据打不开：%s", [car_path]))
 		return
+	if _load_cancelled:
+		return
+	var player_open_usec := Time.get_ticks_usec() - player_car_started
 	# 大厅/展厅里选的涂装（按车目录记忆）；没有记录就是原厂外观。
 	ac.set_livery(GameSettings.skin_for_car(car_path))
-	var car := _world.spawn_vehicle_on_grid(ac, PLAYER_GRID_SLOT)
-	if car == null:
-		car = _world.spawn_vehicle(ac)
+	var staged_vehicles := _world_supports_staged_vehicles()
+	var player_spawn_started := Time.get_ticks_usec()
+	var car = null
+	if staged_vehicles:
+		car = _world.spawn_vehicle_on_grid_staged(ac, PLAYER_GRID_SLOT)
+		if car == null:
+			car = _world.spawn_vehicle_staged(ac)
+	else:
+		car = _world.spawn_vehicle_on_grid(ac, PLAYER_GRID_SLOT)
+		if car == null:
+			car = _world.spawn_vehicle(ac)
 	if car == null:
 		_show_error(I18n.t("车辆生成失败：%s", [car_path]))
 		return
+	var player_spawn_usec := Time.get_ticks_usec() - player_spawn_started
 	_car = car
 	_car_name = ac.display_name()
 	if _car_name.is_empty():
 		_car_name = car_path.get_file()
-	_setup_dash()
+	var player_warm_started := Time.get_ticks_usec()
 	_world.warm_up_vehicle(0)
+	if trace:
+		print("[drive] load trace vehicle player: open=%.1fms spawn=%.1fms warm=%.1fms" % [
+				float(player_open_usec) / 1000.0,
+				float(player_spawn_usec) / 1000.0,
+				float(Time.get_ticks_usec() - player_warm_started) / 1000.0])
+	if _load_cancelled:
+		return
 	_set_progress(0.62)
 
 	var metas: Array = [{
@@ -279,17 +339,34 @@ func _start_session() -> void:
 		var slot := 0
 		for i in opponent_count:
 			var ai_path: String = pool[i]
+			var opponent_started := Time.get_ticks_usec()
 			var ai_car := AcCar.new()
 			if not ai_car.open(ai_path):
 				continue
+			var opponent_open_usec := Time.get_ticks_usec() - opponent_started
+			var opponent_spawn_started := Time.get_ticks_usec()
 			var grid := slot if slot < PLAYER_GRID_SLOT else slot + 1
-			var body := _world.spawn_vehicle_on_grid(ai_car, grid)
-			if body == null:
-				body = _world.spawn_vehicle(ai_car)
+			var body = null
+			if staged_vehicles:
+				body = _world.spawn_vehicle_on_grid_staged(ai_car, grid)
+				if body == null:
+					body = _world.spawn_vehicle_staged(ai_car)
+			else:
+				body = _world.spawn_vehicle_on_grid(ai_car, grid)
+				if body == null:
+					body = _world.spawn_vehicle(ai_car)
 			if body == null:
 				continue
+			var opponent_spawn_usec := Time.get_ticks_usec() - opponent_spawn_started
 			_opponents.append(body)
+			var opponent_warm_started := Time.get_ticks_usec()
 			_world.warm_up_vehicle(i + 1)
+			if trace:
+				print("[drive] load trace opponent %d: open=%.1fms spawn=%.1fms warm=%.1fms" % [
+						i,
+						float(opponent_open_usec) / 1000.0,
+						float(opponent_spawn_usec) / 1000.0,
+						float(Time.get_ticks_usec() - opponent_warm_started) / 1000.0])
 			var ai_name := ai_car.display_name()
 			metas.append({
 				"node": body,
@@ -300,22 +377,177 @@ func _start_session() -> void:
 				"is_player": false,
 			})
 			slot += 1
-			_set_progress(0.62 + 0.07 * float(i + 1))
+			_set_progress(0.62 + 0.02 * float(i + 1))
 			await get_tree().process_frame
+			if _load_cancelled:
+				return
+
+	# 车辆视觉分帧补齐（每台车 ~1 s 的 KN5 实例化不再阻塞加载画面）；
+	# 全部建完再 `_setup_dash()`，否则仪表扫描时车模节点还不存在。
+	if staged_vehicles and not _load_cancelled:
+		var pump_started := Time.get_ticks_usec()
+		await _finish_vehicle_visuals()
+		if trace:
+			print("[drive] load trace vehicle visuals: %.1fms" % [
+					float(Time.get_ticks_usec() - pump_started) / 1000.0])
+		if _load_cancelled:
+			return
+	_setup_dash()
 
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
 			CAMERA_CHASE, CAMERA_HOOD)
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_camera_snap = true
+	# 加载末段拆成单独两帧：音频初始化（~0.3 s）与 HUD 创建（~0.1 s）不再和车辆
+	# 收尾挤在同一帧里，进度条与提示文字各自推进（首帧不抖，§13）。
+	_show_loading(I18n.t("正在准备音频…"), 0.97)
+	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	var audio_started := Time.get_ticks_usec()
 	_setup_audio(car_path)
+	if trace:
+		print("[drive] load trace audio: %.1fms" % [
+				float(Time.get_ticks_usec() - audio_started) / 1000.0])
+	_show_loading(I18n.t("正在准备界面…"), 0.99)
+	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	_cars_meta = metas
+	var hud_started := Time.get_ticks_usec()
+	_spawn_hud(true)
+	if trace:
+		print("[drive] load trace hud: %.1fms" % [
+				float(Time.get_ticks_usec() - hud_started) / 1000.0])
+	# 预热帧：_started 置真后先让 `_process` / 首帧渲染提交跑一帧（相机、音频、
+	# HUD 第一次更新与着色器/资源提交），再撤掉加载遮罩，避免"进得去"之后第一帧
+	# 才集中卡一下。`warm_up_vehicle` 已在生成车辆时完成，不占这一帧。
 	_started = true
+	_set_touch_visible(true)
+	_set_progress(0.995)
+	# 恢复 3D 并等一帧：这一帧在遮罩后面完成完整画面渲染（含首次资源/着色器提交），
+	# 再撤遮罩，避免“进得去”后第一帧才卡一下。
+	get_viewport().disable_3d = false
+	await get_tree().process_frame
+	if _load_cancelled or not is_inside_tree():
+		return
 	_set_progress(1.0)
 	_loading.visible = false
-	_cars_meta = metas
-	_spawn_hud(true)
+	if trace:
+		print("[drive] load trace end: since_session=%.1fms" % [
+				float(Time.get_ticks_usec() - session_started) / 1000.0])
 	_update_hint()
 	print("[drive] ready car=%s track=%s layout=%s vehicles=%d opponents=%d"
 			% [_car_name, _track_name, _track_layout, _world.vehicle_count(), _opponents.size()])
+
+
+## 当前扩展是否提供分帧车辆视觉 API（旧扩展退回同步 `spawn_vehicle*`）。
+func _world_supports_staged_vehicles() -> bool:
+	return _world != null and _world.has_method("spawn_vehicle_on_grid_staged") \
+			and _world.has_method("spawn_vehicle_staged") \
+			and _world.has_method("step_vehicle_visuals") \
+			and _world.has_method("vehicle_visuals_progress")
+
+
+## 逐帧完成所有车辆（玩家 + 对手）的视觉构建：每帧最多 8 ms 预算、每次 4 个 KN5
+## 节点；进度条从 0.62 推进到 0.97。取消时直接返回（场景即将销毁）。
+func _finish_vehicle_visuals() -> void:
+	var frame_budget_usec := _load_frame_budget_usec()
+	var base := 0.62 + 0.02 * float(_opponents.size())
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	var calls := 0
+	var max_step_usec := 0
+	while true:
+		if _load_cancelled or not is_inside_tree():
+			_load_cancelled = true
+			return
+		var frame_start := Time.get_ticks_usec()
+		var done := false
+		while not done:
+			var step_started := Time.get_ticks_usec()
+			done = _world.step_vehicle_visuals(TRACK_LOAD_STEP_TASKS)
+			var step_usec := Time.get_ticks_usec() - step_started
+			calls += 1
+			if step_usec > max_step_usec:
+				max_step_usec = step_usec
+			if _load_cancelled:
+				break
+			if Time.get_ticks_usec() - frame_start >= frame_budget_usec:
+				break
+		_set_progress(base + (0.97 - base) * float(_world.vehicle_visuals_progress()))
+		if _load_cancelled:
+			return
+		if done:
+			break
+		await get_tree().process_frame
+	if trace:
+		print("[drive] load trace vehicle steps: calls=%d max_step=%.1fms" % [
+				calls, float(max_step_usec) / 1000.0])
+
+
+## 加载赛道：物理与 AI 线先就绪，赛道视觉模型用 Rust 的分帧构建器逐帧补齐。
+## 旧版扩展没有分帧 API 时退回一次性 `load_track`（行为不变）。
+## 返回 `false` 只表示赛道确实加载失败；被取消时同时置 `_load_cancelled`。
+func _load_track_staged(path: String, layout: String) -> bool:
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	if not _world.has_method("load_track_physics") \
+			or not _world.has_method("start_track_visual") \
+			or not _world.has_method("step_track_visual"):
+		return _world.load_track(path, layout)
+	# 第一步：解析 / Jolt 世界 / AI 线（仍然同步，但已是"可进入"的最小集）。
+	var physics_start := Time.get_ticks_usec()
+	if not _world.load_track_physics(path, layout):
+		return false
+	var physics_usec := Time.get_ticks_usec() - physics_start
+	if _load_cancelled:
+		return false
+	if not _world.start_track_visual():
+		return true
+	var visual_start := Time.get_ticks_usec()
+	var visual_calls := 0
+	var max_step_usec := 0
+	var frame_budget_usec := _load_frame_budget_usec()
+	while true:
+		if _load_cancelled or not is_inside_tree():
+			_world.cancel_track_visual()
+			_load_cancelled = true
+			return false
+		var frame_start := Time.get_ticks_usec()
+		var done := false
+		# 每帧最多花 TRACK_LOAD_FRAME_BUDGET_MSEC 推进视觉构建，然后让出主线程。
+		while not done:
+			var step_start := Time.get_ticks_usec()
+			done = _world.step_track_visual(TRACK_LOAD_STEP_TASKS)
+			var step_usec := Time.get_ticks_usec() - step_start
+			visual_calls += 1
+			if step_usec > max_step_usec:
+				max_step_usec = step_usec
+			if _load_cancelled:
+				break
+			if Time.get_ticks_usec() - frame_start >= frame_budget_usec:
+				break
+		_set_progress(0.06 + 0.39 * float(_world.track_visual_progress()))
+		if _load_cancelled:
+			_world.cancel_track_visual()
+			return false
+		if done:
+			break
+		await get_tree().process_frame
+	if trace:
+		print("[drive] load trace: physics=%.1fms visual=%.1fms steps=%d max_step=%.1fms" % [
+				float(physics_usec) / 1000.0,
+				float(Time.get_ticks_usec() - visual_start) / 1000.0,
+				visual_calls,
+				float(max_step_usec) / 1000.0])
+	return true
+
+
+## 取消进行中的分帧加载（加载页返回 / 场景退出时）：视觉容器的半成品立即撤掉。
+func _cancel_pending_load() -> void:
+	_load_cancelled = true
+	if _world != null and is_instance_valid(_world) \
+			and _world.has_method("cancel_track_visual"):
+		_world.cancel_track_visual()
 
 
 ## 创建/替换 HUD。`restart_countdown = false` 用于切换风格：不重置比赛节奏。
@@ -560,7 +792,8 @@ func _show_loading(text: String, progress: float) -> void:
 	_loading.visible = true
 	_loading_label.text = text
 	_loading_bar.value = clampf(progress, 0.0, 1.0) * 100.0
-	_loading_back_button.visible = false
+	# 加载中也能点「返回大厅」取消：分帧后主线程每帧都会让出，按钮能收到输入。
+	_loading_back_button.visible = true
 
 
 func _set_progress(value: float) -> void:

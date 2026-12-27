@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use godot::classes::{Node, Node3D, Resource};
@@ -228,6 +229,30 @@ impl AcCar {
         }
     }
 
+    /// 取车模的共享资源（解析结果 + 贴图/材质缓存），给分帧实例化用。
+    ///
+    /// `WorldBody` 先拿资源，再用 `vettura_godot_kn5::builder::Build` 逐帧建节点；
+    /// 与 [`instantiate`](Self::instantiate) 共用同一份按路径/涂装缓存。
+    pub(crate) fn acquire_model_resources(
+        &mut self,
+    ) -> Option<Rc<vettura_godot_kn5::cache::FileResources>> {
+        let path = self.car.as_ref().and_then(CarFolder::main_model_path)?;
+        let livery_dir = self.resolved_livery_dir();
+
+        // 与 `Kn5File` 共用同一份按文件路径的缓存：同一台车被多个对象引用时
+        // 只解析一次、每张贴图只解码一次。涂装作为缓存键的一部分，换涂装会
+        // 重新解覆盖贴图（原厂缓存仍然保留，切回去不用再解码）。
+        vettura_godot_kn5::cache::acquire_with_livery(&path, livery_dir.as_deref(), || {
+            match vettura_kn5::Kn5::parse_owned(std::fs::read(&path).ok()?) {
+                Ok(model) => Some(Arc::new(model)),
+                Err(err) => {
+                    godot_error!("AC car model load failed for '{}': {}", path.display(), err);
+                    None
+                }
+            }
+        })
+    }
+
     /// 把车模实例化到 `parent` 下，返回根节点。
     ///
     /// 找不到主模型时返回 `null` 并打印错误。
@@ -243,27 +268,11 @@ impl AcCar {
         mut parent: Gd<Node>,
         skip_hidden: bool,
     ) -> Option<Gd<Node3D>> {
-        let path = self.car.as_ref().and_then(CarFolder::main_model_path)?;
-        let livery_dir = self.resolved_livery_dir();
-
-        // 与 `Kn5File` 共用同一份按文件路径的缓存：同一台车被多个对象引用时
-        // 只解析一次、每张贴图只解码一次。涂装作为缓存键的一部分，换涂装会
-        // 重新解覆盖贴图（原厂缓存仍然保留，切回去不用再解码）。
-        let resources =
-            vettura_godot_kn5::cache::acquire_with_livery(&path, livery_dir.as_deref(), || {
-                match vettura_kn5::Kn5::parse_owned(std::fs::read(&path).ok()?) {
-                    Ok(model) => Some(Arc::new(model)),
-                    Err(err) => {
-                        godot_error!("AC car model load failed for '{}': {}", path.display(), err);
-                        None
-                    }
-                }
-            })?;
-
+        let resources = self.acquire_model_resources()?;
         let options = SceneOptions { skip_hidden };
         let root = vettura_godot_kn5::scene::instantiate(&resources, &mut parent, None, options);
         if root.is_none() {
-            godot_error!("AC car model produced no nodes: {}", path.display());
+            godot_error!("AC car model produced no nodes");
         }
         root
     }

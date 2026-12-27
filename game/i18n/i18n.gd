@@ -95,6 +95,8 @@ const EN := {
 	"车辆：（未加载）\n车库：（未加载）": "Car: (not loaded)\nGarage: (not loaded)",
 	"正在准备车库…": "Preparing garage…",
 	"正在准备赛道…": "Preparing track…",
+	"正在准备音频…": "Preparing audio…",
+	"正在准备界面…": "Preparing interface…",
 	"正在加载车库…": "Loading garage…",
 	"正在加载车辆…": "Loading car…",
 	"正在加载车库：%s": "Loading garage: %s",
