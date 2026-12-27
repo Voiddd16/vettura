@@ -8,6 +8,15 @@ on:
         description: "Ignore archive/build caches"
         type: boolean
         default: false
+  pull_request:
+    paths:
+      - "scripts/tools/fetch.py"
+      - "scripts/audio/fetch_fmod.py"
+      - "scripts/audio/fmod.lock.json"
+      - "scripts/audio/prepare_fmod_addon.py"
+      - "scripts/audio/fmod_overlay/**"
+      - "scripts/tests/**"
+      - ".github/workflows/prepare-fmod.yml"
   push:
     branches: [main]
     paths:
@@ -21,6 +30,8 @@ on:
 jobs:
   prepare:
     name: ${{ matrix.name }}
+    # PR 只接受本仓库分支（需要 FMOD Secrets）；fork PR 不能读取 Secrets。
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
