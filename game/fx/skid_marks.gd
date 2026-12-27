@@ -1,7 +1,7 @@
 extends Node3D
 ## 滑痕：轮胎在路面上留下的黑带。
 ##
-## 参考 AC 的 `SkidMarkBuffer`（`docs/rustyac-code-borrow.md` 第 6 条）：
+## 参考 AC 的 `SkidMarkBuffer`（`docs/references/rustyac-code-snippets.md` 第 6 条）：
 ## - 每轮一条环形缓冲，每段两个三角形；
 ## - 离地 **0.02 m**，贴图 UV 每段步进 0.2（1 m 一循环）；
 ## - 只有滑移超过阈值才落段，alpha 随滑移强度上升。

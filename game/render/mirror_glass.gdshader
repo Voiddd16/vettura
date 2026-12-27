@@ -1,6 +1,6 @@
 // 后视镜玻璃：把 `CarMirror` 渲的后视画面贴到车模的镜面网格上。
 //
-// AC 的做法（`MirrorTextureRenderer`，见 docs/rustyac-code-borrow.md）是**全游戏一张**
+// AC 的做法（`MirrorTextureRenderer`，见 docs/references/rustyac-code-snippets.md）是**全游戏一张**
 // 4:1 的纹理（宽 = `[MIRROR] SIZE`，高 = 宽/4），在画主画面之前渲、隐藏本车、
 // 不带阴影。镜面玻璃只是把这张纹理按 UV 贴上去，所以同一张纹理能同时喂左右镜、
 // 座舱镜和车外镜。

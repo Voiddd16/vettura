@@ -2,7 +2,7 @@
  * @file chrono_probe.cpp —— 诊断探针：把 spec 变成 Chrono 车辆后逐步打印
  * 车身/轮心位置与轮胎力，用来定位「接地」「轮位」类问题。链接真实 Chrono。
  *
- * 编译方式见 docs/build.md §8.3（用 Chrono 的 compile_commands.json 取 include）。
+ * 编译方式见 docs/build/build-guide.md §8.3（用 Chrono 的 compile_commands.json 取 include）。
  */
 
 #include "chrono_vehicle/ChVehicleDataPath.h"

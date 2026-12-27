@@ -23,4 +23,4 @@ cargo run --manifest-path tools/acd-inspect/Cargo.toml -- data.acd --key <key> -
 **注意**：ACD key 由车目录名推导——车目录**改名后 key 就错了**，
 解不开时先确认目录名与 AC 原版一致。
 
-格式细节见 [`docs/ac-data.md`](../../docs/ac-data.md)。
+格式细节见 [`docs/acdata/ac-data.md`](../../docs/acdata/ac-data.md)。

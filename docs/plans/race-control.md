@@ -320,7 +320,7 @@ pub struct RaceView {
 ### 5.1 文件示例（`rulesets/f1-2026.toml`）
 
 按**事件**组织：一个 `[event.<id>]` 块 = 事件（detect）→ 分级（stage.when）→ 结果（stage.then），块名即 id。
-完整字段表见 [`race-control/RULESET.md`](../race-control/RULESET.md) §4。
+完整字段表见 [`race-control/RULESET.md`](../../race-control/RULESET.md) §4。
 
 ```toml
 schema = 1
@@ -594,7 +594,7 @@ impl RuleSet { pub fn digest(&self) -> u64; }
 
 > **已落地（2026-12-03）**：`RuleSet` schema v1、`validate()`（一次报全部问题、带字段路径）、
 > `digest()`、`migrate`（v0 → v1）、三份内置预设、往返与摘要测试，规范见
-> [`race-control/RULESET.md`](../race-control/RULESET.md)。**剩余**：`RaceControl::new(rules, session)`
+> [`race-control/RULESET.md`](../../race-control/RULESET.md)。**剩余**：`RaceControl::new(rules, session)`
 > 接线、`ext/sim` 的 `set_ruleset_toml` / `ruleset_info`、设置项 `[race] ruleset`。
 
 - `RuleSet` serde 结构 + `validate()`（错误带字段路径）+ `digest()`；

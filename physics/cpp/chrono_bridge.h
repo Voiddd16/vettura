@@ -16,7 +16,7 @@
  * ## Cross-compiler determinism rules
  *
  * These are not style preferences — violating any of them makes results
- * differ between clang / gcc / MSVC. See `docs/build.md` §8 for the exact
+ * differ between clang / gcc / MSVC. See `docs/build/build-guide.md` §8 for the exact
  * compiler flags that enforce them.
  *
  * 1.  **POD only, fixed-width.** `double` and `int32_t` exclusively. Never
@@ -35,7 +35,7 @@
  *     is built by its own CMake and `FindSIMD` appends `-march=native`, so the
  *     bit-exact guarantee is scoped to "same machine, different compilers";
  *     cross-machine replay additionally needs a baseline ISA (see
- *     `docs/build.md` §8.2).
+ *     `docs/build/build-guide.md` §8.2).
  *
  * ## Units and frames
  *

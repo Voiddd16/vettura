@@ -19,7 +19,9 @@
 
 `tracing` 的全局 dispatcher 按 dylib 独立，所以**每个扩展**都在
 `InitStage::Scene` 调 `logging::init_for("<扩展名>")`，各装一份 subscriber，写
-同一个 `user://log.cfg` 指定的文件（O_APPEND）。`VetturaLogger` 只管理 sim 那份。
+同一个 `user://log.cfg` 指定的文件（O_APPEND）。即 5 个扩展中只有
+kn5 / sim / audio / render 四个装 subscriber（4/5），`ext/controls` 不装。
+`VetturaLogger` 只管理 sim 那份。
 
 ## 验证
 

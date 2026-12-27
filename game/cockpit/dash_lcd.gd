@@ -1,6 +1,6 @@
 extends RefCounted
 ## 把读数直接画进车模原生 LCD 贴图（`cockpit_LCD` / `cockpit_buttons.dds`）。
-## 不做独立屏幕：`docs/roadmap.md` §12 的数码屏在保时捷车模上是 `cockpit_LCD` 四边形 +
+## 不做独立屏幕：`docs/roadmap/project-roadmap.md` §12 的数码屏在保时捷车模上是 `cockpit_LCD` 四边形 +
 ## 烘焙 DDS，`79`、`0.4`、`MAP 1` 就是原生字体。另造 Quad 贴七段数码管会浮在屏幕上方、
 ## 字体不对；改为改写原生贴图，数字与框线标签共用同一套无衬线白字。
 ## 贴图 1024×1024 DXT5，运行时 `decompress()` 成可写 Image，读数变化时重画数字小矩形再
@@ -10,7 +10,7 @@ extends RefCounted
 ## 贴图像素坐标。屏幕数字是三块**居中的白字格**（原生 `0.00` / `79` / `0.4`
 ## 就在这三行），格子 x=240..294、每行高约 40。数字高度 24、宽约 14 的窄体。
 ## 每个区域 `{key: telemetry 键, rect: [x, y, w, h], digits: 位数}`。
-## 坐标来自 `cockpit_buttons.dds` 的像素标定（见 `docs/roadmap.md` §12）。
+## 坐标来自 `cockpit_buttons.dds` 的像素标定（见 `docs/roadmap/project-roadmap.md` §12）。
 const FIELDS := [
 	{"key": "speed_kmh", "rect": [240, 126, 54, 28], "digits": 3},    # 原 0.00（Oil temp 行）
 	{"key": "gear", "rect": [240, 176, 54, 28], "digits": 2},          # 原 79（Water temp 行）

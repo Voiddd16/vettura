@@ -3,7 +3,7 @@ extends Node
 ## `print` 只到 stdout，关包即丢，志愿者报障拿不到页面上下文；分通道后（core / load /
 ## race / ui / audio）各有独立级别与保留策略，大厅可以啰嗦、比赛只留关键事件。
 ##
-## 使用约定（详见 `docs/logging.md`「插桩约定」）：
+## 使用约定（详见 `docs/logging/logging-module-overview.md`「插桩约定」）：
 ## - `warn` / `error` 同时调 `push_warning` / `push_error`，编辑器照旧可见，只是多落一份到文件，可放心替换；
 ## - 只在「志愿者报障时你会想知道」的事件上调用；临时调试输出继续用 `print`；
 ## - `*_smoke.gd` 与 `probes/` 里的 `print` / `push_error` 是输出契约，不要换成这里——冒烟/探针靠 stdout 判成败。

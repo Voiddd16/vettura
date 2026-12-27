@@ -7,7 +7,7 @@ Rust 扩展已经拆到 `ext/`（每个 crate 一个独立 `.gdextension`）：
 | --- | --- | --- |
 | `vettura-ext-kn5` | [`ext/kn5/`](../ext/kn5/) | `Kn5File`、`Kn5SceneBuilder` |
 | `vettura-ext-sim` | [`ext/sim/`](../ext/sim/) | `AcCar`、`VehicleBody`、`WorldBody`、`VetturaLogger` |
-| `vettura-ext-audio` | [`ext/audio/`](../ext/audio/) | `FmodSystem` |
+| `addons/fmod` | [`addons/fmod/`](../addons/fmod/) | `FmodServer` / `FmodEvent`（fmod-gdextension 插件） |
 | `vettura-ext-render` | [`ext/render/`](../ext/render/) | `AcVisualCompat` |
 
 构建：`python3 scripts/build.py host`（或逐个 `cargo build --manifest-path ext/*/Cargo.toml`）。
@@ -19,7 +19,7 @@ Rust 扩展已经拆到 `ext/`（每个 crate 一个独立 `.gdextension`）：
 | `baseline.tscn` | 真实赛道 + 真实车 20 s（需 `mods/`） |
 | `kn5_probe.tscn` | 三台真实 mod 车实例化：节点/网格/材质/挂点统计 |
 | `fmod_probe.tscn` | FMOD bank 播放（需 `--features fmod`） |
-| `ai_lap.tscn` | AI 遥控整圈：赛道 → AI → 物理 → 计时 → 遥测；窗口模式下支持 `chase`/`cockpit`/`hood`/`bumper`/`wheel`/`drone`/`tcam`/`orbit` 八种录制视角，`AI_LAP_LIVERY="#80 Rexy"` 可指定涂装，并经 `FmodSystem` 播放车模引擎声（`AI_LAP_AUDIO=0` 可关） |
+| `ai_lap.tscn` | AI 遥控整圈：赛道 → AI → 物理 → 计时 → 遥测；窗口模式下支持 `chase`/`cockpit`/`hood`/`bumper`/`wheel`/`drone`/`tcam`/`orbit` 八种录制视角，`AI_LAP_LIVERY="#80 Rexy"` 可指定涂装，并经 `FmodAudio`（fmod-gdextension，Godot Audio Bus + On Demand）播放车模引擎声（`AI_LAP_AUDIO=0` 可关）；MovieWriter 直录的 AVI 自带 PCM 音轨 |
 | `load_probe.tscn` | 解析 / 冷实例化 / 缓存命中 / 分帧加载分段计时 |
 | `desktop_probe.tscn` | 桌面窗口两阶段视觉验收：`game/main.tscn` 四视角截图 + 真实赛道追逐/AI 行驶截图 |
 | `upscaler_shots.tscn` | 上采样视觉验收：真车 + 真赛道跑 AI，按 `SHOT_VIEWS` 截 PNG，并打印 `DisplayPipeline` 的 requested/active/scale/MSAA |

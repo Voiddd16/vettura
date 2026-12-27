@@ -1,6 +1,6 @@
 # 赛规配置规范（RuleSet Schema v1）
 
-> 第一次写赛规包？先看 [`docs/ruleset-bundle.md`](../docs/ruleset-bundle.md)
+> 第一次写赛规包？先看 [`docs/rules/ruleset-bundle-guide.md`](../docs/rules/ruleset-bundle-guide.md)
 > （从空文件夹到进游戏能跑的教程），本文是字段参考与求值语义。
 
 本文件是 `race-control/src/ruleset/mod.rs` 的**镜像**：结构体是唯一事实来源，这里是给人看的参考

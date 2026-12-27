@@ -1,7 +1,7 @@
 extends Node3D
 ## 后视镜：一张 4:1 的离屏纹理 + 车模镜面网格材质替换。
 ##
-## 参考 AC 的 `MirrorTextureRenderer`（`docs/rustyac-code-borrow.md` 第 2 条）：
+## 参考 AC 的 `MirrorTextureRenderer`（`docs/references/rustyac-code-snippets.md` 第 2 条）：
 ## - 宽 = `[MIRROR] SIZE`（兜底 384），**高 = 宽 / 4**；
 ## - 在画主画面之前渲、隐藏本车、不带阴影；
 ## - `hq` 打开时用 MSAA + 更远 far plane（AC 是 800 m）；

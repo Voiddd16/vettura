@@ -1,6 +1,6 @@
 //! `CarFolder::main_model_path` selection rules, against synthetic folders.
 //!
-//! Rules under test (see `docs/kn5-format.md` / AcTools `GetMainCarFilename`):
+//! Rules under test (see `docs/kn5/kn5-format-spec.md` / AcTools `GetMainCarFilename`):
 //! 1. `data/lods.ini` `[LOD_HR] FILE` / `[LOD_0] FILE` wins when it points at an
 //!    existing `*.kn5`;
 //! 2. otherwise the largest `.kn5` directly inside the car folder wins;

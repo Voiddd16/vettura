@@ -9,7 +9,7 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 | 场景 | 作用 |
 | --- | --- |
 | `lobby.tscn` | **`project.godot` 主场景**：可替换的车库（track）模组 + 当前车辆 + 慢速环绕镜头；选择车辆/赛道/车库，开始驾驶 |
-| `drive.tscn` | 单人比赛：WorldBody 加载真实赛道 + 车辆 + AI 对手，GT7 风格 HUD（仪表/排行榜/MFD/小地图/超车弹窗/倒计时），三种视角、触屏/手柄/体感、暂停设置、天气/FX、可选 FMOD 引擎声 |
+| `drive.tscn` | 单人比赛：WorldBody 加载真实赛道 + 车辆 + AI 对手，HUD 由 `HudManager` 按所选风格渲染（默认 GT7：仪表/排行榜/MFD/小地图/超车弹窗/倒计时；手机小屏走紧凑信息板，见 [`hud/README.md`](hud/README.md)），多种视角、触屏/手柄/体感、暂停设置、天气/FX、FMOD 引擎声 |
 | `track_picker.tscn` | 赛道选择：列出 `models_*.ini` 布局，显示 AI 线 / 维修区 / 布局预览 |
 | `main.tscn` | 车辆浮空预览/展厅：触摸油门刹车、四视角、HUD、车模导入 |
 | `garage.tscn` | 车模库（车辆库）：列出 `mods/`，导入到 `<模组根>/mods/imported_cars/`，支持选择/重命名/删除/搜索；**右侧一列是这台车的涂装**（选车即列出 `skins/`，带预览图，选中当场落盘） |
@@ -21,7 +21,7 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 
 | 脚本 | 作用 |
 | --- | --- |
-| `game_settings.gd` | autoload `GameSettings`：读写 `user://settings.cfg`，应用音量/窗口模式（窗口/全屏/无边框）/VSync/3D 分辨率/上采样/VRS/动态目标帧率，发 `changed` 信号 |
+| `game_settings.gd` | autoload `GameSettings`：读写 `user://settings.cfg`，应用音量/窗口模式（窗口/全屏/无边框）/VSync/画面色彩（亮度/对比度/饱和度）/3D 分辨率/上采样/VRS/动态目标帧率，发 `changed` 信号 |
 | `render/display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测、动态分辨率、VRS/XR；设置「画面」页的显示选项都走它 |
 | `i18n/i18n.gd` | autoload `I18n`：zh_CN / en 双语，中文原文作为 key；静态 `.tscn` 靠 `auto_translate`，动态文本用 `I18n.t()` |
 | `input/game_input.gd` | autoload `GameInput`：菜单导航与键位绑定（运行时注册 `game_*` 动作、可重绑 `user://controls.cfg`（v3：按动作记「玩家改过没有」，没改过的跟随当前默认）、返回栈 `push_nav_handler()`）＋陀螺仪传感器采样 |
@@ -30,7 +30,7 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 | `mod_library.gd` | autoload `ModLibrary`：递归扫描 mods 目录（含 `ModRoots.mods_dir()`），自动分类为车辆 / 赛道 / 车库，提供列表、计数与预览图 |
 | `garage_mod.gd` | 车库目录校验、单 KN5 / `models*.ini` 加载计划、展示名与预览图路径、AC→Godot 放置帧转换 |
 | `safe_area.gd` | 把刘海/挖孔/系统栏安全区换算成 `MarginContainer` 边距 |
-| `hud/` | 可切换的 HUD：注册表 + `HudManager` + `styles/gt7`、`styles/classic`；构建期用 `--hud` 筛选，游戏内设置或 F1 切换。详见 [`hud/README.md`](hud/README.md) |
+| `hud/` | 可切换的 HUD：注册表 + `HudManager` + 16 种风格（`gt7`、`classic` 以及 14 个遥测家族风格）；构建期用 `--hud` 筛选，游戏内设置或 F1 切换；手机小屏布局见同目录 README。详见 [`hud/README.md`](hud/README.md) |
 
 ## 输入与导航
 
@@ -42,11 +42,28 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
   `双按钮`（默认，左右下角两个圆按钮，按住生效，屏幕其余区域留给滑杆/视角）与
   `半屏`（左右半区整块可点，目标大但会吃掉整屏触摸）；底部转向滑杆在按钮风格下
   自动收窄让位。两种布局都只往 `InputHub` 写值，手感由 `vettura-controls` 决定；
-- 倾斜转向（移动端 / 带体感手柄）：重力方向 → 横向倾角 → 舵量，四项可调参数
-  「响应速度 / 灵敏度 / 死区 / 上限（对应 AC 的饱和度）」在设置 →「输入」→
-  「陀螺仪 / 体感」，旁边有实时舵量预览；另有「体感视角」（转头看侧后方）
-  独立开关、反转与校准。参数存 `settings.cfg` 的 `[input] gyro_steer_*`，
-  老配置文件自动补默认值；
+- 体感输入（移动端 / 带体感手柄）：
+  - **四选一模式**：`关 / 转向 / 视角 / 叠加（转向+视角）`，由 `GameInput.set_gyro_mode()`
+    单一入口控制；老配置的两个 bool（`gyro_steer_enabled` / `gyro_look_enabled`）
+    自动迁移为模式（都假=关，只转=转向，只看=视角，都真=叠加）；**默认「转向」**
+    （转向联动视角默认 50% 开着，不能再默认叠加自由视角）；旧配置里
+    视角/叠加与转向联动同时开时，保留转向联动、把模式降为转向/关；
+  - **倾斜转向**：重力方向 → 横向倾角 → 舵量，四项可调参数
+    「响应速度 / 灵敏度 / 死区 / 上限（对应 AC 的饱和度）」在设置 →「输入」→
+    「陀螺仪 / 体感」，旁边有实时舵量预览；参数存 `settings.cfg` 的
+    `[input] gyro_steer_*`，老配置文件自动补默认值；
+  - **体感视角**：转头看侧后方，带反转与校准；`gyro_sensitivity` 只管视角，
+    转向的四项参数另算；车后视角下是**绕车身轴公转**（相机绕车转、车留在画面
+    同一位置），座舱/前机盖下是眼位原地转头；
+  - **转向联动视角（看弯心）**：相机 yaw 跟随转向/倾斜输入（仅座舱视角），
+    强度可调（0 = 关，默认 50%）。只消费最终生效的 `_steer`（含倾斜转向的死区/
+    灵敏度/平滑），外加 **10% 中心死区 + smoothstep 柔化 + 慢一阶低通**（建立 2/s、
+    回中 3/s）；不再混入原始未滤波的 `GameInput.tilt`。
+    **与手动/体感自由视角互斥**：配置层开启体感视角（`look`/`both`）会自动把
+    转向联动强度归零，调高转向联动又会把模式降为 `steer`（`look` 则降为 `off`）；
+    运行时座舱内一旦开启转向联动，鼠标拖动/右摇杆/体感自由视角输入全部不接收
+    （`_look_offset` 清零），不会两套偏航相加。车后/前机盖仍可自由环视；
+  - **自动回中**：无角速度持续一段时间或松手后 `_look_offset` 平滑回零；
   **Android 必须在 `project.godot` 的 `[input_devices]` 里打开
   `sensors/enable_gravity` 与 `sensors/enable_gyroscope`**（Godot 4.4 起默认关闭，
   关闭时读传感器只有零向量且不报错）；`GameInput.gyro_available` 走
@@ -58,6 +75,11 @@ KN5/ACD 解析、赛道装配与物理都在 Rust crate 里。
 - 全屏自动分辨率：3D 在 35%~100% 之间按帧率调整，macOS 用 MetalFX Spatial、
   其他 Forward+ 平台用 FSR1 上采样；UI/后处理保持原生分辨率。设置 → 画面
   可关闭自动分辨率，改用「3D 分辨率」滑杆固定比例。
+- 画面色彩：设置 → 画面可调亮度（50%~200%）、对比度（70%~150%）、饱和度
+  （0%~200%），默认 100%。`RenderFX.apply_environment_adjustment()` 把用户倍率
+  叠在天气/雨/ExtraFX 基准上写进 3D `Environment.adjustment_*`，即时生效、只影响
+  3D 画面（不动 HUD/菜单文字），配置落盘 `[video] brightness/contrast/saturation`；
+  驾驶页车后自由视角的安全角度为 ±0.35 rad 偏航、+0.30 / -0.12 rad 俯仰。
 
 ## mods 目录
 
@@ -204,6 +226,6 @@ VETTURA_HUD_MOBILE=0 VETTURA_FORCE_TOUCH=1 godot --path . res://game/drive.tscn 
 
 ## 相关文档
 
-- [`docs/godot.md`](../docs/godot.md)：Godot 集成、场景与冒烟
-- [`docs/architecture.md`](../docs/architecture.md)：crate 边界与数据流
+- [`docs/godot/godot-integration.md`](../docs/godot/godot-integration.md)：Godot 集成、场景与冒烟
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)：crate 边界与数据流
 - [`README.md`](../README.md)：运行方式与本地 `mods/` 结构

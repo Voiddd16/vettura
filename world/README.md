@@ -56,5 +56,5 @@ cargo bench --manifest-path world/Cargo.toml --bench step                    # �
 
 ## 相关文档
 
-- [`docs/physics.md`](../docs/physics.md)：世界与表面模型细节
-- [`docs/architecture.md`](../docs/architecture.md)「数据流 → 加载一条 AC 赛道」
+- [`docs/physics/physics-overview.md`](../docs/physics/physics-overview.md)：世界与表面模型细节
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)「数据流 → 加载一条 AC 赛道」
