@@ -15,6 +15,8 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -251,8 +253,8 @@ def stamp_path() -> Path:
     return ADDON / ".ready.json"
 
 
-def is_ready(plat: str) -> tuple[bool, str]:
-    path = stamp_path()
+def _check_stamp(directory: Path, plat: str) -> tuple[bool, str]:
+    path = directory / ".ready.json"
     if not path.is_file():
         return False, f"缺少就绪戳 {path}"
     try:
@@ -266,6 +268,61 @@ def is_ready(plat: str) -> tuple[bool, str]:
     if plat not in stamp.get("platforms", []):
         return False, f"未准备平台 {plat}"
     return True, "就绪"
+
+
+
+def fetch_from_github(plat: str, run_id: str) -> None:
+    """不读取本地 FMOD 凭证：下载 Actions 用仓库 Secret 生成的插件制品。"""
+    repo = os.environ.get("GITHUB_REPOSITORY", "Voiddd16/vettura")
+    gh = shutil.which("gh")
+    if not gh:
+        raise FetchError("--from-github 需要安装并登录 GitHub CLI（gh auth login）")
+    if run_id == "latest":
+        listed = subprocess.run(
+            [gh, "run", "list", "--repo", repo, "--workflow", "prepare-fmod.yml",
+             "--branch", "main", "--status", "success", "--limit", "1", "--json", "databaseId"],
+            capture_output=True, text=True)
+        if listed.returncode != 0:
+            raise FetchError(f"查询最新成功 Actions run 失败：{listed.stderr.strip()}")
+        runs = json.loads(listed.stdout or "[]")
+        if not runs:
+            raise FetchError("main 上还没有成功的 prepare-fmod Actions run")
+        run_id = str(runs[0]["databaseId"])
+    log("INFO", f"从 GitHub Actions run {run_id} 下载 fmod-addon-{plat}（无需本地 FMOD 凭证）")
+    listed = subprocess.run([gh, "api", f"repos/{repo}/actions/runs/{run_id}/artifacts"],
+                            capture_output=True, text=True)
+    if listed.returncode != 0:
+        raise FetchError(f"查询 Actions 制品失败：{listed.stderr.strip()[-600:]}")
+    artifacts = json.loads(listed.stdout or "{}").get("artifacts", [])
+    wanted = next((a for a in artifacts if a.get("name") == f"fmod-addon-{plat}"), None)
+    if not wanted or wanted.get("expired"):
+        raise FetchError(f"run {run_id} 中没有可用的 fmod-addon-{plat} 制品")
+    with tempfile.TemporaryDirectory(prefix="fmod-addon-") as temp:
+        root = Path(temp)
+        archive = root / "artifact.zip"
+        with archive.open("wb") as sink:
+            result = subprocess.run(
+                [gh, "api", f"repos/{repo}/actions/artifacts/{wanted['id']}/zip"],
+                stdout=sink, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            raise FetchError(f"下载 Actions 制品失败：{result.stderr.strip()[-600:]}")
+        with zipfile.ZipFile(archive) as handle:
+            handle.extractall(root / "addon")
+        source = root / "addon"
+        if (source / "fmod" / ".ready.json").is_file():
+            source = source / "fmod"
+        ok, reason = _check_stamp(source, plat)
+        if not ok:
+            raise FetchError(f"Actions 制品不可用：{reason}")
+        if ADDON.exists():
+            shutil.rmtree(ADDON)
+        ADDON.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, ADDON)
+    log("OK", f"已安装 GitHub Actions 生成的 addons/fmod（{plat}，run {run_id}）")
+
+
+def is_ready(plat: str) -> tuple[bool, str]:
+    return _check_stamp(ADDON, plat)
 
 
 def write_stamp(platforms: list[str]) -> None:
@@ -282,8 +339,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="要准备的目标平台（默认当前宿主）")
     parser.add_argument("--force", action="store_true", help="强制重新下载官方归档并重建")
     parser.add_argument("--check", action="store_true", help="只检查就绪戳，不构建")
+    parser.add_argument("--from-github", nargs="?", const="latest", metavar="RUN_ID",
+                        help="下载 Actions 用仓库 Secrets 生成的制品（默认 main 最近成功 run，或指定 RUN_ID）")
     args = parser.parse_args(argv)
     try:
+        if args.from_github:
+            fetch_from_github(args.platform, args.from_github)
+            return 0
         if args.check:
             ok, reason = is_ready(args.platform)
             log("OK" if ok else "ERROR", reason if ok else f"{reason}；请运行 python3 scripts/prepare_fmod_addon.py")

@@ -36,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-15-intel
             platform: macos
             name: macOS universal
           - os: ubuntu-24.04
@@ -83,4 +83,5 @@ jobs:
         with:
           name: fmod-addon-${{ matrix.platform }}
           path: addons/fmod
+          include-hidden-files: true
           retention-days: 1
