@@ -16,6 +16,7 @@ mod weather;
 pub use groove::{DEFAULT_GROOVE_CELL_M, GrooveDef, GrooveMap, GrooveSettings, parse_groove_ini};
 pub use racing_line::{
     RacingLineConfig, SpeedModel, estimate_lap_time, optimize, optimize_if_faster,
+    optimize_min_time,
 };
 pub use section::TrackSection;
 pub use spline::{
