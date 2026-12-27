@@ -8,7 +8,8 @@
     python3 scripts/engine_patch.py --source ~/src/godot --apply
 
 `series` 文件每行一个补丁文件名（相对 `engine/patches/<version>/`），空行和
-`#` 注释忽略。默认 `--version 4.7`，与 `project.godot` 的引擎版本保持一致。
+`#` 注释忽略。默认 `--version 4.7` 对应仓库现有的 `engine/patches/4.7` 补丁序列；
+工程当前为 Godot 4.8，该补丁序列待 rebase 到 4.8 后再切到新版本目录。
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ def main() -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--version", default="4.7", help="补丁目录版本（默认 4.7）")
+    parser.add_argument("--version", default="4.7", help="补丁目录版本（默认 4.7，对应现有 patches/4.7 序列；工程当前 4.8，待 rebase）")
     parser.add_argument("--source", type=Path, help="Godot 源码目录")
     parser.add_argument("--list", action="store_true", help="只列出 series 内容")
     action = parser.add_mutually_exclusive_group()

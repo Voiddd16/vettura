@@ -1,6 +1,6 @@
 {
   "api": 1,
-  "target_engine": "4.7",
+  "target_engine": "4.8",
   "detection": {
     "viewport_constant": "SCALING_3D_MODE_FSR3_1",
     "os_feature": "vettura_fsr3_1",

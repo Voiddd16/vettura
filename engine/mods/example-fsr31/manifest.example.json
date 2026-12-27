@@ -6,7 +6,7 @@
   "enabled": false,
   "provides": ["upscaler.fsr3_1"],
   "engine": {
-    "min": "4.7",
+    "min": "4.8",
     "patches": ["0001-fsr31.patch"]
   },
   "bridge": {
