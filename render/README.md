@@ -79,17 +79,17 @@ roughness = 0.4
 3. 在 `ConfigInstance::update` 里维护状态（v1 不直接画）；
 4. 加测试：启用、质量门槛、依赖、快照；
 5. 如果需要 `ext_config`，在 `ExtConfigKind` / resolver 里加映射；
-6. 文档补到 [`docs/fx.md`](../docs/fx.md)。
+6. 文档补到 [`docs/fx/fx-architecture.md`](../docs/fx/fx-architecture.md)。
 
 ## 边界
 
-- 不依赖 `godot`；Godot 适配在 `probes/src/visual_compat.rs`；
+- 不依赖 `godot`；Godot 适配在 `ext/render/src/visual_compat.rs`；
 - 不做 `.fx` 解析/执行、不做任意 Lua、不做运行时 shader 注入；
 - 不复制 CSP / AC / 模组资产；只读取用户本地文件；
 - 大文件扫描是诊断工具，不在每帧运行。
 
 ## 相关文档
 
-- [`docs/fx.md`](../docs/fx.md)：FX 子系统架构与扩展流程
-- [`docs/visual-mods.md`](../docs/visual-mods.md)：视觉模组作者/用户指南
-- [`docs/architecture.md`](../docs/architecture.md)：crate 边界
+- [`docs/fx/fx-architecture.md`](../docs/fx/fx-architecture.md)：FX 子系统架构与扩展流程
+- [`docs/visual-mods/visual-mods-compatibility-guide.md`](../docs/visual-mods/visual-mods-compatibility-guide.md)：视觉模组作者/用户指南
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)：crate 边界

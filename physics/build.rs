@@ -3,7 +3,7 @@
 //! 构建流程：
 //!
 //! 1. **定位 Chrono**：`CHRONO_ROOT` 环境变量 > 仓库根的 `third_party/chrono`。
-//! 2. 找到 → 用 CMake 按 docs/build.md §8.2 的严格浮点选项构建
+//! 2. 找到 → 用 CMake 按 docs/build/build-guide.md §8.2 的严格浮点选项构建
 //!    `Chrono::Core` + `Chrono::Vehicle`，再把 `cpp/bridge.cpp` 一起编进去。
 //! 3. 没找到 → 链 `cpp/chrono_bridge_stub.cpp`（同一 ABI 的占位实现，返回
 //!    `VETTURA_CHRONO_ERR_NOT_LINKED`）并打印 warning，调用方回退到 `SimpleBackend`。
@@ -11,7 +11,7 @@
 //! 直接命令行调用本机 `cmake` 和 C++ 编译器，`[build-dependencies]` 保持为空；
 //! 代价是手写命令行（MSVC 路径尚未实现，见文末 TODO）。严格浮点选项必须和
 //! 文档一致：`-ffp-contract=off` + 禁 fast-math + 禁 `-march=native`/`-mfma`，
-//! 并强制 `ENABLE_OPENMP=OFF`（线程数不能改变归约顺序）。见 docs/build.md §8.2。
+//! 并强制 `ENABLE_OPENMP=OFF`（线程数不能改变归约顺序）。见 docs/build/build-guide.md §8.2。
 
 use std::env;
 use std::fs;
@@ -95,7 +95,7 @@ fn detect_cxx() -> String {
     "c++".to_string()
 }
 
-/// docs/build.md §8.2 的严格浮点选项（clang/gcc）。
+/// docs/build/build-guide.md §8.2 的严格浮点选项（clang/gcc）。
 fn strict_cxx_flags() -> Vec<String> {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env.contains("msvc") {

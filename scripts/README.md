@@ -10,7 +10,8 @@
 ```
 scripts/
 ├── build.py  android.py  clean.py  bundle_resources.py      ← 入口（转发 build/）
-├── fetch_fmod.py  pack_fmod.py                             ← 入口（转发 audio/）
+├── android_device_test.py                                  ← 入口（转发 tools/）
+├── fetch.py  fetch_fmod.py  prepare_fmod_addon.py          ← 入口（转发 tools/、audio/）
 ├── fetch_godot.py                                          ← 下载 Godot 给 CI / 无 Godot 的机器
 ├── check_platform_excludes.py  check_platform_refs.py      ← 平台目录裁剪的两条检查
 ├── load_probe.py  capture_telemetry.py  record_ai_lap.py
@@ -25,16 +26,22 @@ scripts/
 │   ├── extensions.py        扩展清单（唯一事实来源，跨簇共用）
 │   ├── hud_build.py         HUD 风格构建选项
 │   └── tui.py               纯标准库终端 UI
-├── audio/     FMOD SDK 与运行期
-│   ├── fetch_fmod.py        拉 SDK / 编译 DSP 插件
-│   └── pack_fmod.py         拷运行期库 / 注入 APK / 重签
+├── audio/     FMOD 官方 SDK 与生成插件
+│   ├── fetch_fmod.py        官方 2.03.16 下载/校验/解压
+│   ├── fmod.lock.json       官方归档 SHA-256 锁
+│   ├── prepare_fmod_addon.py 编译插件并安装到生成的 addons/fmod
+│   └── fmod_overlay/        fmod.gdextension 与项目特化配置
 └── tools/     验证 · 探针 · 录制 · 杂项
     ├── load_probe.py        合成车模加载性能探针
     ├── capture_telemetry.py UDP 遥测抓取
     ├── record_ai_lap.py     单视角快速录制
     ├── run_ai_lap_test.py   AI 整圈测试全流程
     ├── gen_hud_assets.py    生成 HUD 素材
-    └── engine_patch.py      Godot 补丁检查/应用
+    ├── engine_patch.py      Godot 补丁检查/应用
+    ├── device_adb.py        Android 实机 ADB 控制层
+    ├── device_image.py      纯标准库 PNG 解码 / 像素统计 / 基准对比
+    ├── device_checks.py     实机测试用例与交互流程
+    └── android_device_test.py  实机测试 CLI 与报告
 ```
 
 根目录的入口脚本只是 `runpy.run_path` 一层转发，所有命令路径与分簇前完全一致；
@@ -45,45 +52,89 @@ scripts/
 
 命令仍从仓库根执行，**不需要带簇名**：
 
-```bash
-# 首次/更新 SDK（需要 fmod.com 账号）
-python3 scripts/fetch_fmod.py
+> **FMOD 构建**：`addons/fmod` 是生成目录，不入库；先运行
+> `python3 scripts/prepare_fmod_addon.py`（官方 2.03.16 SDK + 固定插件提交）。
+> 通用下载/进度/校验在 `scripts/tools/fetch.py`；官方账号拉取在 `audio/fetch_fmod.py`。
+> 桌面构建前会自动 `--check`，缺失时给出准备命令；`VETTURA_AUTO_PREPARE=1` 才自动调用准备。
+> 旧 `pack_fmod.py` 已删除；Android AAR 自动准备不属于当前范围。
 
-# CI/多平台
-python3 scripts/fetch_fmod.py --all
-
-# Android（arm64-v8a + x86_64，插件用 NDK clang++ 编）
-python3 scripts/fetch_fmod.py --android
-
-# 已下载过，只重新解压 + 重建 runtime 与插件
-python3 scripts/fetch_fmod.py --extract-only
-```
-
-## Android + FMOD
+## Android（Gradle 构建 + 插件 AAR）
 
 ```bash
-python3 scripts/fetch_fmod.py --android   # 首次：拉 Android SDK 到 .cache/fmod/
-python3 scripts/build.py android --fmod  # 两个 ABI 的 libvettura_ext_*.so（链接 fmod）
-python3 scripts/build.py apk --fmod      # 导出 APK → 注入 lib/<abi>/libfmod*.so → 重签
+python3 scripts/build/android.py templates --godot /Applications/Godot.app/Contents/MacOS/Godot
+python3 scripts/build.py apk              # 导出 build/android/Vettura.apk（Gradle 构建）
 ```
 
-- `.cache/fmod/runtime/android/<abi>/` 是运行期库的来源，导出后由
-  `pack_fmod.py` 注入 APK（模板 `extractNativeLibs=false`，必须 Stored + 页对齐）；
-- 注入会改包、原签名失效，脚本用 Godot 导出时的同一把 debug keystore 重签，
-  `adb install -r` 可覆盖安装；
-- 不启用 `--fmod` 时导出链路与以前一致，缺 Android SDK 也不会让 APK 导出失败；
-- 细节与限制见 [`../docs/audio.md`](../docs/audio.md) 的「Android（移动端）」。
+- `export_presets*.cfg` 的 `gradle_build/use_gradle_build=true`；
+  `addons/fmod/libs/android/fmod-{debug,release}.aar` 由 `FmodAndroidExportPlugin.gd` 随包带来，
+  内含 `libGodotFmod`、`fmod.jar`、`libfmod*.so`，无需导出后注入/重签；
+- `--fmod` 仅为旧脚本兼容参数保留、无实际作用；
+- 细节与限制见 [`../docs/audio/audio-integration.md`](../docs/audio/audio-integration.md) 的「版本、插件来源与平台」。
+
+## Android 实机自动化测试
+
+`scripts/android_device_test.py` 驱动已连接的 Android 真机做全流程验证，纯标准库、
+不需要 pytest / uiautomator2 / OpenCV：
+
+```bash
+python3 scripts/android_device_test.py --list-cases            # 查看用例清单
+python3 scripts/android_device_test.py --apk build/android/Vettura.apk
+python3 scripts/android_device_test.py                        # 测设备上已安装的版本
+python3 scripts/android_device_test.py --record-baseline build/android_baseline
+python3 scripts/android_device_test.py --baseline build/android_baseline
+python3 scripts/android_device_test.py --grid                 # 输出网格图校准点击坐标
+```
+
+覆盖五组用例：
+
+| 分组 | 用例 | 判定依据 |
+| --- | --- | --- |
+| 预检 PF01–PF06 | ADB 授权、解锁与输入注入、ABI/屏幕、包与权限、传感器 | `dumpsys` / `getprop` / `input keyevent 0` |
+| 生命周期 LC01–LC04 | 安装、冷启动耗时、Godot 引擎启动、GDExtension 加载、前台归属 | `am start -W` + logcat 规则 |
+| 界面 VS01–VS07 | 黑屏/纯色/花屏、顶中底分区内容密度、安全区、首屏稳定、基准截图差异、横竖屏 | 纯标准库 PNG 解码 + 像素统计 + 基准对比 |
+| 功能交互 FN01–FN10 | 设置/车辆库/赛道/车库模组/全屏/展厅/前后台/模组目录 SAF、旋转恢复 | 归一化坐标点击 + 点击前后画面差异 + `uiautomator`（系统对话框） |
+| 稳定性 ST01–ST04 | 全程 logcat 错误分类（含已知噪音白名单）、冒烟 PASS 标记、内存/CPU | 后台 `logcat -v threadtime` + `dumpsys meminfo/cpuinfo` |
+
+要点：
+
+- Godot 画面走 Vulkan `SurfaceView`，`uiautomator` 看不到游戏内控件，所以「界面是否符合预期」
+  由**像素分析 + 基准截图对比**判定；失败时输出 `diff_lobby.png` 差异热图；
+- 点击坐标是 0..1 归一化值，默认写在 `device_checks.py` 的 `DEFAULT_PROFILE`，
+  可用 `--profile <json>` 覆盖；先用 `--grid` 看 10% 网格标注图校准；
+- 锁屏状态下 Android 会拒绝 shell 注入输入（`INJECT_EVENTS`），并会复现
+  `Couldn't create Android Surface`；**关掉锁屏密码**后脚本会自动唤醒解锁，
+  或手动解锁一次并保持亮屏；脚本结束会还原 `screen_off_timeout`；
+- 大厅冷启动先出现「正在加载车辆…」遮罩，它亮度变化足够会被 `wait_ui` 误当首屏；
+  套件会先等 logcat 出现 `[lobby] car loaded` 与 `[lobby] preheated track in`
+  再截图（`wait_lobby_loaded`，最多 30 s）；无模组的首次启动/模组目录选择器仍
+  走原超时流程；
+- `PF05` 的「所有文件访问」按 `appops get <pkg> MANAGE_EXTERNAL_STORAGE` 判定：
+  `dumpsys package` 不会为这种 AppOps 型权限打印 `granted=true`，只看 dumpsys
+  会把已授权误报成 WARN（可用 `adb shell appops set <pkg> MANAGE_EXTERNAL_STORAGE allow`
+  修复，或让 App 内「去授权」流程完成）；
+- 小米 / HyperOS 装机注意：`adb install` 报 `INSTALL_FAILED_USER_RESTRICTED` 时删
+  掉「USB 安装管理」里的禁止记录；Android 17 上未 16 KB 对齐的调试包首启会弹
+  「16 KB 对齐要求」系统提示，先点「不再显示」再跑套件；旧签名包需先卸载，会清掉
+  `user://` 里的模组根目录和设置（共享存储 `/storage/emulated/0/vettura` 不受影响）；
+- 报告落在 `build/android_test/<时间戳>/`：`report.md`、`report.json`、`logcat.txt`、
+  `screenshots/*.png`；退出码 `0` 全过、`1` 有用例 FAIL、`2` 环境/预检失败。
 
 ## HUD 风格构建选项
 
 ```bash
-python3 scripts/build.py host --hud auto      # 默认：有 GT7 素材就带 GT7 + 经典
-python3 scripts/build.py apk  --hud classic   # 不带 GT7：代码与素材一起排除
-python3 scripts/build.py apk  --hud all       # 两套都带，游戏内切换
+python3 scripts/build.py host --hud auto      # 默认：全部已安装素材的风格（有 GT7 素材就含 GT7），否则回退经典
+python3 scripts/build.py apk  --hud classic   # 只带经典（零外部素材）
+python3 scripts/build.py apk  --hud telemetry # 只带遥测（零外部素材）
+python3 scripts/build.py apk  --hud all       # 全部已安装风格，游戏内可切换
+python3 scripts/build.py apk  --hud gt7       # 只带 GT7（缺素材直接报错）
 ```
 
 - 选择结果写进 `game/hud/build_manifest.cfg`（gitignore），运行期 `HudManager`
   只枚举声明的风格；没有该文件时按素材是否存在自动判断；
+- 可选风格共 16 种：`gt7`、`classic`，以及 14 个遥测家族风格（`telemetry` / `broadcast` /
+  `retro` / `endurance` / `irdashies` / `h2h` / `blocks` / `grandprix` / `trackside` /
+  `racevision` / `pitwall` / `blade` / `f1like` / `racingline`）；清单与手机布局见
+  [`../game/hud/README.md`](../game/hud/README.md)；
 - 导出时未选中的 `game/hud/styles/<id>/` 会临时追加到每个 preset 的
   `exclude_filter`，导出结束原样恢复；
 - `--hud gt7` 缺素材会直接报错并打印拷回命令，不会静默出一个没有 HUD 的包。
@@ -106,7 +157,8 @@ python3 scripts/run_ai_lap_test.py --no-audio      # 只录视频
 > `--parallel` 仅作显式选项（不推荐）。
 > 视频由引擎 MovieWriter（`--write-movie`）直接写成一个连续 AVI，不存在逐帧
 > 截图/拼接，也不会有丢帧或时间轴错位；脚本随后用 ffmpeg 转 H.264。
-> 声音是 FMOD 独立输出，MovieWriter 录不到，所以音轨仍单独写 WAV 再混流。
+> 声音经 fmod-gdextension 的 Godot Audio Bus（On Demand）进入 Godot 混音，MovieWriter 把
+> PCM 音轨直接写进同一个 AVI，转码 mp4 时原样带入，不再单独写 WAV / atempo 对齐。
 > 每次录完脚本用逐帧 `framemd5` 统计最长连续相同帧，报告里会列出（正常应为 1–2 帧）。
 
 赛道、车辆、视角、相机、天气都是参数：
@@ -126,9 +178,9 @@ python3 scripts/run_ai_lap_test.py \
 100 档为 1.0。提高它会同时加快直道授权速度和规划横向抓地（弯速约按 `√pace`
 提升），用于逼近人类圈速；过高会突破车辆实际抓地，需看报告的圈速有效性。
 
-产物在 `build/ai_lap_test/<时间戳>/`：`videos/`（两段 + 合并）、`audio_*.wav`
-（FMOD 原始音轨）、`<view>_run.log`、`REPORT.md`。中间 AVI 默认在转码后删除，
-`--keep-avi` 可保留。分辨率/帧率/CRF/preset 都能覆盖，见 `--help`。
+产物在 `build/ai_lap_test/<时间戳>/`：`videos/`（两段 + 合并）、`<view>_run.log`、
+`REPORT.md`。音频在 AVI 里（转码进 mp4），不再有单独 `audio_*.wav`。中间 AVI 默认在
+转码后删除，`--keep-avi` 可保留。分辨率/帧率/CRF/preset 都能覆盖，见 `--help`。
 
 `load_probe.py` 不依赖任何第三方库（纯标准库）：
 
@@ -178,10 +230,11 @@ Android 相关开关：`--bundle` / `--bundle-compress auto|none`（内置资源
 `--split-arch`（每个 ABI 单独出 `Vettura-<abi>.apk`，默认一个包带全部 ABI）。
 
 **内置车库缺省就带**：不写 `--garage` 时按 `bundled/default_garage.txt` →
-`bundled/garage/` 第一个目录 → `mods/` 里第一个**非车**目录的顺序自动挑
-（`bundle_resources.auto_garage()`）。所以本地 `python3 scripts/build.py -p macos+arm64 --export`
-不用带一堆参数就已经有默认展厅；CI 上既没 `bundled/` 也没 `mods/`，自动挑不到，
-自然不会打包。显式 `--garage` 永远优先，`--no-bundle` 仍然能整段关掉。
+`bundled/garage/` 第一个目录 → `mods/` 里第一个**车库**目录（跳过车模与赛道）的顺序
+自动挑（`bundle_resources.auto_garage()`）。所以本地 `python3 scripts/build.py -p macos+arm64 --export`
+不用带一堆参数就已经有默认展厅；CI 上既没 `bundled/` 也没 `mods/`（或只有车/赛道），
+自动挑不到，自然不会打包——运行时大厅让车辆浮空展示，不会拿赛道模组当车库。
+显式 `--garage` 永远优先，`--no-bundle` 仍然能整段关掉。
 
 平台别名：`mac`/`osx`/`darwin`、`win`、`linux`、`android`；
 架构别名：`arm64`/`aarch64`/`armv8a`/`arm64-v8a`、`x86_64`/`x64`/`x86`/`amd64`、
@@ -204,16 +257,10 @@ python3 scripts/clean.py quick --run         # 只清增量缓存/探针产物�
 python3 scripts/clean.py all --run           # 全清（下次编译全量重编，记得重编 android 库）
 ```
 
-凭证从仓库根目录的 `.fmod.env` 读取（已加入 `.gitignore`，禁止提交）：
-
-```bash
-FMOD_USER=<fmod.com 邮箱>
-FMOD_PASS=<密码>
-```
-
-也可以用环境变量 `FMOD_USER` / `FMOD_PASS` 覆盖。SDK 二进制不入库；
-项目用 `libfmod ~2.222` 对应 FMOD Engine 2.02.22，bank 兼容规则见
-[`../docs/audio.md`](../docs/audio.md)。
+FMOD 版本与插件对应关系见 [`../docs/audio/audio-integration.md`](../docs/audio/audio-integration.md)。
+首次在干净环境构建桌面版前运行 `python3 scripts/prepare_fmod_addon.py`；凭证从 `.fmod.env` 或
+`FMOD_USER`/`FMOD_PASS` 读取，官方归档哈希锁定在 `scripts/audio/fmod.lock.json`。
+生成的 `addons/fmod` 与 `.cache/fmod` 都不入库。
 
 ## 平台 × 架构：产物落在哪
 
@@ -238,33 +285,26 @@ FMOD_PASS=<密码>
 - 导出路径不写死：`--export` 时从 `export_presets.cfg` 读 `export_path`，
   同一个预设只导出一次（macOS 不会按架构各导一遍）。
 
-## 打包 runtime（发行游戏时需要）
+## 准备 FMOD 插件（生成目录，不入库）
 
-游戏只动态链接 FMOD，所以导出后必须把对应平台的 `fmod` / `fmodstudio`
-（以及老 bank 需要的 Distance Filter 插件）拷到可执行文件旁边：
+- 准备：`python3 scripts/prepare_fmod_addon.py [--platform macos|linux|windows]`；当前宿主原生构建，CI 三平台矩阵见 `.github/workflows/prepare-fmod.yml`。
+- 检查：`python3 scripts/prepare_fmod_addon.py --check --platform <平台>`，只读 `addons/fmod/.ready.json`。
+- 下载/进度/校验/解压由 `scripts/tools/fetch.py` 提供；官方账号认证在 `scripts/audio/fetch_fmod.py`。
+- 生成的插件与官方运行库供 Godot `.gdextension` 导出自动携带；旧 `pack_fmod` 注入/重签已删除。
+- Android AAR 自动准备尚未纳入这套准备脚本。
+### GitHub Secrets 与本地产物
+
+GitHub Secrets 只能写入、不能通过 API 读回；本地不应依赖仓库 Secret 落盘。推荐两种方式：
+
+1. 本机已有官方凭证：设置 `FMOD_USER` / `FMOD_PASS` 或本地 `.fmod.env`，直接运行准备脚本；
+2. 本机不保存 FMOD 密码：把凭证存为仓库 Secrets，等待 `Prepare FMOD addon (desktop)` 成功（也可 `gh workflow run prepare-fmod.yml`），然后只凭 `gh auth login` 下载 Actions 制品：
 
 ```bash
-cd /path/to/vettura/scripts
-
-python3 pack_fmod.py --platform macos --dest "../dist/Vettura.app"   # .app 自动落到 Contents/MacOS
-python3 pack_fmod.py --platform windows --dest "../dist/windows"
-python3 pack_fmod.py --platform linux   --dest "../dist/linux"
-python3 pack_fmod.py --platform android --dest ../build/android/Vettura.apk   # 注入 APK 并重签
-python3 pack_fmod.py --all --dest-root ../dist --arch x86_64          # 桌面三平台一次打完
-python3 pack_fmod.py --platform macos --dest ../dist/Vettura.app --offline   # CI：只用缓存
+python3 scripts/prepare_fmod_addon.py --from-github --platform macos
+python3 scripts/prepare_fmod_addon.py --check --platform macos
 ```
 
-要点：
-
-- 缓存里没有该平台 SDK 时会**自动下载**（在 Mac 上也能拉 Windows/Linux 包）；
-- `--arch`：Windows/Linux SDK 每架构一套库，跨平台打包必须显式指定；
-- `--profile release|debug|both`：默认只发 release 变体；
-- 跨平台打包时 DSP 插件编不了（只能在目标平台本机编），会给出 warning；
-  Android 反而可以在宿主机编（NDK 本身就是交叉编译器）；
-- `--all` 只覆盖桌面三平台；Android 要显式 `--platform android`（目标是一个 APK），
-  `--abi` 可只处理某个 ABI；
-- Windows 安装包解压需要 `7z`（`brew install p7zip`）。
-
+`--from-github` 默认取 `main` 上最近一次成功的准备运行，也可显式指定 `RUN_ID`；下载后会校验 `.ready.json` 的 FMOD 版本、插件提交和平台再安装到 `addons/fmod`。本地不需要读取 FMOD Secrets。
 ## nightly 构建（GitHub Actions）
 
 `.github/workflows/nightly.yml`，每晚 UTC 19:00（北京 03:00）跑一次，也可手动触发。
@@ -300,7 +340,7 @@ macOS 从 4.8 起官方包按架构拆分（`macos.arm64` / `macos.x86_64`，`ma
 ### 平台目录裁剪的两条检查
 
 `platform/<tag>/` 是平台专用文件的落点（约定见 `platform/README.md`、
-`docs/build.md` §5.7）。裁剪靠预设的 `exclude_filter` 实现——**不是**导出插件：
+`docs/build/build-guide.md` §5.7）。裁剪靠预设的 `exclude_filter` 实现——**不是**导出插件：
 实测 `_export_file` 在二进制 tokens 模式下看不到 `.gd`。
 
 ```bash
@@ -319,13 +359,14 @@ python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() �
 | 外部程序 | 用到的脚本 | 说明 |
 | --- | --- | --- |
 | Python ≥ 3.10 | 全部 | 唯一必需项，无需 venv / uv / pip |
-| Godot 4.7 | `android.py` / `load_probe.py` / `run_ai_lap_test.py` / `record_ai_lap.py` | 可用 `--godot` 或 `$GODOT` 指定路径；没有时 `fetch_godot.py` 可下一份 |
+| adb（platform-tools） | `android_device_test.py` | 实机测试需设备开启「USB 调试」并解锁屏幕 |
+| Godot 4.8 | `android.py` / `load_probe.py` / `run_ai_lap_test.py` / `record_ai_lap.py` | 可用 `--godot` 或 `$GODOT` 指定路径；没有时 `fetch_godot.py` 可下一份 |
 | cargo / rustup | `build.py` / `android.py` / `run_ai_lap_test.py` | 编译扩展与跑测试 |
 | ffmpeg + ffprobe | `run_ai_lap_test.py` / `record_ai_lap.py` | 仅录像流程；自动探测 PATH，`run_ai_lap_test.py` 可用 `--ffmpeg` / `--ffprobe` 指定 |
-| 7z（p7zip） | `fetch_fmod.py` | 仅在解 Windows 安装包时需要 |
-| Android NDK | `fetch_fmod.py` / `android.py` | 仅在编 Android 扩展与 FMOD Distance Filter 插件时需要 |
-| Android build-tools | `pack_fmod.py` | 仅在把 FMOD 注入 APK 时需要（`zipalign` / `apksigner`） |
-| fmod.com 账号 | `fetch_fmod.py` / `pack_fmod.py` | 写在仓库根 `.fmod.env` 或环境变量 |
+| 7z（p7zip）/ MSVC | `fetch_fmod.py` / `prepare_fmod_addon.py` | 仅 Windows 宿主原生准备时需要 |
+| Android NDK | `android.py` | 编 Android 扩展时需要；FMOD AAR 自动准备不在当前范围 |
+| Android build-tools | `bundle_resources.py`（不压缩内置资源时） | `zipalign` / `apksigner` 由内聚逻辑调用 |
+| fmod.com 账号 | `fetch_fmod.py` | 写在仓库根 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，不入库 |
 
 不需要录音/APK 时，只要 Python 标准库 + Godot 即可跑大部分脚本。
 未来若确实需要第三方包，**先评估能否用标准库替代**；无法替代时再在

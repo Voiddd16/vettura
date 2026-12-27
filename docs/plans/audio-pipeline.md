@@ -3,8 +3,8 @@
 > **2026-12-13 决策变更**：本文档的 A 路线（自建 Core 混音）**已废弃**，B 路线
 > （Studio 直通）成为唯一路径。`bundled/audio/common.bank` 已随包提供，实测
 > 992 / 官方 z4 都能起播，`fmod_probe` 峰值 −6.5 dBFS 不削波。
-> 下文保留为决策过程记录；当前实现见 [`../audio.md`](../audio.md)，A 路线的格式
-> 逆向结论见 [`../audio-references.md`](../audio-references.md)。
+> 下文保留为决策过程记录；当前实现见 [`../audio/audio-integration.md`](../audio/audio-integration.md)，A 路线的格式
+> 逆向结论见 [`../audio/audio-references.md`](../audio/audio-references.md)。
 > 废弃原因：A 路线需要一份"哪个采样在哪个转速"的目录，而 bank 里没有（层叠与
 > 音量自动化在 `CTRL`/`CURV` 里，由 FMOD 解释），只能猜——修到"中低转对、高转
 > 偏一个八度"就再也收敛不了。

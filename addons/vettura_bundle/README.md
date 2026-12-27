@@ -14,5 +14,5 @@
 生成（构建脚本 `scripts/build.py --bundle --bundle-compress auto|none` 调用）。
 文件不存在时插件不做任何事，普通开发构建不受影响。
 
-详见 [`../../docs/bundled-resources.md`](../../docs/bundled-resources.md) 与
+详见 [`../../docs/bundled-resources/bundled-resources.md`](../../docs/bundled-resources/bundled-resources.md) 与
 [`../../bundled/README.md`](../../bundled/README.md)（中英双语）。

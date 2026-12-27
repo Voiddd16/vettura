@@ -1,13 +1,13 @@
 # Vettura
 
-Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标是导入 Assetto Corsa 的车模与物理数据（KN5 / ACD），并在桌面 Forward+ / 移动端 Mobile 双渲染管线下运行。Rust 原生部分（KN5/ACD 解析、车辆物理、FMOD 声音）直接放在本工程里：**没有 cargo workspace**，每个 crate 是独立工程；kn5 / sim / audio / render 各出一个 `.gdextension`，扩展之间零依赖。
+Vettura 是一款以 **Godot 4** 为运行时的赛车游戏主工程，目标是导入 Assetto Corsa 的车模与物理数据（KN5 / ACD），并在桌面 Forward+ / 移动端 Mobile 双渲染管线下运行。Rust 原生部分（KN5/ACD 解析、车辆物理、FMOD 声音）直接放在本工程里：**没有 cargo workspace**，每个 crate 是独立工程；kn5 / sim / audio / render / controls 各出一个 `.gdextension`，扩展之间零依赖。
 
 ## 环境要求
 
 | 项目 | 版本 |
 | --- | --- |
 | Godot | 4.8（桌面 Forward+ / 移动端 Mobile） |
-| Rust | stable ≥ 1.94（`rust-toolchain.toml` 锁定） |
+| Rust | stable ≥ 1.101（`#[optimize]` 于 1.101 稳定） |
 | 物理引擎 | Jolt Physics（`project.godot` 中已启用） |
 | 目标平台 | 移动端为主，桌面端可运行 |
 
@@ -23,26 +23,28 @@ vettura/
 ├── physics/                   # vettura-physics：车辆物理后端（Jolt / Simple / Chrono FFI）
 ├── track/                     # vettura-track：赛道/环境纯数据（表面、橡胶、天气、AI 线、分段，无 Jolt）
 ├── world/                     # vettura-world：Jolt 多车世界、车辆适配、AI 控制、计时、遥测
-├── audio/                     # vettura-audio：AC sfx 发现 + FMOD runtime 直达
+├── audio/                     # vettura-audio：AC sfx 事件表 + bank 定位（仅诊断，不播放）
 ├── godot/                     # Godot 胶水库（不定义任何 GodotClass）
 │   ├── common/                # 日志、res:// 路径解析
 │   └── kn5/                   # KN5 → 网格/材质/贴图缓存/分帧
-├── ext/                       # 5 个独立 GDExtension（互不依赖）
+├── ext/                       # 4 个独立 Rust GDExtension（互不依赖）
 │   ├── kn5/                   # Kn5File / Kn5SceneBuilder
 │   ├── sim/                   # AcCar / VehicleBody / WorldBody / VetturaLogger
-│   ├── audio/                 # FmodSystem
-│   └── render/                # AcVisualCompat
+│   ├── render/                # AcVisualCompat
+│   └── controls/              # ControlHub（输入/反馈唯一桥）
 ├── probes/                     # 只剩 Rust/桌面验证探针（GDScript 场景）
 ├── tools/                     # kn5-inspect / acd-inspect / render-inspect 命令行工具
 ├── engine/                    # 魔改引擎落点：Godot 补丁序列、显示能力契约、扩展 manifest（不是 crate）
-├── scripts/                   # Python 标准库工程脚本：构建 / Android 导出 / FMOD 下载与打包
-├── docs/                      # 架构、构建、Godot 集成、音频、物理文档 + plans/（方案文档）
+├── scripts/                   # Python 标准库工程脚本：构建 / Android 导出 / 检查与录制工具
+├── docs/                      # 分类设计文档，总入口 docs/README.md；plans/ 为方案文档
 ├── game/                      # 主游戏场景：大厅 / 车库 / 车辆预览 / 设置
 │   ├── render/                # 渲染基线：天空 shader / 后端档位 / 屏幕后处理
 │   └── fx/                    # 赛道/车辆级 FX：雨、草、灯光、粒子
 ├── stylized/                  # 风格化渲染子项目：玻璃/HUD/颜色/形状/光照/滤镜 shader 框架
 ├── addons/
-│   └── godot_mcp/             # Godot MCP 编辑器插件，供 AI/CLI 操作场景与脚本
+│   ├── fmod/                  # FMOD GDExtension（Godot Audio Bus + On Demand）
+│   ├── godot_mcp/             # Godot MCP 编辑器插件，供 AI/CLI 操作场景与脚本
+│   └── vettura_bundle/        # 内置资源导出钩子
 ├── mods/                      # 游戏 mod 根目录（递归扫描自动分类，不纳入版本库）
 └── target/                    # cargo 构建产物（所有独立工程共享，.gdignore）
 ```
@@ -73,15 +75,14 @@ AI 助手的仓库导航见根目录 [`AGENTS.md`](AGENTS.md)。
 | ERS/混动、发动机热/功率保护、水膜/aquaplaning、气动侧向力/横摆稳定性、悬架非线性与运动学 | 可用 |
 | 传动/环境补全：`power.lut` 全扭矩曲线、涡轮增压滞后、`COAST_REF` 收油制动、软限速器、换挡断油、海拔功率与空气密度 | 可用 |
 | KN5 → Godot 场景（节点树 / ArrayMesh / 贴图 / 材质） | 可用 |
-| Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `FmodSystem` / `AcVisualCompat` / `VetturaLogger` / `ControlHub`） | 可用，见 `probes/baseline.tscn`；分属 5 个独立扩展 |
-| AC 车模声音 + FMOD runtime | 可用：读 `sfx/GUIDs.txt` → 直接调 FMOD 播放 `.bank`（`--features fmod`） |
+| Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `AcVisualCompat` / `VetturaLogger` / `ControlHub`） | 可用，见 `probes/baseline.tscn`；分属 4 个独立 Rust 扩展 |
+| AC 车模声浪 | 由生成的 `addons/fmod`（fmod-gdextension，官方 FMOD 2.03.16）与 GDScript `FmodAudio` 播放；`audio/` 只保留 GUID 事件表与 bank 定位。macOS 2.03.16 已通过 `fmod_probe`，Android 真机待复测 |
 
 ```bash
 python3 scripts/build.py check                     # cargo check + clippy（逐 crate）
 python3 scripts/build.py test                      # cargo test（逐 crate）
-python3 scripts/build.py host                      # 构建 4 个扩展（debug）
-for d in ext/kn5 ext/sim ext/audio ext/render; do cargo build --manifest-path $d/Cargo.toml; done
-cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真机 FMOD 声音
+python3 scripts/build.py host                      # 构建 4 个 Rust 扩展（debug）
+for d in ext/kn5 ext/sim ext/render ext/controls; do cargo build --manifest-path $d/Cargo.toml; done
 ```
 
 ## 物理系统（`world/` + `physics/`）
@@ -103,7 +104,7 @@ cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真机 F
 | 车身与控制 | `car.ini INERTIA` 惯量张量、燃油载荷与油耗、ERS 部署/回收与油耗、ABS/TC 闭环、`STEER_LOCK`/`STEER_RATIO` 转向锁 |
 | 世界与内容 | AC 赛道加载与物理三角、`groove.ini` 橡胶堆积、`fast_lane.ai`/`pit_lane.ai`、AI 纯跟踪 + 车流避让、分段计时、碰撞碎片刚体（二次碰撞）、固定步长确定性回放 |
 
-已知边界（写进 `docs/physics.md`，不是 TODO）：
+已知边界（写进 `docs/physics/physics-overview.md`，不是 TODO）：
 
 - **轮胎力与轮毂转动由 Jolt 同一套冲量驱动**。要接管轮胎力（逐六分力、逐轮
   刹车/ABS）就必须同时接管轮毂，而 oxijolt 公开 API 不给这个入口，所以这条
@@ -114,7 +115,7 @@ cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真机 F
   落到车外 5.9 m），因此侧倾中心 / caster / anti-dive 用**典型默认值 + 显式
   覆盖**，没有从错数据反推。
 
-设计取舍与 Chrono 移植边界见 `docs/physics.md` 与 `third_party/README.md`。
+设计取舍与 Chrono 移植边界见 `docs/physics/physics-overview.md` 与 `third_party/README.md`。
 
 跑真实资产验证（Daytona 赛道 + F1 2008 车；需本地 `mods/` 资源在位）：
 
@@ -132,13 +133,13 @@ anti-dive 增大 → 制动俯仰变小、脏空气 → 跟车下压力变小。
 
 ```bash
 godot --headless --path . res://probes/baseline.tscn      # 真实赛道 + 真实车 20 秒
-godot --headless --path . res://probes/fmod_probe.tscn    # 需要 --features fmod 与本地测试车
+godot --headless --path . res://probes/fmod_probe.tscn    # 需要 addons/fmod 运行库与本地测试车
 godot --headless --path . res://probes/kn5_probe.tscn
 ```
 
-细节见 [`docs/build.md`](docs/build.md)、[`docs/godot.md`](docs/godot.md)、
-[`docs/architecture.md`](docs/architecture.md)、[`docs/audio.md`](docs/audio.md)、
-[`docs/rendering.md`](docs/rendering.md)。
+细节见 [`docs/build/build-guide.md`](docs/build/build-guide.md)、[`docs/godot/godot-integration.md`](docs/godot/godot-integration.md)、
+[`docs/architecture/architecture-overview.md`](docs/architecture/architecture-overview.md)、[`docs/audio/audio-integration.md`](docs/audio/audio-integration.md)、
+[`docs/rendering/rendering-pipeline-overview.md`](docs/rendering/rendering-pipeline-overview.md)。
 
 ## 加载性能探针
 
@@ -209,7 +210,7 @@ godot --headless --path . res://game/smoke.tscn
 **空文件夹**当软件根目录——点「选择文件夹…」弹的是**系统**的文件夹选择器（SAF），
 在里面新建 `vettura` 并选中，游戏就在里面建 `mods/`（大厅「模组目录」可随时更换）。
 共享存储直读需要「所有文件访问」权限，面板上有授权入口。详见
-[`docs/build.md`](docs/build.md#android-模组目录共享存储)。
+[`docs/build/build-guide.md`](docs/build/build-guide.md#android-模组目录共享存储)。
 
 `mods/` 体积可达数 GB（含多个 100 MB+ 的 `.kn5` / `.psd`），因此 **不提交到版本库**。本地按下列结构放置即可：
 
@@ -227,8 +228,8 @@ mods/
 
 工程脚本放在 `scripts/`，只用 Python 标准库（`python3` 直接跑，无需 uv/venv）；目前提供：
 
-- `scripts/fetch_fmod.py`：拉取 FMOD Engine SDK 2.02.22 并编译 mod bank 所需 DSP 插件
-- `scripts/pack_fmod.py`：把 FMOD 运行期动态库拷进 Godot 导出目录（发行包必需）
+- `scripts/fetch.py`：通用下载/校验/缓存/解压工具，带终端日志与进度条
+- `scripts/prepare_fmod_addon.py`：从官方 FMOD 2.03.16 SDK 生成并安装桌面三平台的 `addons/fmod`（生成目录不入库）
 
 用法见 [`scripts/README.md`](scripts/README.md)。
 

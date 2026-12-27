@@ -9,10 +9,10 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `render_tier.gd` | `class_name RenderTier`：移动端判定（`VETTURA_FORCE_MOBILE` 可强制）与移动端档位常量（像素预算 1600 px、分辨率下限、阴影 2 级/64 m、glow 2 级、帧率上限、探针距离）。**其余模块只调用，不自己写数字** |
-| `render_quality.gd` | autoload `RenderQuality`：按 Forward+/Mobile 打开或关闭 SSAO/SSIL/SSR/体积雾参数；glow 级别、AA/debanding、移动端帧率上限；推进默认环境的云层漂移；把上采样/动态分辨率/VRS 委托给 `DisplayPipeline` |
-| `display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测与选择、动态分辨率、VRS 纹理/VRS_XR、引擎扩展 manifest |
-| `post_fx.gd` | autoload `RenderFX`：桌面完整后处理；移动端只挂廉价暗角 |
+| `render_tier.gd` | `class_name RenderTier`：移动端判定（`VETTURA_FORCE_MOBILE` 可强制）与移动端档位常量（非低端像素预算 1920 px / 分辨率下限 80%，低端 1600 px / 50%，阴影 2 级/64 m、glow 2 级、帧率上限、探针距离）。**其余模块只调用，不自己写数字** |
+| `render_quality.gd` | autoload `RenderQuality`：按 Forward+/Mobile 打开或关闭 SSAO/SSIL/SSR/体积雾参数；glow 级别、AA/debanding（非低端 2x MSAA + FXAA、低端只留 FXAA）、移动端帧率上限；推进默认环境的云层漂移；把上采样/动态分辨率/VRS 委托给 `DisplayPipeline` |
+| `display_pipeline.gd` | autoload `DisplayPipeline`：FSR1/FSR2/MetalFX/FSR3.1 能力探测与选择、动态分辨率（目标 FPS 在移动端夹到 `RenderTier.fps_cap()`）、VRS 纹理/VRS_XR、引擎扩展 manifest |
+| `post_fx.gd` | autoload `RenderFX`：桌面完整后处理；移动端只挂廉价暗角；统一合成画面色彩（亮度/对比度/饱和度）到 `Environment.adjustment_*` |
 | `post_fx.gdshader` | 桌面：暗角、径向色散、胶片颗粒、轻锐化、可选桶形畸变 |
 | `post_fx_vignette.gdshader` | 移动端：不读屏幕纹理的径向暗角 |
 | `sky.gdshader` | 程序化天空：大气渐变、太阳/月亮、两层云、夜间星空 |
@@ -125,4 +125,4 @@ RenderFX.set_parameters({"vignette_strength": 0.1})
 - 移动端用单独的无屏幕采样暗角 shader，带宽留给 MSAA/雨/草；
 - 新增桌面效果必须按 `RenderingServer.get_current_rendering_method()` 分支。
 
-详见 [`docs/rendering.md`](../../docs/rendering.md)。
+详见 [`docs/rendering/rendering-pipeline-overview.md`](../../docs/rendering/rendering-pipeline-overview.md)。

@@ -30,7 +30,7 @@ platform/common/...    永远进包
 
 - GDScript 没有 `#if`；
 - `EditorExportPlugin._export_file` 在二进制 tokens 模式下**看不到 `.gd`**
-  （实测，见 `docs/build.md` §5.7），只有 `exclude_filter` 对脚本同样生效。
+  （实测，见 `docs/build/build-guide.md` §5.7），只有 `exclude_filter` 对脚本同样生效。
 
 ## 加了新预设怎么办
 

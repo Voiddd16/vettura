@@ -52,7 +52,7 @@ fx.attach(world, [car], camera)
 移动端按渲染方式 ×0.5；雨丝按 0.34/0.48/0.62 m 标定长度画，发射盒 24–48 m。
 草叶淡出到撒点半径（桌面 78 m / 移动 57 m），边界用 dither dissolve，不是均匀 alpha 渐变。
 这些是 v1 的移动端安全上限，后续按真实性能数据调。草地/雨天的取色与依据见
-[`docs/rendering-references.md`](../../docs/rendering-references.md)。
+[`docs/rendering/rendering-references.md`](../../docs/rendering/rendering-references.md)。
 
 ### 每帧预算
 

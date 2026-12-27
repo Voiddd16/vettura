@@ -424,7 +424,7 @@ pub const MESH_LOD_SETTING: &str = "vettura/mesh_lod";
 /// `VETTURA_FORCE_MOBILE` > 平台默认（移动端开、桌面关）。
 ///
 /// 桌面默认关是因为 `generate_lods()` 是 CPU 端的 meshopt 简化，加载时按三角面
-/// 数量一次性付清，而桌面几何量本来吃得下（纽北实测见 `docs/rendering.md` 3.7）。
+/// 数量一次性付清，而桌面几何量本来吃得下（纽北实测见 `docs/rendering/rendering-pipeline-overview.md` 3.7）。
 pub(crate) fn mesh_lod_enabled() -> bool {
     match std::env::var("VETTURA_MESH_LOD").ok().as_deref() {
         Some("1") => return true,

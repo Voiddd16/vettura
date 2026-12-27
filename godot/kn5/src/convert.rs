@@ -459,7 +459,7 @@ mod tests {
         transform
     }
 
-    /// F1 2008 试样里 `WHEEL_LF` 的位置，见 `docs/kn5-format.md`。
+    /// F1 2008 试样里 `WHEEL_LF` 的位置，见 `docs/kn5/kn5-format-spec.md`。
     #[test]
     fn converts_wheel_dummy_position() {
         let godot = kn5_transform_to_godot(&translation(0.711, 0.301, 1.526));

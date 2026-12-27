@@ -2,7 +2,12 @@
 
 日期：2026-12-06
 分支：`dev/void1666`
-状态：**方案规划（未写实现代码）**
+状态：**已搁置（保留方案与实测记录，暂不实施）**
+
+> **决策（2026-12-26）**：当前不具备 iOS 适配能力（缺完整 Xcode、Jolt 的 iOS 交叉构建与真机验证均无法完成），
+> 本方案**保留为档案，不进入执行序列**。下文的阶段路线与「立即可做的下一步」仅是历史记录，
+> 不构成开工建议，也不作为任何后续任务的前置或验收项。当前移动端增强以 Android 与移动端通用功能为主线，
+> 见 [`../mobile/mobile-enhancement-overview.md`](../mobile/mobile-enhancement-overview.md)。
 
 ---
 
@@ -85,7 +90,7 @@ NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUser
   log.cfg
 ```
 
-这与 `docs/user-data.md` 里安卓的布局**形状完全一致**（同样是 `mods/` `logs/`
+这与 `docs/user-data/user-data-directory.md` 里安卓的布局**形状完全一致**（同样是 `mods/` `logs/`
 `config/` 三个同级子目录），所以布局规则不用改，只需要让 iOS 的根目录指向
 `Documents`。
 
@@ -631,16 +636,17 @@ MinimumOSVersion         15.0
 
 ### 4.3 导出预设
 
-`export_presets.cfg` 需新增 iOS preset。关键项：
+`export_presets.cfg` 需新增 iOS preset（现有示例预设占 `preset.0`–`preset.3`，
+iOS 顺延为 `preset.4`）。关键项：
 
 ```ini
-[preset.3]
+[preset.4]
 name="iOS"
 platform="iOS"
 export_path="build/ios/Vettura"
 exclude_filter="addons/*, skills-lock.json, .agents/*, .claude/*, *.tmp, mods/*, build/*, android/*, .cache/*, third_party/*"
 
-[preset.3.options]
+[preset.4.options]
 application/app_store_team_id="XXXXXXXXXX"       ; 10 位，必填
 application/bundle_identifier="com.vettura.game"
 application/min_ios_version="15.0"
@@ -675,7 +681,7 @@ Godot 导出 → build/ios/Vettura/Vettura.xcodeproj
 
 ## 5. 数据层：三处如何分工（不写第二套解析）
 
-`docs/user-data.md` §2.1 定了铁律：**根目录解析只有一处**
+`docs/user-data/user-data-directory.md` §2.1 定了铁律：**根目录解析只有一处**
 （`godot/common/src/userdata.rs`），日志/赛规/周末清单都调它，不各写一份。
 
 iOS 上这个铁律**不需要破**——因为 iOS 的根目录是**确定的**：
@@ -799,13 +805,16 @@ FMOD iOS 只有**静态库**（`libfmod_iphoneos.a` / `libfmodstudio_iphoneos.a`
 | FMOD 静态链接 | 引擎声/引擎声能同时播，无重复 |
 | 陀螺仪体感转向 | iPhone 真机上倾斜能转向（`gyro_smoke` 场景） |
 | 性能与内存 | 目标机型（iPhone 11 / 13）跑 `drive` 场景，帧率与内存达标 |
-| 文档 | `docs/user-data.md` 补 iOS 章节；`docs/build.md` 补 iOS 构建段 |
+| 文档 | `docs/user-data/user-data-directory.md` 补 iOS 章节；`docs/build/build-guide.md` 补 iOS 构建段 |
 
 ---
 
 ## 9. 待验证清单（本方案未覆盖的未知）
 
 这些必须真机/真 SDK 验证，本轮**没有**条件验证：
+
+> 版本说明：以下「Godot 4.7」指方案编写时（2026-12-06）的工程版本；项目现为
+> Godot 4.8，若将来重启该方案需按 4.8 重新核实导出模板行为。
 
 1. Godot 4.7 iOS 导出模板对 `res://` 下 `.framework` 的**实际打包行为**
    （是否自动拷进 `Frameworks/`、是否需要手工加 Embed & Sign）。官方 book 描述的是
@@ -896,7 +905,6 @@ FMOD iOS 只有**静态库**（`libfmod_iphoneos.a` / `libfmodstudio_iphoneos.a`
 | 文件 | 改动 | 阶段 |
 | --- | --- | --- |
 | `world/Cargo.toml` + `ext/sim/Cargo.toml` | 各加 `[patch.crates-io]` 指向 fork 的 `oxijolt-sys`（**两个 crate 都要**，无 workspace 时 patch 不跨 crate 传播，见 §3.5.3） | P0 |
-| `world/Cargo.toml` | 加 `[patch.crates-io]` | P0 |
 | `export_presets.cfg` | 新增 iOS preset（含 plist 两个键 + `exclude_filter` 排除 `mods/*`） | P1 |
 | `scripts/build/extensions.py` | 新增 `framework_name()` / framework 产物路径 | P2 |
 | `scripts/build/build.py` | `VARIANTS` 加 `ios+arm64`；`PLATFORM_TITLES` 加 `iOS` | P2 |
@@ -910,8 +918,8 @@ FMOD iOS 只有**静态库**（`libfmod_iphoneos.a` / `libfmodstudio_iphoneos.a`
 | `godot/common/src/userdata.rs` | 预期**零改动**（iOS 走 `user://` 回退分支） | P3 |
 | `ext/audio/build.rs` | iOS 分支：静态链接，不写 rpath | P4 |
 | `scripts/audio/fetch_fmod.py` / `pack_fmod.py` | iOS 库布局与静态链接 | P4 |
-| `docs/user-data.md` | 补 iOS 章节（`Documents` 可见性、目录布局） | P4 |
-| `docs/build.md` | 补 iOS 构建段 | P4 |
+| `docs/user-data/user-data-directory.md` | 补 iOS 章节（`Documents` 可见性、目录布局） | P4 |
+| `docs/build/build-guide.md` | 补 iOS 构建段 | P4 |
 | `AGENTS.md` | 仓库地图补 iOS 说明 | P4 |
 
 ---

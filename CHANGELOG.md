@@ -20,6 +20,294 @@
   `addons/fmod` 的 FMOD 专有二进制、Chrono 移植公式（BSD-3-Clause）及本地
   `mods/` / `bundled/` 资源。
 
+### 修复：自动看弯心与自由视角互斥 + 防抖（不再叠加、不再抖）
+
+旧实现在座舱里同时接受两套路：`_look_offset`（鼠标/右摇杆/陀螺仪自由视角）与
+`_steer_view_yaw`（转向联动"看弯心"）直接相加；手机默认又把体感模式设成
+`叠加（转向+视角）` 且 `steer_view_strength=0.5`，等于默认同开，视角会异常。
+「看弯心」在体感下还会拿**未滤波的原始 `GameInput.tilt`** 与平滑后的 `_steer`
+比大小，多数帧切到原始重力倾角（带噪声、没有死区），几乎无防抖地追着抖。
+
+- **配置层互斥**（`game_settings.gd` / `settings_popup.gd` / `input/game_input.gd`）：
+  - 体感模式含自由视角（`look` / `both`）时，把 `steer_view_strength` 归零；
+  - 调高 `steer_view_strength` 时，`both → steer`、`look → off`；
+  - 设置页切模式或拖滑杆时自动切换另一个控件并提示互斥；默认体感模式改为
+    `steer`（只转向），与默认开启的转向联动（50%）不冲突；
+  - 旧配置（`gyro_mode=both/look` 且 `steer_view_strength>0`）启动迁移：保留转向联动，
+    把模式降为 `steer/off`；`GameSettings.set_value` 统一强制这条不变量。
+- **运行时兜底**（`game/drive.gd`）：座舱 + 转向联动强度 >0 时由自动看弯独占视角，
+  右摇杆/体感视角增量不接收、`_look_offset` 清零，鼠标拖动直接忽略；
+  `_update_camera` 只应用 `_steer_view_yaw`；车后/前机盖不受影响，仍可自由环视。
+- **防抖**（`drive.gd`）：
+  - 目标偏航只由 `_steer`（InputHub 合并后的最终舵量，已含体感死区/灵敏度/响应
+    速度）经 `steer_view_target()` 计算：中心 **10% 死区** + 外圈 **smoothstep**
+    柔化，小舵量只给很小偏航，满舵才到 `0.38 rad * 强度`；
+  - 一阶低通 `steer_view_next()`：建立速率 3.0→**2.0/s**、回中 6.0→**3.0/s**，
+    `<0.001 rad` 归零防尾数漂。
+- **测试**：
+  - `drive_smoke` 新增断言：死区吃掉 ±0.09 舵量、±0.08 中性抖动 60 帧不摆、单帧
+    跟进小于目标 5%、中段柔化、配置互斥（both→强度 0；强度 0.5→steer）、
+    座舱自动看弯开启时改 `_look_offset` 镜头角度不变、关闭后手动视角恢复；PASS；
+  - `gyro_smoke` 更新默认模式为 steer，新增配置互斥与设置页 UI 联动（选「视角」→
+    转向联动滑杆归零；拖高转向联动→模式自动降为「关」并同步下拉）；PASS；
+  - `i18n_smoke`、`layout_smoke` PASS。
+- **真机**（小米 13 / Android 17，新 APK）：旧配置 `gyro_mode=both + steer_view=0.5`
+  启动后设置页显示模式「转向（不转视角）」、转向联动 50%；切到「视角（不转方向）」后
+  落盘 `gyro_mode="look"`、`steer_view_strength=0.0`（截图 `target/device_gyro_after_both.png`
+  / `target/device_settings_steer_view.png`），互斥联动生效。物理晃手机的防抖手感
+  仍建议玩家实握复测（自动化只能验证曲线/滤波/互斥，无法给真机注入重力传感器）。
+
+### 优化：移动端画质优先第一批（3D 下限 80% + FXAA + 固定比例修复）
+
+真机基准（小米 13 / Android 17，Baku，`[perf]` 每秒采样）：固定 100% 约 29~34 fps，
+固定 80% 约 28~30 fps，固定 60% 并没有更快（同机长时间连续跑后受发热影响降到 20 fps）。
+60%~100% 调分辨率对 Baku 几乎不换帧率（瓶颈在顶点/提交侧），却让画面从 2400×1080
+掉到 1440×648 的双线性放大——所以默认策略改为**质量优先**：
+
+- **`game/render/render_tier.gd`**：非低端机 `MOBILE_TARGET_WIDTH` 1600→**1920 px**、
+  `MOBILE_MIN_SCALE` 0.60→**0.80**（起手 80%、下限 80%、动态仍可升到 100%）；
+  低端机保持 1600 px 预算 / 50% 下限（新增 `target_width()` 按档位取值，
+  `MOBILE_LOW_END_TARGET_WIDTH=1600`）。
+- **`game/render/render_quality.gd` + `game/fx/rain/rain_system.gd`**：非低端移动端
+  **2x MSAA + FXAA 同时开**（MSAA 管几何边/草 alpha-to-coverage，FXAA 补车漆高光、
+  细密护栏/看台网格的着色闪烁）；低端仍只开 FXAA。移动端暗角后处理不变。
+- **`game/render/display_pipeline.gd`**：修掉固定比例被覆盖的 bug——关掉动态分辨率后
+  `RainSystem.set_scale_cap(1.0)` 旧实现会把用户滑杆设的 80% 等固定比例直接盖回 100%；
+  现在静态模式 cap 只作上限：`scale = min(用户固定比例, cap)`。
+- **`game/display_smoke.gd`**：新增「强制移动端 target_fps=90 被夹到上限」「固定 80%
+  不被 cap 覆盖」「`RenderTier.target_width()` 档位值」断言；桌面 `display_smoke` 与
+  `VETTURA_FORCE_MOBILE=1` 均 PASS。
+- **真机验证**：新 APK 在设置 → 画面显示「移动端动态：当前 3D 80%，目标 60 FPS，
+  范围 80%~100%，上限 60 FPS」，Baku drive 真机截图 `target/device_fxaa_dynamic.png`
+  比旧 60% 画面明显干净；目标 60 下动态保持 80% 未再触底。测试过的 `lod="low"`
+  在发热状态下没有可确认的帧率收益，暂不把移动端默认 LOD 从 `auto→medium` 改动；
+  场景侧 LOD/阴影优化留作下一批，避免只凭一次热机数据调档。
+
+### 修复：移动端动态分辨率目标 FPS 超过 60 上限，3D 被锁在 60% 下限
+
+真机排查「移动端画面颗粒、不实体」：小米 13（12 GB，Android 17）设置里
+`dynamic_target_fps=90`，但 `RenderQuality._apply_frame_cap()` 把移动端帧率封顶 60。
+目标 90 永远达不到 → 动态分辨率每个采样周期都判“低帧率”，一路降到 60% 下限：
+3D 实际只渲 1440×648，再用双线性放大到 2400×1080（像素少 2.78 倍），车漆/护栏/
+贴图高频细节全是糊和颗粒；即使改目标 60，Baku 4.6M 顶点在 60% 档也仍会落到下限。
+把动态分辨率关掉、3D 固定 100% 后，真机截图车贴/尾翼/护栏明显锐利干净。这**不是**
+“模型面数太多所以必须精简源模型”：面数只影响帧率，颗粒来自低分辨率上采样与
+2x MSAA 覆盖不足；移动端已默认 `lod="auto"`→`medium`（生成 LOD，阈值 1.0，细碎件
+4 px 裁剪，实测 752/1364 批次生成 LOD）。
+
+- **`game/render/display_pipeline.gd`**：`_resolve_target_fps()` 在移动端夹到
+  `RenderTier.fps_cap()`（高/中端 60、低端 30）；`auto`/跟随显示器同样不超过上限。
+- **`game/settings_popup.gd`**：移动端「动态目标」下拉不再列出超过帧率上限的
+  90/120/144，并把高于上限的旧值显示为上限；不再出现「目标 90、上限 60」。
+- **`game/display_smoke.gd`**：`_check_mobile_profile()` 新增断言：强制移动端配置
+  `target_fps=90` 时状态里的目标必须 ≤ `RenderTier.fps_cap()`；`VETTURA_FORCE_MOBILE=1`
+  `display_smoke` PASS。
+- **真机对比**：`target/device_drive_t60.png`（动态分辨率 60% 下限）vs
+  `target/device_drive_100.png`（关闭动态分辨率、3D 100%）；后者的车漆/字样/护栏
+  清晰度明显恢复。已将设备 `fullscreen_adaptive=false, render_scale=1.0` 落盘供实机
+  对比帧率手感；若帧率优先可随时在设置 → 画面重新勾选动态分辨率。
+- 后续画质方向：第一批（移动端分辨率下限/默认像素预算、非低端 FXAA、固定比例修复）
+  已落到上方条目；仍待做 ETC2 运行期压缩不可用导致贴图退回 RGBA8 的带宽浪费、
+  场景侧背景/看台 LOD 与阴影开销优化（不轻易减车企划）。
+
+### 调整：车后自由视角限安全角度；画面亮度/对比度/饱和度可调
+
+- **视角安全角度**（`game/drive.gd`）：车后公转的自由视角原来可转到 ±66° 偏航 /
+  +31.5° 俯仰，半径 5.9 m 的机位很容易甩进赛道护栏/其他车而穿模。收紧到
+  `LOOK_YAW_LIMIT = 0.35 rad`（约 ±20°，横向 ≤ ~2.0 m）、`LOOK_PITCH_LIMIT = 0.30 rad`
+  （最高 ~3.5 m）、`CHASE_MIN_PITCH = -0.12 rad`（最低离地 ~1.15 m）；输入层与
+  `_chase_orbit_position()` 双重夹紧，`drive_smoke` 补了超大角度直接塞给相机的钳制断言。
+- **画面色彩可配置**（设置 → 画面）：新增「画面色彩」三个滑杆——**亮度 50%~200%、
+  对比度 70%~150%、饱和度 0%~200%**，默认 100%，即时生效并写入
+  `user://settings.cfg` 的 `[video] brightness/contrast/saturation`。作用在 3D
+  `Environment.adjustment_*`（引擎内置 tonemap 后色彩校正，Mobile/Forward+ 均可用），
+  只调 3D 画面，不把 HUD/菜单文字一起洗白。
+  - 新增 `RenderFX.apply_environment_adjustment(env, base_b, base_c, base_s)` / `color_setting()`
+    统一合成：天气（WeatherRig）、雨（RainSystem）、模组 ExtraFX 各自提供基准对比度/
+    饱和度，用户倍率叠在最外层；设置变化经 `GameSettings.changed` 立即刷新当前场景所有
+    Environment（含默认环境与 WeatherRig 克隆）。
+  - 默认值保持 100%（不改原基线）；偏灰偏暗时可在设置 → 画面自行提高亮度/对比度/饱和度，
+    「恢复默认」一并还原。`i18n` 补中英文案；`drive_smoke` 增加 Environment 合成与
+    实时更新断言。
+- **真机实测（小米 13 / Android 17）**：Baku drive 最大鼠标拖动仅转到安全角度，机位保持在
+  车后安全区；设置 → 画面（滚动可见三滑杆）拖到亮度 160%、饱和度 110% 后 3D 场景立即
+  变亮、HUD 不受影响，关闭设置后保持，配置落盘为 `brightness=1.6 / saturation=1.1`；
+  测后已恢复设备默认 100%。桌面 `drive_smoke`（含车后角度钳制、色彩合成/实时刷新）、
+  `i18n_smoke`、`layout_smoke`、`hud_mobile_smoke`、`touch_pedals_smoke` 全部 PASS。
+
+### 修复：车后自由视角改为绕车身公转
+
+车后视角下拖拽鼠标、右摇杆或陀螺仪「看四周」时，相机原来只是在自己身上
+`rotate_object_local`：机位在车后 5.8 m，轴心因此是车后那一点，视角一动车就被甩出
+画面，不像「绕车观察」。现在改成真正的绕车公转：
+
+- **`game/drive.gd`**：新增 `CHASE_PIVOT_LOCAL`（轴心为车身中心 `y=0.75`）、
+  `_chase_orbit_position()`（把默认机位 `(0, 1.85, 5.8)` 绕轴心旋转：先俯仰再偏航，
+  到车中心距离恒为 5.90 m）。`_look_offset` 只改公转角度，不再让相机原地自转；
+  座舱/前机盖保持「眼位原地转头」，因为镜头本来就在车身里。
+- **保留原取景**：`_chase_look_target()` 由「当前机位 → 车中心」绕视线右轴抬
+  6.76°，车中心始终在画面下方同一角度、前方留路面；注视点在机位更新后再算，
+  `_camera_snap` / 一阶滞后时也不会按旧机位瞄偏。转向时仍由机位滞后绕车画圆，
+  不会「一打方向镜头跟着自转」。
+- **不钻地**：车后视角向下俯仰的有效下限 `CHASE_MIN_PITCH = -0.24 rad`，机位离车
+  原点地面保留约 0.44 m 净空（原先相机在 1.85 m 高处原地低头，改成公转后会绕到
+  车底以下）。
+- **鼠标拖动不再被回中抢**：`_unhandled_input` 收到左键拖动时重置 `_look_idle`；
+  此前拖动超过 0.4 s 后自动回中会和鼠标输入同时生效，表现为「越拖越回弹」。
+- **验证**：`drive_smoke` 新增车后公转断言（右偏航机位移动 >1.5 m 且绕到车左侧、
+  到车中心半径不变、车中心构图角 0.118 rad 不变；向上俯仰机位升高 0.5 m 以上；
+  向下俯仰不低过地面 +0.35 m；座舱自由视角不移动眼位），`drive_smoke` PASS
+  （`chase orbit ok radius=5.90 framing=6.8°`）。小米 13 / Android 17 真机进
+  Baku drive 后用 `adb shell input mouse swipe` 按住左键循环拖动 6 s：拖动中截图
+  可见机位绕到车侧、背景转过约 60° 而车仍在画面同一位置与大小；松手约 2.5 s 后
+  回到车后原位。真机注入未覆盖陀螺仪/右摇杆本身（走同一个 `_look_offset`）。
+
+### 工具链：Rust 1.101 与热点 `#[optimize(speed)]`
+
+- 最低 Rust 版本从 1.94 升到 1.101（21 个独立 crate 的 `rust-version` 同步；
+  `rust-toolchain.toml` 继续跟踪 stable，本机解析为 1.101.0）。Rust 1.101
+  稳定了函数级 `#[optimize]` 属性，README 与构建指南同步更新。
+- 只给 profile 确认的核心热点加 `#[optimize(speed)]`：Jolt 轮胎回调里的
+  `GripState::friction`、每个物理步都会跑的 `VehicleRuntime::apply_suspension_forces`
+  与 `VehicleRuntime::update_thermals_and_fuel`，以及 AI 每帧路径上的
+  `AiDriver::update` 与 `AiSpline::scan_segments`（见 `world/src/vehicle/grip.rs`、
+  `world/src/vehicle/mod.rs`、`world/src/ai.rs`、`track/src/spline.rs`）。
+- M1 release 基准前后差异在噪声内（`world --bench step` 30k 步中位
+  331.2 → 331.0 ms；`track --bench spline` 全量投影 414.4 → 403.6 ms、hint
+  投影 33.5 → 33.0 ms）。release 默认 `opt-level=3` 本就是速度优先，因此该标注
+  不虚报加速；它的价值是给热点函数明确的速度优先约束，并覆盖 `size` 优化档位。
+- 同步修复 1.101 clippy 报错：`physics/src/state.rs` 测试模块位置、`render/src/inipp.rs`
+  的 5 处 lint；并补上 `EXTENDS` 解析循环缺失的 `idx += 1`，避免测试死循环。
+
+### 真机验证与修复：Xiaomi 13 / Android 17（2026-12-26）
+
+设备：小米 13（`2211133C`，序列号 `b7997c1`）· Android 17 / API 37 / HyperOS ·
+arm64-v8a · 1080×2400 / density 440 · 4 KB 页；安装 `--no-bundle` dev APK（debug
+keystore，含 FMOD），模组根目录 `/storage/emulated/0/vettura`（Baku GP 2022 +
+BMW M4 GT3 + 1 个展示车库）。旧包与本机 debug 签名不一致，先卸载再装；HyperOS
+「USB 安装管理」拦截需在设备上解除，首次授予「所有文件访问」后才能扫到共享存储。
+
+- **测试套件结果**：`scripts/android_device_test.py` 最终
+  **21 PASS / 0 FAIL / 3 WARN / 3 SKIP**（报告 `build/android_test/20261226_190336/`）。
+  预检 PF01–PF06、生命周期、首屏 VS01–VS04、功能 FN01–FN09、稳定 ST02 全过；
+  WARN：LC04 前台文本格式、VS03 全屏 3D 场景边缘像素、VS04 展厅环绕镜头 0.8 s
+  内运动（非加载遮罩残留）；SKIP：VS05 未给基准图、VS06 MIUI 方向锁无法旋转、
+  ST03 发行包无 headless 冒烟标记。桌面回归 `drive_smoke` / `touch_pedals_smoke` /
+  `hud_mobile_smoke` / `layout_smoke` / `gyro_smoke` / `i18n_smoke` 全 PASS。
+- **修 Android 返回键直接退出整个游戏**（`game/input/game_input.gd`）：Godot
+  `SceneTree.quit_on_go_back` 在 Android 默认 `true`，导航栈收不到返回，弹窗里按返回
+  直接结束 Activity。`GameInput._ready()` 在 mobile 上设 `quit_on_go_back = false`；
+  真机验证弹窗返回关闭（FN01）、drive 按返回回大厅且进程存活，大厅随后重新预热
+  （534.9 ms）。已补入 `AGENTS.md` 已知坑 14。
+- **修加载期间 3D 渲染争用与移动端预算**（`game/drive.gd`）：真机 Baku（4.6M 顶点、
+  8 个视觉模型、1486→1364 批次）实测：
+  8 ms 预算 + 照常渲染 3D 时赛道视觉阶段 40.8 s、点开始→`[drive] ready` 48.8 s；
+  只把移动端预算放宽到 14 ms（3D 仍渲染）反而 43.2 s / 53.2 s（帧时间被越建越多的
+  3D 提交占满）；加载期间 `get_viewport().disable_3d = true`、到末段预热帧前恢复后
+  降到 **28.4 s / 37.5 s**。旧包（2026-12-22 同步加载日志）约 26.1 s 但全程不可交互；
+  新包加载页持续响应、进度条推进、约 3 s 时点「返回大厅」可立即取消并重新预热。
+  桌面保持 8 ms 预算。
+- **修加载页仍显示触屏踏板**（`game/drive.gd`）：`_ready` 改为
+  `_set_touch_visible(false)`，`_started = true` 后再显示；此前加载遮罩下踏板层
+  （layer 3）仍可见可误触。真机验证：加载页截图无踏板；drive 内 `adb shell input
+  swipe` 按住油门 3 s，HUD 由 `N / 0 km/h` 变为 `1 挡 / 21 km/h / 1506 RPM`；
+  仪表分帧完成后 `leds=10, screens=0`，`vehicles=4 opponents=3`。
+- **修 APK 16 KB 页对齐**（`scripts/audio/pack_fmod.py`）：Android 17 首启弹「16 KB
+  对齐要求」系统兼容性提示（调试包），因 `zipalign -p 4` 只按 4 KiB 对齐、且 FMOD
+  预编译库 ELF LOAD 仍 4 KiB。改为 `zipalign -P 16 4`（旧 build-tools 不认识 `-P`
+  时退回 `-p`），`zipalign -c -P 16 4` 通过；Godot/自有 Rust 扩展/`libfmod_distance_filter.so`
+  均已是 16 KiB LOAD。**遗留**：FMOD 2.02.22 的 `libfmod.so` / `libfmodstudio.so`
+  仍为 4 KiB LOAD，真 16 KB 页设备不满足，需升级 SDK。
+- **大厅预热真机命中**：`[lobby] preheated track in 386.7–660.8 ms`；进 drive 只建
+  Jolt 世界 `world=6.1–11.7 ms`（parse/ai 取预热缓存），物理先就绪；`[drive] FMOD
+  未启动` 为独立音频问题（见下）。
+- **真机遗留：Android 17 FMOD 启动失败**：`_setup_audio` 在 `Studio::create` 返回
+  `FMOD_Studio_System_Create ... (28)`（`FMOD_ERR_INTERNAL`，尚未到 bank/插件加载），
+  游戏按降级继续但无音频。旧日志无 Android 真机 FMOD 成功记录（文档本就标「真机
+  听感未验证」）；下一步升级 FMOD Engine SDK（2.03+，同时争取 16 KB 对齐）后复测。
+  进 drive 墙钟 37.5 s 仍长于旧同步包 26.1 s，是换取可交互/可取消加载的取舍；
+  后续瓶颈为视觉节点与合批忙时，可继续按 §13 思路优化。
+- **测试工具修正**（`scripts/tools/device_*.py`、`android_device_test.py`）：
+  `PF05` 通过 `appops get` 识别 `MANAGE_EXTERNAL_STORAGE`（`dumpsys package` 不打印
+  granted）；`LC03` 的 `dlopen failed` 规则只认自有/Godot/FMOD 库，避免厂商
+  `mapper.qti.so` 误报；启动首屏等待 `[lobby] car loaded` + `[lobby] preheated`
+  后再截图，避免把「正在加载车辆…」遮罩当首屏导致 VS02/FN01 假失败。
+
+### 增强：赛道视觉分帧加载（移动端进入性能）
+
+进赛道不再让主线程在视觉模型实例化上一次卡住数秒——物理先就绪，赛道视觉模型
+按每帧预算分帧补齐，进度条连续推进且加载页可取消。
+
+- **`ext/sim`（`WorldBody`）**：
+  - 新增 `load_track_physics(path, layout)`：只做解析 / Jolt 世界 / AI 线与赛车线 /
+    发车格，"可进入"的物理世界先就绪；失败时旧赛道保持原样（不再先 `unload`）；
+  - 新增 `start_track_visual()` / `step_track_visual(max_nodes)`（`0` = 一次做完）/
+    `track_visual_progress()` / `is_track_visual_building()` / `cancel_track_visual()`；
+  - `track_models::TrackModelsBuild` 复用 `vettura_godot_kn5::builder::Build`
+    （与 `Kn5SceneBuilder` 同一路径）分帧构建 `models.ini` 视觉模型，进度按文件大小
+    加权 + 当前模型节点进度；全部模型完成后才做贴图去重统计与合批；没有可用视觉模型
+    时回退碰撞低模路面；
+  - 同步 `load_track` / `load_track_with_options` 保持兼容，内部同一套准备逻辑。
+- **`godot/kn5/src/merge.rs`**：新增 `MergeJob`，把静态网格合批拆成「扫描实例 →
+  构建批次 → 移除原节点」逐项分步（`merge_static_children` 保留为一次性兼容包装）；
+  `TrackModelsBuild::step` 在模型阶段结束后接着按同一预算推进合批，进度后 10% 归合批。
+  Daytona 2008 → 804 批次的约 1.5–1.7 s 忙时已摊到多帧。
+- **车辆视觉也分帧**（`ext/sim`）：`AcCar::acquire_model_resources()` 取共享资源；
+  `WorldBody.spawn_vehicle_on_grid_staged` / `spawn_vehicle_staged` 立即生成物理车身
+  并把车模 `Build` 入队，`step_vehicle_visuals(max_nodes)` 逐帧构建，每台车建完后自动
+  `bind_wheels`；`vehicle_visuals_progress()` / `is_vehicle_visual_building()` 给进度与
+  状态。原 `spawn_vehicle*` 保持一次性行为。
+- **解析前移（大厅预热）**：新增静态 `WorldBody.preheat_track(path, layout)`——解析
+  `TrackModule`、`fast_lane.ai` 与赛车线优化、维修区线、发车格，写入线程本地缓存；
+  `prepare_track` 命中同路径+布局时直接取走，只付 Jolt 世界创建开销。`lobby.gd`
+  在启动完成、换赛道、换模组根目录、设置改赛道后 `call_deferred` 预热（同一选择只
+  预热一次）。实测预热 ~358–372 ms 在大厅空闲帧完成，进赛道 `physics` 墙钟由
+  ~586–633 ms 降到 ~202 ms。
+- **单步粒度**：`drive.gd` 的 `TRACK_LOAD_STEP_TASKS` 4 → 1，内层循环仍按每帧 8 ms
+  预算反复推进；赛道视觉单步峰值 138 → ~97–105 ms，车辆视觉 147 → ~72–81 ms。
+  `VETTURA_LOAD_TRACE=1` 会额外打印 Rust 侧超过 20 ms 的慢动作（open / build step /
+  merge step），便于定位原子开销。
+- **首帧不抖**：加载末段拆成独立两帧——先显示「正在准备音频…」初始化 FMOD，
+  再显示「正在准备界面…」创建 HUD（各带进度）；`_started` 置真后额外 `await
+  process_frame` 一帧预热（相机/音频/HUD 首次更新与资源提交）再撤加载遮罩；
+  `warm_up_vehicle` 不占尾帧。新增 i18n 英文 "Preparing audio…" / "Preparing interface…"。
+- **`game/drive.gd`**：赛道与车辆均走分帧路径，进度条按真实进度推进；加载页
+  「返回大厅」在加载期间可见并可立即取消；旧扩展无分帧 API 时自动退回一次性路径。
+- **实测**（macOS 无头 · 内置 Daytona roadcourse + 3 辆对手，帧间隔探针）：最慢帧
+  2.1 s → ~0.68 s（仅赛道+车辆分帧）→ ~0.67 s（单步粒度 1 与末段拆帧）→ **~0.24 s**
+  （大厅预热命中，剩 Jolt 世界创建 ~0.2 s 与音频初始化 ~0.21–0.33 s 两段原子开销）；
+  p95 65–107 ms → ~34 ms；预热命中时整体墙钟 ~9.3–9.6 s。赛道视觉分帧约 2.6–3.3 s，
+  合批忙时约 1.5 s，车辆视觉 4 台约 4.0–4.1 s。剩余单步尖峰：单个超大 KN5 节点
+  ~82 ms、单个批次 LOD 生成 ~99 ms（Godot 单次调用的原子开销，已用 trace 标注）。
+- **验证**：`drive_smoke`（真实车模车轮绑定成功、移动 2.38 m）、`touch_pedals_smoke`、
+  `hud_mobile_smoke`、`gyro_smoke`、`layout_smoke`、`i18n_smoke` 全过；合成赛道探针
+  覆盖分帧进度单调、合批分步、取消撤容器并可重启、失败不清空旧世界、同步旧入口兼容；
+  临时探针确认预热缓存命中（physics 墙钟 ~202 ms）与大厅自动预热触发。
+
+### 文档：移动端入口与 iOS 计划搁置
+
+- 新增 [`docs/mobile/mobile-enhancement-overview.md`](docs/mobile/mobile-enhancement-overview.md)
+  作为移动端总入口（能力矩阵 / 现状指针 / 真机验收 / 文档地图），删除 5 行英文草稿；
+- iOS 适配计划标记为**已搁置、保留但不做**，从路线图优先级与各入口移出，
+  [`docs/plans/ios-port.md`](docs/plans/ios-port.md) 仅作历史档案保留；
+- 订正若干与代码脱节的事实：移动端 MSAA 口径、LOD 阈值 1.0、体感四模式、
+  HUD 风格数量、`--no-fmod`、路线图 §13/§14/§16 状态与行号等。
+
+### 修复：无默认车库时大厅不再把赛道模组当车库
+
+编译期没带默认车库（`--no-bundle` / 未选 `--garage` 且没有可打包的车库）时，
+大厅 `_preferred_garage()` 原来会回退到 `ModLibrary.visual_scenes()[0]`；该列表
+按「车 → 赛道 → 车库」排序，赛道排在车库前面，于是未经验证的赛道模组被当成展厅，
+车辆也被按 `AC_PIT_0` / 包围盒摆进赛道里。
+
+- **大厅**（`game/lobby.gd`）：首选车库只认玩家已选的有效车库与构建期默认车库
+  （`mods/ltk_csr_garage`）。两者都没有时不再自动挑任何 mod，改为车辆浮空展示
+  （`FLOAT_HEIGHT = 1.2`，与展厅一致），信息面板显示「无（车辆浮空展示）」；
+  玩家仍可从「车库模组」手动选。加载车库失败后也回到浮空，不留旧位姿。
+- **构建脚本**（`scripts/build/bundle_resources.py`）：`auto_garage()` 从 `mods/`
+  兜底挑默认车库时跳过车模与赛道（`models*.ini`），只收目录根有 `.kn5` 的车库目录；
+  找不到就不打包，运行时走大厅浮空分支。
+
 ### 修复：`--no-fmod` 关不掉 FMOD；桌面导出不带运行库
 
 排查"桌面 CI 明明绿了，是不是根本没接 FMOD"时发现的两个问题。
@@ -61,7 +349,7 @@ Android 那条路上调用它。带 FMOD 的桌面包因此少 `libfmod*.dylib` 
   `slip`/`brake`/`tyre_load` 三个 0..1 的量挨在一起，漏一个或换顺序**编译期
   完全看不出来**（本项目已经因此漏过一次 `brake`，录制出来的声音对不上）。
   现在按键取值，缺键沿用上一帧，于是展厅只需要推 `rpm`/`throttle`。
-  键表见 `docs/audio.md`。
+  键表见 `docs/audio/audio-integration.md`。
 
 顺带修掉 `probes/hud_drive_probe.gd` 的一处解析错误（`var car := _drive._car`
 在"警告即错误"下让整个脚本加载失败，`HUD_DRIVE_DUMP_MATS=1` 那条路径从来没跑过）。
@@ -90,7 +378,7 @@ txDiffuseValue = lerp(txDiffuseValue, txDetailValue * txDiffuseValue, 1 - txDiff
 
 验收：M4 三套涂装（#28 迷彩 / #82 白蓝红 / 原厂深灰）区分明确；Porsche 992
 （18 套）与 Audi R8（13 套）无回归；Daytona 实车 chase 机位涂装正确；
-`godot/kn5` 17 项单元测试全绿。文档同步到 `docs/rendering.md` §4.1。
+`godot/kn5` 17 项单元测试全绿。文档同步到 `docs/rendering/rendering-pipeline-overview.md` §4.1。
 
 新增验收探针 `probes/verify_probe.tscn`：一次跑完「外部 3/4 + 座舱 + 轮毂」
 三组机位，并 dump 每个带 detail 层材质的 `detail_uv_layer` / `uv2_scale` /
@@ -133,7 +421,7 @@ CAR=res://mods/bmw_m4_gt3_acc SKINS=1_2022_st_racing_28,0_2022_bmw_82 \
 
 ### 新增：后视镜、贴图版车底阴影、滑痕
 
-三条都照 AC 的实现搬（参考来源见 `docs/rustyac-code-borrow.md`）：
+三条都照 AC 的实现搬（参考来源见 `docs/references/rustyac-code-snippets.md`）：
 
 - **后视镜**（`game/render/car_mirror.gd` + `mirror_glass.gdshader`）：一张 **4:1** 的
   `SubViewport` 纹理（宽 384 / 高 96，high 档开 MSAA + far 800 m），镜子相机放在车头
@@ -186,7 +474,7 @@ CAR=res://mods/bmw_m4_gt3_acc SKINS=1_2022_st_racing_28,0_2022_bmw_82 \
 - **湿路面黑成一块**：自带 `*_wet` 材质的赛道 albedo 线性值只有 0.04–0.06，平方后
   到 0.002，水膜反光消失。改乘 0.68 + 下限 0.008，标线额外压暗 0.72。
 - `probes/fx_probe.tscn` 新增 `FX_SHOT_CAM` / `FX_SHOT_AT` / `FX_QUIT_AT`（固定机位、
-  稳态截图），并打印车坐标；AC/CSP 语义与逐条对照见 `docs/rendering-references.md`。
+  稳态截图），并打印车坐标；AC/CSP 语义与逐条对照见 `docs/rendering/rendering-references.md`。
 
 ### 变更：车模音频改走 FMOD Studio 直通，删掉自混音链路
 
@@ -394,7 +682,7 @@ Android 内层那份已摘过时会识别为空操作，不会提前恢复。
   `FALLBACK_PROFILES`，不再"安静地全零"——包缺文件也不会整车不可控，日志里
   还留着成因提示；载入成功打一行 `内置 profile 载入 N 份`；
 - `controls_smoke`：新增 `_check_input_hub_profiles()`，`InputHub.builtin_profile_count < 2`
-  或 `fallback_active` 直接红。**导出的 `.app` 也值得跑一遍**（见 docs/build.md §5.8）；
+  或 `fallback_active` 直接红。**导出的 `.app` 也值得跑一遍**（见 docs/build/build-guide.md §5.8）；
 - 新增 `probes/input_map_probe.tscn`：没有手柄也能用合成事件验「InputMap →
   InputHub」这条链（打印每个动作的绑定 + RT/LT/左摇杆的最终轴值）。
 
@@ -535,7 +823,7 @@ AC 的 `.bank` 是 FEV/Designer 容器，没有 Studio 的 `bus:/` 混音树：�
   set_vehicle_state / stop`，GDScript 侧（`drive.gd`、`ai_lap.gd`）同步。
 
 实测（Porsche 992 GT3R，rpm 1000→8000 台阶）：峰值 -10.3…-5.3 dBFS，
-RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
+RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio/audio-integration.md`。
 
 ### 渲染：草卡片重做（噪声场风场 / 圆柱 billboard / 车推草 / 亮度修复）
 
@@ -611,13 +899,13 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
 - 实测（M1 / 1600 px / 强制移动端）：比赛场景每帧图元 10 450 454 → 2 092 297
   （-80%）、fps 39 → 58；截图对比无可见差异。代价是纽北合并阶段
   1.5 s → 3.0 s（LOD 1.3 s / 475 批次），只在载入时付一次。
-- 诊断结论记入 `docs/rendering.md` 3.7：远平面 1800→300 m 图元只掉 5%（远景
+- 诊断结论记入 `docs/rendering/rendering-pipeline-overview.md` 3.7：远平面 1800→300 m 图元只掉 5%（远景
   不是瓶颈），太阳阴影占约一半图元，且与 CSM 分级数/距离无关。
 
 ### 渲染：移动端档位集中收口，移动端真正跑起动态分辨率
 
 对照 Godot 官方《优化 3D 性能》《GPU 优化》《遮挡剔除》《可见性范围》四篇逐条
-核了一遍（结论表见 `docs/rendering.md` 3.6），改掉了几处“文档这么写、代码那么
+核了一遍（结论表见 `docs/rendering/rendering-pipeline-overview.md` 3.6），改掉了几处“文档这么写、代码那么
 跑”的地方：
 
 - 新增 `game/render/render_tier.gd`（`class_name RenderTier`）：移动端判定与
@@ -640,7 +928,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   会被钳到 **16×**（注释说 8×、实际跑最贵一档）。现在桌面 8×、移动端 4×。
 - `project.godot` 新增移动端 feature override：阴影图 2048²、Soft Very Low、
   聚簇元素 128、LOD 阈值 2.0 —— 只在 `mobile` 特性下生效。
-- 文档：`docs/rendering.md` 补 3.2（移动端动态分辨率）、3.6（逐条对照，含
+- 文档：`docs/rendering/rendering-pipeline-overview.md` 补 3.2（移动端动态分辨率）、3.6（逐条对照，含
   “遮挡剔除/光烘焙/Billboard 为什么不做”）。
 - 验证：`display_smoke` 三档（桌面 / 强制移动 / 强制低端）全 PASS；
   `smoke` / `drive_smoke` / `garage_smoke` / `i18n_smoke` / `layout_smoke` PASS。
@@ -976,7 +1264,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
 ### 构建与平台
 
 - 新增 macOS 导出预设（universal 模板，GDExtension 按本机架构）与
-  `docs/build.md` 的 macOS 导出步骤；导出产物 `Vettura.app` 与同级 `mods/`
+  `docs/build/build-guide.md` 的 macOS 导出步骤；导出产物 `Vettura.app` 与同级 `mods/`
   组成可玩目录。
 - `ModLibrary` 在 macOS 导出版额外扫描 `.app` 同级的 `mods/`：AC mod 的
   `extension/*.lua` 放进 `.app/Contents/MacOS` 会被 `codesign` 当成嵌套代码，
@@ -1035,7 +1323,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   碰撞体在 Jolt 的静态三角网里，视觉剔除不影响碰撞。Godot 本身已在
   每个 `MeshInstance3D` 做视锥剔除，剔除单位是合并后的「材质 × 200 m」
   批次；试过按三角形再切块会把纽北批次从 1481 推到 1 万+、Daytona 三角形
-  反而变多，已放弃。详见 `docs/rendering.md` §3.4。
+  反而变多，已放弃。详见 `docs/rendering/rendering-pipeline-overview.md` §3.4。
 
 - **去掉每帧重复的 FX/UI 工作（全平台）**：天气同步 5 Hz、赛道灯光能量 4 Hz、
   刹车盘发光 20 Hz；雨系统的灯光/粒子/雾/屏幕叠层按 5~10 Hz 刷新，干燥天气
@@ -1123,7 +1411,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   - 湿路面在无 SSR 的移动端用 0.22~0.24 粗糙度 + 0.20 介电高光，靠天空
     cubemap 出湿亮高光，金属度仍封顶避免白斑。
 - `gdext/desktop_probe.gd` 的赛道阶段改用工程默认环境（天空/环境光/后处理），
-  探针截图与游戏观感一致。新增 [`docs/rendering.md`](docs/rendering.md)。
+  探针截图与游戏观感一致。新增 [`docs/rendering/rendering-pipeline-overview.md`](docs/rendering/rendering-pipeline-overview.md)。
 
 ### 游戏大厅 / UI
 
@@ -1211,7 +1499,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   `max_wheel_slip_angle()` / `max_wheel_slip_ratio()`，`ai_lap.gd` 每帧喂入挡位
   和侧偏角；换挡声在 fallback 内部由挡位变化触发。`fmod_probe.gd` 同步改成
   8 参数调用。新增诊断例程 `audio/examples/fallback_probe.rs`（输出 WAV +
-  打印选中的采样），用法与验收指标写进 `docs/audio.md`。
+  打印选中的采样），用法与验收指标写进 `docs/audio/audio-integration.md`。
 - 已知限制：F1 2008 bank 没有换挡采样，按“音色只取决于 mod”原则不做补音，
   因此该车没有换挡声；`game/main.tscn` 是静态模型预览页，没有接
   `FmodSystem`，只有 `ai_lap.tscn` / `fmod_probe.tscn` 有声。
@@ -1552,7 +1840,7 @@ RMS -23.5…-15.7 dB，单调上升、无削波。详见 `docs/audio.md`。
   + `road_right`），同一个 182 m 弯在 31° bank 上就是比平地上快；曲率改为
   带符号（`max_curvature_between()` 返回区间内最紧那一点的**带符号**曲率），
   规划器才知道倾斜是帮忙还是拖后腿。
-- **全系统日志**（`gdext/src/logging/`，见 `docs/logging.md`）：`InitStage::Scene`
+- **全系统日志**（`gdext/src/logging/`，见 `docs/logging/logging-module-overview.md`）：`InitStage::Scene`
   安装全局 tracing subscriber；`user://log.cfg`（INI）驱动控制台（stdout）+
   滚动文件（`user://logs/vettura.<日期>.log`，daily × 7）两个 sink，环境变量
   `VETTURA_LOG`/`RUST_LOG` 优先。文件层走非阻塞 writer 线程，物理主循环不等 IO。
@@ -1723,7 +2011,7 @@ adb exec-out screencap -p > /tmp/s.png
 - **`test/` → `mods/`**：目录里放的本来就是本地 AC 车模/赛道资产（gitignore + `.gdignore`），
   原名"test"与测试代码严重混淆。同步更新所有引用：`.gitignore`、
   `game/main.gd` 的 `DEFAULT_CAR_DIR`、`world/assets/audio` 三个真实资产测试的路径、
-  gdext 文档注释、README、docs/godot.md、docs/kn5-format.md。
+  gdext 文档注释、README、docs/godot/godot-integration.md、docs/kn5/kn5-format-spec.md。
 - **新增根级 `AGENTS.md`**：AI 助手仓库导航——目录是什么/不是什么、场景分工约定
   （`gdext/` 探针 vs `game/` 游戏页）、命令速查、提交约定、已知坑清单
   （MCP 导出摘除、`-lc++_shared`、FMOD 不进 APK、`--quit-after` 单位等）。
@@ -1774,7 +2062,7 @@ spatial 侧读屏幕纹理，移动端 `mobile` 渲染器安全。
   `physics_process` 末尾（step + `LapTimer::update` 之后）采样发送；碰撞用只读
   游标消费累积缓冲，不 `drain`；暴露 `reload_telemetry_config()` /
   `set_telemetry_enabled()` / `is_telemetry_enabled()` 给 GDScript。
-- 文档：`docs/telemetry.md`（配置全表、帧格式、行为约定）。
+- 文档：`docs/telemetry/telemetry-overview.md`（配置全表、帧格式、行为约定）。
 
 ## 依赖重构：赛道加载搬入 assets（未定版，2026-11-13）
 
@@ -1800,7 +2088,7 @@ spatial 侧读屏幕纹理，移动端 `mobile` 渲染器安全。
   `gdext → 全部`。插件之间零边。
 - **顺手优化**：删除 `gdext` 每帧每车多余的 `VehicleSnapshot::clone()`
   （33 字段，改传引用）。
-- 文档同步：`docs/architecture.md`（crate 图、职责、赛道数据流）、
+- 文档同步：`docs/architecture/architecture-overview.md`（crate 图、职责、赛道数据流）、
   `world/README.md`、`assets/README.md`、`AGENTS.md`（仓库地图、测试命令、
   crate 边界规则）。
 
@@ -1831,7 +2119,7 @@ spatial 侧读屏幕纹理，移动端 `mobile` 渲染器安全。
   `world_physics` 的 63 例集成测试不变。
 - **验证**：`cargo test --workspace` 全绿（`vettura-track` 25 例、
   `vettura-world` 55 例 + 63 例集成）。
-- 文档同步：`track/README.md`（新）、`world/README.md`、`docs/architecture.md`、
+- 文档同步：`track/README.md`（新）、`world/README.md`、`docs/architecture/architecture-overview.md`、
   `README.md`、`AGENTS.md`。
 
 ## crate 整合：`vettura-core` 并入 `vettura-physics`（未定版，2026-11-17）
@@ -1850,7 +2138,7 @@ spatial 侧读屏幕纹理，移动端 `mobile` 渲染器安全。
 - **收益后的依赖图**：`kn5` / `acdata` / `audio` 零内部依赖 → `physics`
   → `track` → `world` → `assets` → `gdext`。叶子插件比之前少一个，
   且没有 crate 依赖一个"只提供两个函数"的中间层。
-- `docs/architecture.md`、`physics/README.md`、`README.md`、`AGENTS.md`
+- `docs/architecture/architecture-overview.md`、`physics/README.md`、`README.md`、`AGENTS.md`
   同步（crate 清单、"共享约定"小节、仓库地图）。
 - **验证**：`cargo test --workspace` 全绿，无新增警告。
 
@@ -1879,5 +2167,5 @@ spatial 侧读屏幕纹理，移动端 `mobile` 渲染器安全。
 - 踩到并修掉一个自己引入的行为回归：轮胎窗原本是"先绝对值写入、再按平点/
    camber 比例缩放"，第一版把两步都换成 scale 导致窗口每步累积衰减、
   9 例集成测试失败；已恢复为 publish + scale 两个语义。
-- 文档同步：`world/README.md` 模块地图、`docs/architecture.md`（车辆子模块表）、
-  `docs/physics.md` 路径引用。
+- 文档同步：`world/README.md` 模块地图、`docs/architecture/architecture-overview.md`（车辆子模块表）、
+  `docs/physics/physics-overview.md` 路径引用。

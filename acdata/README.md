@@ -24,8 +24,8 @@ let lut = vettura_acdata::Lut::parse(text);     // 精细控制用 parse_with_re
 ## 边界（不放入）
 
 - 车目录结构发现与"读哪个文件"的决策（`assets/` 负责）；
-- 物理语义（字段含义映射在 `assets/physics_mapping.rs`）；
-- 赛道侧专用解析（`models*.ini` / `surfaces.ini` 的语义解析在 `world/track.rs`，
+- 物理语义（字段含义映射在 `assets/src/physics_mapping.rs`）；
+- 赛道侧专用解析（`models*.ini` / `surfaces.ini` 的语义解析在 `assets/src/track.rs`，
   本 crate 只提供通用 INI 读取）。
 
 ## 验证
@@ -37,5 +37,5 @@ cargo run --manifest-path tools/acd-inspect/Cargo.toml -- mods/<车目录>/data.
 
 ## 相关文档
 
-- [`docs/ac-data.md`](../docs/ac-data.md)：acd 容器格式与 key 推导规则
-- [`docs/architecture.md`](../docs/architecture.md)
+- [`docs/acdata/ac-data.md`](../docs/acdata/ac-data.md)：acd 容器格式与 key 推导规则
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)

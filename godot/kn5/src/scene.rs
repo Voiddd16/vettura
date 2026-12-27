@@ -11,7 +11,7 @@
 //! - 不可见节点默认连同子树一起跳过；`SceneOptions::skip_hidden = false` 时
 //!   保留它们（`visible = false`），挂点依然可查。
 //!
-//! 实现细节见 `docs/godot.md` 的“KN5 → 场景的实现要点”。
+//! 实现细节见 `docs/godot/godot-integration.md` 的“KN5 → 场景的实现要点”。
 //!
 //! 实际的节点创建在 [`super::builder`] 里：这里是“一次做完”的入口，需要分帧
 //! 加载（进度条）的调用方请直接使用 `Kn5SceneBuilder`。

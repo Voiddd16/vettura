@@ -6,6 +6,11 @@
 硬约束：**不许针对赛道特调**。任何改动必须由「车的数据 + 线的几何 + 物理模型」推导，
 并且必须在另一条赛道（`mods/fn_nurburgring`）上验证仍能干净跑完。
 
+**测试基准（默认口径）**：赛道 `mods/daytona_2017` 的 `roadcourse`（耐力赛布局）、
+车辆 `mods/trr_porsche_992_gt3r`（911 GT3 R 992）、飞行圈 best、110 档目标
+**104.382 s**。`run_ai_lap_test.py` / `probes/ai_lap.gd` / `assets/tests/ai_lap.rs`
+的默认值均已按此设置（默认车 992 GT3 R、默认 skill 110）。
+
 ---
 
 ## 一、现状（实测）
@@ -729,3 +734,246 @@ Nürburgring nordschleife，1 圈：
 症状极具误导性：**它总是发生在高速弯，而且只在包络提高后出现**，看起来就是
 「AI 撑不住更高的横向加速度」。真正的判据是碰撞速度——`impact > 50 m/s` 且
 `severity = 1.0`、同一帧几十个接触点，那不是撞墙，是穿插。
+
+---
+
+## 十八、AI 速度规划重写：包络前馈与走廊（本轮，已落地）
+
+基线：默认口径（Daytona roadcourse / 992 GT3 R / skill 110）3 圈 `best = 126.58 s`
+（偏线 0.83 m）。逐帧轨迹（`AI_LAP_TRACE`）查出两个规划层问题：
+
+1. **前馈刹车提前且过软**：旧前馈取 `max_d (v² − v_lat(d)²)/(2d)`——只要前方有
+   比当前慢的弯就恒 > 0，车在距弯心 200–300 m 处就踩 0.5–0.6 踏板温柔减速。
+   实测飞行圈 32.7 s 在踩刹车、多数减速段只有 0.5–0.6 g，而车直线能刹 1.0 g 以上。
+   进弯反而带着过高速度推头外抛（只换前馈后立刻复现：偏线 9.76 m）。
+2. **走廊闭式公式忽略摩擦圆**：`√(v_lat² + 2·a·d)` 用直线刹车能力，而控制器在
+   弯里把刹车乘 `friction_budget(demand)`（满横向只剩 45%），刹车点估算偏晚。
+
+改动（`world/src/ai.rs`）：
+
+- **采样走廊 + 反向传播**：horizon 内每个 4 m 采样点的局部限速（曲率弯速含
+  下压力/bank/自标定包络，与 AI 线速提示取小）列出来，从远到近按
+  `a_eff(v,s) = plan_decel(v)·friction_budget(demand(v,κ))` 回推允许速度。
+- **包络斜率前馈**：减速度取包络在下一采样步长上的斜率（除以当前刹车预算，
+  避免与 `brake_budget` 重复扣两次），只在 `speed ≥ target − 1 m/s` 时生效。
+- **坡顶载荷折减**：`n = 1 + (v²·κ_v + bank)/g`（κ_v 由线位置 y 的中心二阶
+  差分——`sample.tangent` 是水平向量，y 恒为 0），clamp 0.35..1.0，同时作用于
+  横向弯速与回推减速度。起因：纽北 15.2 km 坡顶实测 ct=3（一轴车轮卸载），
+  制动只有 2.5 m/s² 而走廊按 11 规划，100/110 档都冲出 18 m。
+- **油门 P 项**：`(err × throttle_gain + 0.3) × skill.throttle`，`throttle_gain`
+  默认 0.25 → 0.6（旧值要误差 3.2 m/s 才给满油，出弯长期半油）。
+- **出弯油门摩擦圆**：`friction_budget(demand, 0.8, 0.25)` → `(0.95, 0.42)`
+  （出弯实测合成 g 只有 1.26 g，极限 1.45 g 以上，保守过度）。
+- **110 档余量**：`skill.margin` 1.0 → 1.01（5% 余量收到 ≈4%）。收到 2% 时定圆
+  p95 0.50 m（贴线，不去冒险），收到 0 时 1.79 m 不通过；1.01 定圆 p95 0.40 m。
+
+实测（同工具、飞行圈 best）：
+
+| 配置 | 圈速 | 最大偏线 | 圈数 |
+| --- | --- | --- | --- |
+| 改前（默认口径） | 126.58 s | 0.83 m | 3/3 |
+| + 采样走廊 + 斜率前馈 | 122.90 s | 1.17 m | 3/3 |
+| + 油门 P 项 0.6 | 122.26 s | 1.18 m | 3/3 |
+| + 出弯摩擦圆 (0.95, 0.42) | 121.58 s | 1.17 m | 3/3 |
+| + margin 1.03 | 119.04 s | 1.23 m | 4/4 |
+| + 坡顶载荷折减（最终，margin 1.01） | **120.77 s** | 1.14 m | 4/4 |
+| 100 档（同代码） | 123.95 s | 0.89 m | 3/3 |
+| 纽北 nordschleife（110） | **509.08 s** | 1.10 m | 1/1（§17 为 533.66 s） |
+
+`ai_skidpad`（110）：R=60/100/200 m 稳态 1.43/1.44/1.49 g，偏线 p95
+0.40/0.25/0.27 m，通过。`world` 单元测试 69 项通过，clippy 无告警。
+`PLAN_BRAKE_GRIP_SHARE` 0.68→0.72 实测更慢（118.44 s、偏线 3.12 m），已回退。
+
+### 剩余差距（120.77 s → 104.382 s = 16.4 s）
+
+- 用实测直线加减速包络 + 当前线曲率的点质量地板：113.7 s（不含摩擦圆，乐观下界）。
+- 车模：直线刹车 ≈11.5 m/s²（真车 1.6–1.8 g）、0-100 ≈5.5 s（真车 3.2 s）、
+  横向 1.45–1.5 g（真车 1.7–1.9 g），约 7–9 s。
+- 赛车线仍是「最小曲率 + 圈速门禁」（M3 未做），估计 2–4 s。
+- 极限处摩擦圆（出弯/循迹）与包络自标定收敛，剩余 2–4 s。
+
+下一步：M3 最小时间赛车线 → M4 车模 → 0–110 档位曲线标定。
+
+---
+
+## 十九、M3 落地与刹车份额标定（本轮）
+
+### M3：最小时间赛车线（`track/src/racing_line.rs`）
+
+- 新增 `optimize_min_time`：从最小曲率解出发，迭代 6 轮「按当前线速度剖面加权
+  （`w_i = v_i/ds_i³`，等价于最小化 `Σ ds·v·κ²`）→ 重解最小曲率」，每轮热启动、
+  保留简化圈速模型下最快的一条；`optimize_if_faster` 改走这条路径，门禁不变。
+- 新增诊断测试 `track/tests/racing_line_real.rs`（ignored，默认读 Daytona
+  `roadcourse/ai/fast_lane.ai`，可用 `VETTURA_AI_LINE` 指别的线）。
+- **实测结论：Daytona 的原始 `fast_lane.ai` 已经是近最小曲率的线**——最小曲率
+  优化只让它移动 0.10 m，最小时间迭代的圈速估计与最小曲率线完全相同
+  （105.72 s vs 105.72 s，两线偏差 0.00 m）。所以 M3 在 Daytona 上**没有圈速
+  收益**（之前「估计 2–4 s」的推算不成立），M3 的 2–4 s 要从差距表里划掉。
+  代码保留（对别的赛道/作者线可能有用），换线不损失。
+
+### 刹车份额 `PLAN_BRAKE_GRIP_SHARE` 0.68 → 0.74
+
+`car_capability` 实测 992 GT3 R（90 °C 暖车、ABS）：直线制动 25–45 m/s 为
+12.3–13.4 m/s²（1.25–1.37 g），模型在 0.68 时只给出 ≈0.61 μ·g，刹车点偏早。
+
+| 配置 | 圈速（飞行圈 best） | 最大偏线 | 圈数 |
+| --- | --- | --- | --- |
+| 0.68（§十八） | 120.77 s | 1.14 m | 4/4 |
+| **0.72** | 119.93 s | 1.25 m | 4/4 |
+| 0.76 | 119.25 s | 1.90 m | 4/4（跑宽） |
+| **0.74（采用）** | **117.56 s** | 1.32 m | 5/5 |
+| 100 档（0.74） | 122.50 s | 1.16 m | 3/3 |
+| 纽北 nordschleife（110，0.74） | 504.39 s | 2.02 m | 1/1 通过 |
+
+`ai_skidpad`（110）通过；`world` 69 项通过、clippy 0 告警。
+另试 `skill.grip` 110 加成 0.03→0.05：整圈 118.67 s（比 0.03 慢）、定圆偏线
+p95 0.67 m 不通过，回退。
+
+### 当前差距（117.56 s → 104.382 s = 13.2 s）
+
+AI 侧：控速规划已到「实测包络 + 2% 余量 + 摩擦圆」的水平，同线可榨的只剩
+极限处循迹/出弯的零点几秒。剩余几乎都在车模（`car_capability` 当前实测）：
+
+- 直线制动 13.4 m/s²（1.37 g）vs 真车 1.6–1.8 g；
+- 0-100 7.31 s（TC 开）/ 4.77 s（关）vs 真车 ≈3.2 s；0-200 15.34 s vs ≈10.5 s；
+- 横向峰值 1.35/1.46/1.59 g（15/25/35 m/s）vs 真车 ≈1.7–1.9 g；稳态定圆 0.88–0.99 g。
+
+下一轮应进 M4（车模：牵引/扭矩映射、ABS/制动、前后平衡），否则 104.382 s
+在物理上不成立。
+
+---
+
+## 二十、AI 参考调校（与手动调校并存，本轮）
+
+产品口径：**玩家自己手动调校（`setup_popup` 滑杆）保持原样；旁边再提供一份
+AI 参考调校**——按项显示建议值，可一键套用后再手动微调。
+
+### 1. `apply_setup` 单位修正（`physics/src/car_setup.rs`）
+
+接线前核对 992 的 `setup.ini` 与 spec 基准值，发现旧实现把声明值当「相对倍数」：
+
+| 项 | setup.ini 声明（992） | spec 基准 | 修正后语义 |
+| --- | --- | --- | --- |
+| `SPRING_RATE_*` | 70–140 | 110000 N/m | N/mm → `×1000`（旧：typeX 钳到 ×10 倍率） |
+| `DAMP_*` | 10600–25000 | 10600 Ns/m | 绝对值写入（旧：当成倍率） |
+| `PACKER_RANGE_*` | 30–80 | 0.055 m | mm → `/1000` |
+| `FRONT_BIAS` | 58–78 | front_share 0.67 | 新接：百分比 → `front_share` |
+| `BRAKE_POWER_MULT` | 80–100 | 3900 N·m | 新接：百分比 → 峰值制动扭矩倍率 |
+| `CAMBER_*` / `PRESSURE_*` / `TOE_OUT_*` | — | — | 语义不变（toe 仍只存不生效） |
+| `WING_*` | 1–5 / 1–12 | — | 仍跳过（待 `wing_*.lut` 查表） |
+| `DIFF_*` / `FUEL` / `ENGINE_LIMITER` | — | — | 仍未映射（无对应字段） |
+
+### 2. AI 调校顾问（`assets/tests/ai_setup_advisor.rs`，ignored）
+
+对每套候选 setup：克隆原厂 `VehicleSpec` → `apply_setup` → 110 档 AI 在默认
+基准（Daytona roadcourse + 992 GT3 R）跑 2 圈（含起步圈）→ 取飞行圈 best；
+坐标下降，每个维度试若干取值，采纳「偏线 ≤ 2 m 且快 > 0.05 s」的最优。
+```bash
+cargo test --manifest-path assets/Cargo.toml --test ai_setup_advisor -- --ignored --nocapture
+```
+实测（2 圈口径，原厂 119.73 s）：`FRONT_BIAS` 67→64 为 119.61 s（−0.12 s）；
+`CAMBER_F` −4/−3/−2 三者圈速完全相同（119.61 s）、`CAMBER_R` 同样无差异；
+`SPRING_F/R` 110/120 原厂即最优。参考表当前只有一项：`FRONT_BIAS = 64`。
+
+### 3. 游戏内并存
+
+- 新增 `game/ai_setup_reference.gd`：`REFERENCES` 表（key = `<车>@<赛道>/<布局>`，
+  由 advisor 输出粘贴生成；匹配要求赛道相符且当前车 `setup_items()` 含全部键）。
+- `game/setup_popup.gd`：有参考时每行滑杆后多一个蓝色 `AI <值>` 标签，底部多一个
+  `套用 AI 参考调校` 按钮（写入 `set_setup` 后刷新）；手动滑杆照常可拖，先套用再
+  微调也行。没有参考条目时两者都不显示。`drive_smoke` 通过（PASS，0 脚本错误）。
+
+### 4. 已知缺口（下一步）
+
+- **调校仍未在运行期写入物理**：`WorldBody.set_setup` 只记录数值与 digest，
+  `apply_setup` 还没接进世界生成/换节路径（`session-format.md` §11 的 P2b 欠账）。
+  advisor 是直接改 spec 跑的，所以表里的数值在仿真里是真的；但玩家在游戏内拖
+  滑杆/套用参考后，还需要 world 侧应用才影响手感。
+- 外倾角、束角、弹簧、阻尼的物理敏感度偏低/为零（实测 camber 三档同圈速），
+  M4 修车模时要一并复核 tyre 的 camber 窗口与悬架几何。
+
+---
+
+## 二十一、M4 前置复核：tyre camber 与悬架几何（本轮）
+
+### 1. camber 调校对物理无效（已修）
+
+**现象**：调校顾问跑 `CAMBER_LF/RF` −4/−3/−2 三档，飞行圈都是 119.61 s
+（0.00 s 差）；静态 camber 从 −4 改到 0 的探针里，运行时 `camber_rad`
+都停在 −3.70°（前）/ −2.50°（后）。
+
+**根因**：`SuspensionSpec::camber_rad()` 在 `geometry.is_some()` 时读
+`SuspensionGeometry::static_camber_rad`——mapping 阶段由硬点派生并固化的
+快照；`apply_setup` 只改 `static_camber_deg`，运行时根本不读它。
+
+**修复**（`physics/src/car_setup.rs`）：`CAMBER_*` 同时写
+`geometry.static_camber_rad`；新增回归 `assets/tests/real_car.rs::
+camber_setup_reaches_the_runtime_camber`（-static −3→−4 必须让
+`camber_rad` 同步 −1°、抓地倍率跟着变）。
+
+**修复后实测**（顾问 2 圈口径，原厂 119.73 s）：
+- `CAMBER_F`：−4 → 119.71 s，−3 → 119.61 s，−2 → 119.69 s（原厂 −3° 最优）
+- `CAMBER_R`：−3 → 119.77 s，−2 → 119.79 s，−1 → 119.74 s（原厂 −2.5° 最优）
+- 结论：camber 现在「1° ≈ 0.1–0.2 s」，原厂值已接近仿真胎的最优点；
+  参考调校表仍只有 `FRONT_BIAS = 64`。
+
+### 2. 992 GT3 R 派生悬架几何复核（`CarFolder::vehicle_spec` 实测）
+
+| 项 | 前轴 | 后轴 | 判定 |
+| --- | --- | --- | --- |
+| 静态外倾 | −3.00° | −2.50° | 与 `suspensions.ini STATIC_CAMBER` 一致 |
+| camber gain | −0.207 rad/m（−11.9°/m） | −0.076 rad/m（−4.4°/m） | 双叉臂 + 后轴更硬，量级合理 |
+| camber 二阶项 | −2.17 rad/m² | −1.57 rad/m² | 3 cm 压缩只贡献 0.1°，可忽略 |
+| 主销后倾 | 10.72° | −5.06°（默认，后轴无后倾） | 前轴符合 GT3 量级 |
+| 主销内倾 KPI | 14.23° | 3.17° | 合理 |
+| 拖距 / 主销偏移距 | 0.051 m / 0.056 m | −0.030 m / 0.132 m | 对称、量级合理 |
+| 侧倾中心高 | −0.031 m | +0.052 m | 低车身前轴可低于地面（已有注释） |
+| bump steer | ±0.116 rad/m | ±0.400 rad/m | 左右镜像，压缩 1 cm 约 0.07°/0.23° |
+| 抗点头 / 抗后蹲 | 0.50 / 0.10（默认） | 0.15（默认）/ 0.50 | 由硬点派生，量级偏高但 GT3 常见 |
+
+复核发现两点**非 bug 但要知道**的现状：
+- 胎的 camber 参数（最优 −3°、窗口 8.59°、损失 0.2）是 `TyreSpec` 默认值，
+  AC 车模数据里没有对应字段可映射；所以 camber 的作用是「软窗口」（1° 误差
+  ≈ 2.3% 抓地倍率），不会像真胎外倾窗口那样陡。
+- 运行时 `camber_rad` 取的是 `geometry` 里的 gain/curvature（未 clamp），
+  `suspension.camber_gain_rad_per_m`（clamp 到 −4..0.5）只在无几何时有意义；
+  两者目前同值，无冲突。
+
+`world` 69 项、`physics` 41 项单元测试通过；Daytona 110 档 3 圈
+**119.46 s / 偏线 1.27 m**（5 圈 best 仍为 117.56 s，无回归）。
+
+---
+
+## 二十二、调校接入运行期物理（本轮）
+
+- `World::apply_vehicle_setup(handle, &CarSetup, &CarSetupEnums)`（`world/src/world.rs`）：
+  克隆当前 `VehicleSpec` → `apply_setup` → `VehicleRuntime::create` 用新规格重建
+  Jolt 车辆与车身（同一 `VehicleHandle`），位置/朝向/线速度/角速度与热状态
+  （胎温、刹车温、油量、磨损、ERS 等，新增 `VehicleRuntime::inherit_state_from`）
+  全部沿用；`body_to_vehicle` 同步，新 body 建成后再移除旧 body。
+- `WorldBody.set_setup` 成功后立刻调用；`start_weekend_session` 在继承 parc fermé
+  调校后对现存车辆重新应用一遍。
+- 验证：
+  - `world` 单测 `applying_a_setup_rebuilds_the_vehicle_in_place_and_reaches_physics`
+    （CAMBER_LF −4 + FRONT_BIAS 62 写进 `view.spec`、姿态保持、落地后 camber 到达
+    −4°、还能正常起步前进）；`world` 70 项全部通过。
+  - Godot 扩展重编后 `probes/weekend_probe.tscn`（会调 `set_setup`）与
+    `game/drive_smoke.tscn` 均 PASS，无脚本错误。
+- 仍未接物理：`PRESSURE_*`（逐轮胎压，`apply_setup` 返回值被忽略）、toe、翼片
+  （待 `wing_*.lut`）、差速器/限转。`set_setup` 仍受出库锁定约束（锁定后拒绝）。
+
+### 二十三补记：调校单位的跨车模交叉验证
+
+用另外三个车模（`TRR_GT3_audi_r8_lms_evo_ii`、`bmw_m4_gt3_acc`、`.cache/ac/devcar`）的
+`setup.ini` / `suspensions.ini` / `brakes.ini` / `tyres.ini` 对照 992 复核 `apply_setup`：
+
+- 确认并修正：`SPRING_RATE_*` ×1000（三车：110/120/140 → 110000/120000/140000 N/m）；
+  `DAMP_*` 绝对值 Ns/m；`CAMBER_*` 度；`FRONT_BIAS` 百分比（67/63/64/53 ↔ 0.67…）；
+  `PRESSURE_*` psi；`PACKER_RANGE_*` mm **改为写 `travel_m`**
+  （三车 `PACKER_RANGE` 0.075/0.085/0.055 m 对应声明 75/85/55；`bump_stop_travel_m`
+  是另一项 `BUMPSTOP_UP`）；`ARB_FRONT`/`ARB_REAR` 直接是 `[ARB]` 的 Nm，
+  **改为 `anti_roll = value × 0.5`**（BMW 40000 ↔ spec 20000）；`BRAKE_POWER_MULT`
+  改为从 `VehicleRuntime.base_spec` 重新应用，重复 `set_setup` 不再叠乘。
+- 只识别不写物理（量纲无可靠依据）：`ROD_LENGTH_*`、`TOE_OUT_*`、`ARB_F`/`ARB_R`
+  （LUT 不在 `data.acd`）、`WING_*`（待查表）。
+- 仍记 unknown：`DIFF_*`/`FUEL`/`ENGINE_LIMITER`/devcar 的 `ROD_LENGTH_HF`/`SPRING_RATE_HF`。

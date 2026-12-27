@@ -1,15 +1,17 @@
 # AGENTS.md — AI 助手仓库导航
 
 给 AI 助手（OpenCode / Claude / 其他 agent）的项目地图与工作规则。
-人类读者请看 [`README.md`](README.md)；深入设计看 [`docs/architecture.md`](docs/architecture.md)。
+人类读者请看 [`README.md`](README.md) 与 [`docs/README.md`](docs/README.md)（文档总入口）；
+深入设计看 [`docs/architecture/architecture-overview.md`](docs/architecture/architecture-overview.md)。
 
 ## 项目一句话
 
-拟真赛车游戏主工程：**Godot 4.8 + 5 个独立 GDExtension + Rust（无 workspace）**。
-每个 crate 都是独立 Cargo 工程；kn5 / sim / audio / render 各出一个 `.gdextension`，
+拟真赛车游戏主工程：**Godot 4.8 + 4 个独立 Rust GDExtension + `addons/fmod` 插件（fmod-gdextension）+ Rust（无 workspace）**。
+每个 crate 都是独立 Cargo 工程；kn5 / sim / render / controls 各出一个 `.gdextension`，
 **扩展之间零依赖**，共享代码放在不定义 `GodotClass` 的胶水库里。
-Rust 负责 AC 格式解析（KN5/ACD/INI）、车辆物理（Jolt 底座 + Chrono 可选后端）、
-FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，不做资产转换。
+Rust 负责 AC 格式解析（KN5/ACD/INI）、车辆物理（Jolt 底座 + Chrono 可选后端）；
+FMOD 音频由 `addons/fmod`（Godot Audio Bus + On Demand）与 GDScript `FmodAudio` 负责；
+GDScript 只做 UI/流程。加载时直读 AC 原格式，不做资产转换。
 
 ## 仓库地图（每个目录是什么 / 不是什么）
 
@@ -27,20 +29,20 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 | `race-control/` | `vettura-race-control`：赛会规则集（事件块 TOML schema / 校验 / 摘要）+ 求值器（`RaceControl`：tick 状态机 / 罚单账本 / 名次 / 19 种赛制），本地与服务端共用，规范见 `race-control/RULESET.md` | 不含物理、Godot、资产解析、UI 文案 |
 | `race-weekend/` | `vettura-race-weekend`：比赛周末编排（清单 TOML / 校验 / 摘要 / 状态机 / 发车格与倒序 / 分段晋级），本地与服务端共用，规范见 `race-weekend/WEEKEND.md` | 不含判罚（走 `race-control`）、不含时刻表与积分 |
 | `world/` | `vettura-world`：Jolt 世界——碰撞三角网安装、多车调度、车辆适配、AI 控制律、圈速计时、遥测、碎片（**只吃纯数据，不解析资产**） | 不做渲染 |
-| `audio/` | `vettura-audio`：`sfx/GUIDs.txt` 事件表 + bank 定位 + **FMOD Studio runtime 直连** | 不解析 bank/FSB（FMOD 负责） |
+| `audio/` | `vettura-audio`：只剩 `sfx/GUIDs.txt` 事件表 + bank 定位（供 `AcCar` 诊断；**不再链接 FMOD**） | 不解析 bank/FSB、不播放（播放由 `game/audio/fmod_audio.gd` + `addons/fmod` 负责） |
 | `godot/` | **Godot 胶水库**（依赖 godot，但**不定义任何 `GodotClass`**，可被多个扩展安全链接）：`common/`（日志、`res://` 路径）、`kn5/`（KN5→网格/材质/贴图缓存/分帧） | 不放扩展类、不放业务逻辑 |
-| `ext/` | **5 个独立扩展**（各自 cdylib + `.gdextension`，互不依赖）：`kn5/`（`Kn5File`/`Kn5SceneBuilder`）、`sim/`（`AcCar`/`VehicleBody`/`WorldBody`/`VetturaLogger`）、`audio/`（`FmodSystem`）、`render/`（`AcVisualCompat`）、`controls/`（`ControlHub`：输入/反馈唯一桥） | 不互相依赖；类必须各自独占 |
+| `ext/` | **4 个独立 Rust 扩展**（各自 cdylib + `.gdextension`，互不依赖）：`kn5/`（`Kn5File`/`Kn5SceneBuilder`）、`sim/`（`AcCar`/`VehicleBody`/`WorldBody`/`VetturaLogger`）、`render/`（`AcVisualCompat`）、`controls/`（`ControlHub`：输入/反馈唯一桥） | 不互相依赖；类必须各自独占；FMOD 不在 Rust 扩展里 |
 | `probes/` | 只剩 **Rust/桌面验证探针**（GDScript 场景，无 Rust 代码，见其 README） | 不是 crate，不放游戏 UI |
 | `game/` | 主游戏场景与回归冒烟（GDScript）：大厅/车库/车辆预览/模组目录/设置/布局；`game/hud/` 是可切换 HUD（`styles/gt7`、`styles/classic`，见其 README） | 不是 Rust 冒烟 |
 | `stylized/` | 风格化渲染子项目：玻璃/HUD/颜色/形状/光照/滤镜 shader 框架（纯 shader+GDScript，见其 README） | 不放游戏逻辑/物理/Rust |
 | `tools/` | `kn5-inspect` / `acd-inspect` / `render-inspect` CLI（格式逆向排查用，各自独立工程） | — |
 | `engine/` | **魔改引擎落点**：Godot 补丁序列（`patches/`）、显示能力契约（`display_contract.json`）、扩展 manifest（`mods/`） | 不是 crate；不放引擎源码/二进制 |
-| `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`extensions.py`（扩展清单）、`clean.py`、`fetch_fmod.py`、`fetch_godot.py`（给 CI 下 Godot）、`load_probe.py`、`check_platform_refs.py` + `check_platform_excludes.py`（平台目录裁剪的两条检查） | 不是游戏代码 |
-| `.github/workflows/` | `nightly.yml`：每晚全平台构建（check+test / macOS+Linux 导出 / Android APK）；`dev-build.yml`：推 `dev` 分支即出 Windows/Linux/Android 的 dev 包（产物名带构建时间、保留 1 天、失败静默重试 3 次；macOS 只在本地出）。**都不带任何 mod 内容**（`--no-bundle`），靠 `export_presets.example.cfg` 补预设，见 `docs/build.md` §5.5–5.6 | 不是可执行代码 |
-| `docs/` | 设计文档 + `plans/`（方案文档，如主项目方案评审稿） | — |
+| `scripts/` | Python 标准库脚本：`build.py`、`android.py`、`clean.py`、`fetch.py`/`tools/fetch.py`（通用拉取）、`audio/fetch_fmod.py` + `prepare_fmod_addon.py`（官方 SDK 与生成插件）、`fetch_godot.py`、`load_probe.py`、平台裁剪检查等 | 不是游戏代码 |
+| `.github/workflows/` | `nightly.yml`：每晚全平台构建（check+test / macOS+Linux 导出 / Android APK）；`dev-build.yml`：推 `dev` 分支即出 Windows/Linux/Android 的 dev 包（产物名带构建时间、保留 1 天、失败静默重试 3 次；macOS 只在本地出）。**都不带任何 mod 内容**（`--no-bundle`），靠 `export_presets.example.cfg` 补预设，见 `docs/build/build-guide.md` §5.5–5.6 | 不是可执行代码 |
+| `docs/` | 分类设计文档 + `README.md`（总入口）+ `mobile/`（移动端总览）+ `plans/`（方案文档，如主项目方案评审稿） | — |
 | `mods/` | **游戏 mod 根目录**（车模/赛道/车库，递归扫描自动分类；数 GB，gitignore + `.gdignore`） | **不是测试代码！** |
-| `addons/` | `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子，见 `docs/bundled-resources.md`） | 导出 APK 时都不进包；`godot_mcp` 的 autoload 会被临时摘除（见下） |
-| `platform/` | **平台专用文件**：`<tag>/`（android/ios/macos/windows/linux/desktop）+ `common/`，导出时按预设的 `exclude_filter` 裁掉别的平台（见 `docs/build.md` §5.7） | 不是第二个 `game/`：只放差异，且**禁止** `.tscn`/`preload()` 静态引用 |
+| `addons/` | `fmod`（**生成目录，不入库**：由 `scripts/prepare_fmod_addon.py` 用官方 FMOD 2.03.16 SDK + 固定插件提交产出）+ `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子） | `godot_mcp`/`vettura_bundle` 导出时排除；`fmod` 生成后随包导出；`godot_mcp` 的 autoload 会被临时摘除 |
+| `platform/` | **平台专用文件**：`<tag>/`（android/ios/macos/windows/linux/desktop）+ `common/`，导出时按预设的 `exclude_filter` 裁掉别的平台（见 `docs/build/build-guide.md` §5.7） | 不是第二个 `game/`：只放差异，且**禁止** `.tscn`/`preload()` 静态引用 |
 | `third_party/` | Chrono C++ 源码（按需拉取，gitignore，只跟踪 README） | — |
 | `android/` `build/` `target/` `.godot/` `.cache/` | 构建产物 / 缓存 | 全部 gitignore，别提交 |
 | `.claude/` `.agents/` `.codegraph/` | AI 技能 / 索引 | gitignore |
@@ -48,7 +50,7 @@ FMOD 音频直连；GDScript 只做 UI/流程。加载时直读 AC 原格式，�
 ## Godot 场景分工约定
 
 - **`probes/*.tscn` = Rust / 桌面验证探针**：`baseline`（真实赛道+车 20s）、`kn5_probe`、
-  `fmod_probe`、`load_probe`、`desktop_probe`、`race_probe`（赛会判定帧流）、
+  `fmod_probe`（fmod-gdextension 音频冒烟）、`load_probe`、`desktop_probe`、`race_probe`（赛会判定帧流）、
   `race_feed_probe`（外部 `race_info` → HUD）、`weekend_probe`（起周末 → 跳过一节 →
   换节 → 摆格 → arm）。headless 或桌面窗口可跑，验证的是 Rust/GDExtension 链路与真实渲染结果。
 - **`game/*.tscn` = 主游戏场景**：`lobby`（游戏大厅：车库模组 + 选车/选赛道 +
@@ -77,10 +79,12 @@ python3 scripts/build.py test                        # cargo test（逐 crate）
 cargo check --manifest-path kn5/Cargo.toml
 cargo test  --manifest-path world/Cargo.toml
 
-# 构建 4 个扩展（debug）
+# 首次/更新后准备生成插件（官方 SDK 缓存在 .cache/fmod）；构建前会自动 --check
+python3 scripts/prepare_fmod_addon.py
+# 构建 4 个 Rust 扩展（debug）
 python3 scripts/build.py host
-for d in ext/kn5 ext/sim ext/audio ext/render; do cargo build --manifest-path $d/Cargo.toml; done
-cargo build --manifest-path ext/audio/Cargo.toml --features fmod   # 接真 FMOD（先 scripts/fetch_fmod.py）
+for d in ext/kn5 ext/sim ext/render ext/controls; do cargo build --manifest-path $d/Cargo.toml; done
+/Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn   # 音频冒烟
 
 python3 scripts/build.py                             # 交互 TUI：选「平台+架构」→ 动作 → flavor → 确认
 python3 scripts/build.py --list                      # 矩阵与可用性（哪些能编、哪些能导出）
@@ -89,8 +93,7 @@ python3 scripts/build.py -p macos+arm64 --flavor release --export               
 python3 scripts/build.py --platform all --dry-run     # 只打印计划
 python3 scripts/build.py check|test|host|android|apk|all   # 固定动作（老用法，详见 scripts/README.md）
 python3 scripts/build.py apk --hud classic                 # HUD 构建选项：auto|gt7|classic|all
-python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk
-python3 scripts/build.py android --fmod && python3 scripts/build.py apk --fmod   # Android 接 FMOD（需先 fetch_fmod.py --android）
+python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk（Gradle 构建；Android AAR 自动化不属于当前准备脚本范围）
 
 # 冒烟（--quit-after N 是帧数不是秒！）
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit-after 1500 res://game/garage_smoke.tscn
@@ -145,20 +148,14 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 1. **`mods/` 是游戏 mod 根目录不是测试**：车模/赛道/车库放这里，几 GB，
    gitignore + `.gdignore`（Godot 不导入）。运行时由 `game/mod_library.gd` 递归
    扫描并自动分类；工程内路径写 `res://mods/...`，用户导入写 `user://mods/...`。
-2. **导出 APK 与 godot_mcp**：`addons/*` 被 exclude_filter 排除，但插件注册的
+2. **导出 APK 与 godot_mcp**：`addons/godot_mcp/*` 被 exclude_filter 排除（`addons/fmod` 保留），但插件注册的
    `MCPRuntimeProbe` autoload 指向 addons，真机启动报 Unrecognized UID。
    `scripts/android.py` 会在导出期临时摘除 autoload + `[editor_plugins]` 条目再恢复，
    不要手工改 `project.godot` 来"修"它。
 3. **Android 链接**：`.cargo/config.toml` 里三个 android target 的
    `-C link-arg=-lc++_shared` 不能删——否则 dlopen 报 `__cxa_pure_virtual`，
    整个 GDExtension 加载失败。
-4. **FMOD 与 APK**：SDK 凭证在 `.fmod.env`，`fetch_fmod.py` 拉取（`--android` 拉
-   Android 包，按 ABI 落到 `.cache/fmod/runtime/android/<abi>/`）。Android 的运行期
-   `.so` **必须进 APK 的 `lib/<abi>/`**（模板 `extractNativeLibs=false`），所以是
-   「`build.py apk --fmod` 导出 → `pack_fmod.py` 注入 Stored + `zipalign -p 4` →
-   `apksigner` 用 debug keystore 重签」；不要试图把 FMOD 写进 `.gdextension` 的
-   `libraries`（缺 SDK 的机器会连普通 APK 都导不出来）。没加 `--fmod` 时 APK 无声音
-   是预期行为。
+4. **FMOD 与 APK（生成目录，不入库）**：`addons/fmod` 由 `python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK 与固定插件提交 `9ed6926` 生成；归档 SHA-256 锁在 `scripts/audio/fmod.lock.json`，凭证放 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，二者都不入库。桌面构建脚本只调用 `prepare_fmod_addon.py --check`，`VETTURA_AUTO_PREPARE=1` 才自动准备。本地不想保存 FMOD 密码时，可让 Actions 用仓库 Secrets 生成制品，再用 `prepare_fmod_addon.py --from-github [RUN_ID]` 下载（只需本地 `gh auth login`；GitHub Secrets 本身不可读回）。旧 `pack_fmod` 注入链路已删除。Android AAR 自动准备是当前非目标；旧 `fetch_fmod` 官方 2.04/2.02 缓存仅历史遗留。
 5. **`--quit-after N` 是帧数**，不是秒；headless 编辑器会加载 EditorPlugin，
    插件日志走 `log_message` 信号不进 stdout。
 6. **物理引擎**：`project.godot` 用 Jolt（`3d/physics_engine="Jolt Physics"`），
@@ -186,13 +183,14 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
    `user://settings.cfg` 的 `[mods] root`；扫描根由 `ModRoots.mods_dir()` 提供，
    别再往 `ModLibrary` 里硬编码 `res://mods`。选择结果走 autoload 的
    `root_pick_finished` 信号，不要给系统对话框传绑定面板的 Callable。
-10. **5 个扩展互不依赖**：`ext/kn5`、`ext/sim`、`ext/audio`、`ext/render`、`ext/controls` 各自
+10. **4 个 Rust 扩展互不依赖**：`ext/kn5`、`ext/sim`、`ext/render`、`ext/controls` 各自
     cdylib + `.gdextension`，共用根 `target/`。不要写 `ext/sim` 依赖 `ext/kn5`
     这类路径——两个 `#[gdextension]` 会让 `gdext_rust_init` 重复定义。需要复用
     Godot 转换代码就放进 `godot/kn5` / `godot/common`（它们没有类）。
     `tracing` 的全局 dispatcher 是**静态链接进每个 dylib** 的，不共享；所以
-    每个扩展都在 `InitStage::Scene` 各装一次 subscriber，写同一个 `user://log.cfg`
-    指定的日志文件（O_APPEND），`VetturaLogger` 只管理 sim 扩展自己的那份。
+    kn5 / sim / render 三个装了日志的扩展都在 `InitStage::Scene` 各装一次
+    subscriber，写同一个 `user://log.cfg` 指定的日志文件（O_APPEND），
+    `VetturaLogger` 只管理 sim 扩展自己的那份（`ext/controls` 不装 subscriber）。
 11. **每个 crate 有自己的 `Cargo.lock`**：改依赖后在对应目录跑一次 `cargo check`，
     别指望根目录有 workspace 锁文件；版本漂移时以 `scripts/build/extensions.py` 的
     清单为准逐个对齐。
@@ -206,25 +204,43 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
     新增/移动 `.gdextension` 后不重扫（`godot --headless --path . --editor --quit`），
     headless 运行就**不会加载**它，表现是"类不存在"（如 `ControlHub` 缺失 →
     `InputHub` 降级 → 车不动），而 cargo 全绿，极易误判。
+14. **Android 返回键默认会直接退出 Activity**：Godot 4 的 `SceneTree.quit_on_go_back`
+    默认 `true`，不关掉的话 `NOTIFICATION_WM_GO_BACK_REQUEST` 根本不会发，导航栈
+    收不到返回（弹窗里按返回整个游戏退出）。`GameInput._ready()` 在 mobile 上设
+    `get_tree().quit_on_go_back = false` 才进统一导航栈（真机验证过）；别删。
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
-| [`docs/architecture.md`](docs/architecture.md) | **先读这个**：crate 图、职责与"不放入"、数据流 |
-| [`docs/physics.md`](docs/physics.md) | 物理子系统全覆盖清单、设计取舍、Chrono 映射边界 |
-| [`docs/godot.md`](docs/godot.md) | Godot 集成：扩展类、场景探针、冒烟层次 |
-| [`docs/rendering.md`](docs/rendering.md) | 渲染层：Forward+/Mobile 后端、天空、后处理、材质映射、湿路面、上采样/动态分辨率/VRS |
+| [`docs/README.md`](docs/README.md) | **文档总入口**：按分类列出全部文档与一句话用途 |
+| [`docs/architecture/architecture-overview.md`](docs/architecture/architecture-overview.md) | **先读这个**：crate 图、职责与"不放入"、数据流 |
+| [`docs/physics/physics-overview.md`](docs/physics/physics-overview.md) | 物理子系统全覆盖清单、设计取舍、Chrono 映射边界 |
+| [`docs/godot/godot-integration.md`](docs/godot/godot-integration.md) | Godot 集成：扩展类、场景探针、冒烟层次 |
+| [`docs/rendering/rendering-pipeline-overview.md`](docs/rendering/rendering-pipeline-overview.md) | 渲染层：Forward+/Mobile 后端、天空、后处理、材质映射、湿路面、上采样/动态分辨率/VRS |
 | [`engine/README.md`](engine/README.md) | 魔改引擎落点：补丁序列、显示能力契约、FSR3.1 扩展 manifest/桥接 |
-| [`docs/build.md`](docs/build.md) | 构建、环境、导出细节 |
-| [`docs/bundled-resources.md`](docs/bundled-resources.md) | **编译时内置资源**：`bundled/` 按类别放车库/车辆/赛道/图形/音频，`--bundle` 原样打进包，运行时拷到 `user://mods/bundled/` |
-| [`docs/audio.md`](docs/audio.md) | FMOD 版本/兼容规则、GUID 事件表 |
-| [`docs/telemetry.md`](docs/telemetry.md) | 实时遥测：`telemetry.cfg` 配置全表、JSON 帧格式、UDP/TCP 输出 |
-| [`docs/kn5-format.md`](docs/kn5-format.md) / [`docs/ac-data.md`](docs/ac-data.md) | 格式逆向记录 |
-| [`docs/roadmap.md`](docs/roadmap.md) | 阶段进度（Phase 0–8）与非目标 |
-| [`docs/user-data.md`](docs/user-data.md) | 玩家的东西放哪儿：`mods/` `logs/` `config/` 的布局与归属 |
-| [`docs/ruleset-bundle.md`](docs/ruleset-bundle.md) | **写赛规包的教程**（含 Lua 逃生舱、沙箱、报错对照表） |
-| [`docs/weekend-plan.md`](docs/weekend-plan.md) | **写周末清单的教程**（分节、发车格、时刻表、常见错误） |
-| [`docs/logging-channels.md`](docs/logging-channels.md) | 日志分通道、清单 schema、时序保证 |
+| [`docs/build/build-guide.md`](docs/build/build-guide.md) | 构建、环境、导出细节 |
+| [`docs/bundled-resources/bundled-resources.md`](docs/bundled-resources/bundled-resources.md) | **编译时内置资源**：`bundled/` 按类别放车库/车辆/赛道/图形/音频，`--bundle` 原样打进包，运行时拷到 `user://mods/bundled/` |
+| [`docs/audio/audio-integration.md`](docs/audio/audio-integration.md) / [`docs/audio/audio-references.md`](docs/audio/audio-references.md) | fmod-gdextension（Godot Audio Bus + On Demand）运行时、事件表与录制链路；外部音频评估与 bank 格式事实 |
+| [`docs/telemetry/telemetry-overview.md`](docs/telemetry/telemetry-overview.md) | 实时遥测：`telemetry.cfg` 配置全表、JSON 帧格式、UDP/TCP 输出 |
+| [`docs/fx/fx-architecture.md`](docs/fx/fx-architecture.md) | FX 子系统：天气/雨/草/灯光/粒子模块化接入与扩展流程 |
+| [`docs/kn5/kn5-format-spec.md`](docs/kn5/kn5-format-spec.md) / [`docs/acdata/ac-data.md`](docs/acdata/ac-data.md) | 格式逆向记录 |
+| [`docs/physics/physics-backend-abstraction.md`](docs/physics/physics-backend-abstraction.md) / [`docs/physics/physics-rapier3d-adapter.md`](docs/physics/physics-rapier3d-adapter.md) | Rapier3D 迁移：后端抽象设计与适配层细节 |
+| [`docs/physics/physics-chrono-removal.md`](docs/physics/physics-chrono-removal.md) / [`docs/physics/physics-migration-checklist.md`](docs/physics/physics-migration-checklist.md) | Chrono 移除计划与逐阶段迁移检查清单 |
+| [`docs/physics/physics-collision-design.md`](docs/physics/physics-collision-design.md) | 后端迁移补充：车辆碰撞与多体世界契约（`WorldBackend`、`ImpactEvent`、分层/CCD/测试矩阵） |
+| [`docs/physics/physics-damage-design.md`](docs/physics/physics-damage-design.md) | 碰撞损伤设计：分区、外观降级方案与性能衰减乘子（气动/转向/制动/轮胎/动力） |
+| [`docs/physics/physics-events-design.md`](docs/physics/physics-events-design.md) | 物理事件系统：统一 `PhysicsEvent` 目录（碰撞/换挡/发动机/ERS/轮胎/制动/悬架）与消费链路 |
+| [`docs/rendering/rendering-references.md`](docs/rendering/rendering-references.md) / [`docs/rendering/rendering-vs-rustyac-comparison.md`](docs/rendering/rendering-vs-rustyac-comparison.md) | AC 草地/雨天外部事实与 rustyAC 渲染对照 |
+| [`docs/roadmap/project-roadmap.md`](docs/roadmap/project-roadmap.md) | 阶段进度（Phase 0–16）与非目标 |
+| [`docs/user-data/user-data-directory.md`](docs/user-data/user-data-directory.md) | 玩家的东西放哪儿：`mods/` `logs/` `config/` 的布局与归属 |
+| [`docs/rules/ruleset-bundle-guide.md`](docs/rules/ruleset-bundle-guide.md) | **写赛规包的教程**（含 Lua 逃生舱、沙箱、报错对照表） |
+| [`docs/rules/weekend-planning.md`](docs/rules/weekend-planning.md) | **写周末清单的教程**（分节、发车格、时刻表、常见错误） |
+| [`docs/logging/logging-module-overview.md`](docs/logging/logging-module-overview.md) / [`docs/logging/logging-channels-reference.md`](docs/logging/logging-channels-reference.md) | 日志模块设计取舍；分通道、清单 schema 与时序保证 |
+| [`docs/visual-mods/visual-mods-compatibility-guide.md`](docs/visual-mods/visual-mods-compatibility-guide.md) | AC 视觉模组兼容规则与模组作者指南 |
+| [`docs/references/rustyac-code-snippets.md`](docs/references/rustyac-code-snippets.md) / [`docs/references/rustyac-project-review.md`](docs/references/rustyac-project-review.md) | rustyAC 可借鉴代码摘录与项目评估 |
+| [`docs/mobile/mobile-enhancement-overview.md`](docs/mobile/mobile-enhancement-overview.md) | **移动端总入口**：平台能力矩阵、已落地/待推进指针、真机验收与文档地图 |
+| [`docs/plans/ios-port.md`](docs/plans/ios-port.md) | iOS 移动端适配历史方案与实测依据（**已搁置**，保留档案、暂不实施） |
+| [`docs/plans/atmosphere-weather.md`](docs/plans/atmosphere-weather.md) | 标准大气与动态天气接入方案（`icao-isa` 主选，暂未改代码） |
+| [`docs/plans/csp-support.md`](docs/plans/csp-support.md) | CSP 支持方案与调查资料（分层目标、ext_config/扩展物理映射、官方索引） |
 | [`docs/plans/`](docs/plans/) | 方案文档（主项目方案 v1.0 等） |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变更与真机验证记录 |

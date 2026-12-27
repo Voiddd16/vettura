@@ -31,8 +31,8 @@ let state = sim.backend().state();    // 读位姿/车轮状态
 
 ## 边界（不放入）
 
-- AC 字段名与解析（`assets/physics_mapping.rs`）——SI 转换发生在该资产边界；
-- 渲染与 Godot 资源（`probes/`）；
+- AC 字段名与解析（`assets/src/physics_mapping.rs`）——SI 转换发生在该资产边界；
+- 渲染与 Godot 资源（`godot/kn5/`、`game/`）；
 - 赛道碰撞与多车世界（`world/`，Jolt 侧）；赛道数据在 `track/`；
 - 文件 IO：核心不读文件，输入由上层构造好结构体传入；
 - Godot 类型。
@@ -48,5 +48,5 @@ cargo build --manifest-path physics/Cargo.toml --features chrono    # 需 third_
 
 ## 相关文档
 
-- [`docs/physics.md`](../docs/physics.md)：子系统全覆盖清单、设计取舍、Chrono 映射边界
+- [`docs/physics/physics-overview.md`](../docs/physics/physics-overview.md)：子系统全覆盖清单、设计取舍、Chrono 映射边界
 - [`third_party/README.md`](../third_party/README.md)：Chrono 版本锁定与拉取方式

@@ -34,7 +34,7 @@
 - [x] TyresFX：TYRES_FX 贴图替换（含 zip）
 - [x] ExtraFX：Bloom/tonemap/SSAO/SSIL 子集
 - [ ] 材质：recipe → `StandardMaterial3D` / `ShaderMaterial`（材质覆盖实际应用）
-- [ ] `game/fx_lab.tscn`：开关/调参/调试视图
+- [ ] FX 开关/调参/调试视图（基于 `game/fx/fx_runtime.tscn`）
 - [ ] 真实 mod 语料覆盖率与性能基准
 
 ## 后续（P2+）

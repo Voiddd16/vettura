@@ -120,7 +120,7 @@
 | `clutch`             | `0..1`       | 手柄/键盘可映射为"自动"（`1.0` 表示踩下？由 profile 决定语义）             |
 | `steering`           | `-1..1`      | **正=左**（沿用现有约定，写进类型文档 + 断言）                          |
 | `handbrake`          | bool         |                                                      |
-| `shift`              | 枚举           | `None / Up / Down / Gear(u8)`——H 挡给具体挡位，序列挡给 Up/Down |
+| `shift`              | 枚举           | `None / Up / Down / Gear(u8)`——统一按目标挡位 `set_gear` 语义落地，序列挡内部拒绝跨档、H 挡按失败检查表挂入；详见 [`../physics/physics-events-design.md`](../physics/physics-events-design.md) §4 |
 | `drs` / `abs` / `tc` | bool         | 驾驶员请求，不是系统状态                                         |
 | `ers`                | 枚举           | 沿用 `ErsMode`                                         |
 | `look`               | `Vec2 -1..1` | 自由视角（现有 `_look_offset` 的来源），与转向分开                    |
@@ -326,7 +326,7 @@ iRacing 的 LFE 音频抓出来再转成扭矩，代价是 17–33 ms 延迟、�
 
 | | 魔改引擎 | 自持 `ext/controls` |
 | --- | --- | --- |
-| 每次发版 | 每个平台都要编引擎 + 生成导出模板；macOS 签名/公证、Android 模板都得跟着走 | 与现在一致（已经 4 个扩展） |
+| 每次发版 | 每个平台都要编引擎 + 生成导出模板；macOS 签名/公证、Android 模板都得跟着走 | 与现在一致（已经 5 个扩展） |
 | 引擎升级 | 补丁 rebase + 全量回归（`engine/patches/4.7/series` 至今为空，FSR3.1 都还没落地，说明这笔税确实在收） | 只跟 GDExtension API 走 |
 | 迭代速度 | 改一行要重编引擎 | `cargo build` 秒级 |
 | 厂商报文常变 | 补丁变成最难迭代的地方 | 正常迭代 |
@@ -356,7 +356,7 @@ iRacing 的 LFE 音频抓出来再转成扭矩，代价是 17–33 ms 延迟、�
 | 阶段                 | 内容                                                                                                            | 行为变化             | 验收                                                                                      |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------- |
 | **P0 语义收敛** ✅     | 建 `vettura-controls`：`ControlFrame` + 轴整形 + profile + 聚合 + `FeedbackFrame`                                   | 无（纯新增）           | 已完成：52 个测试（含 1000 次预算扫描、600 帧恶心输入）；四份旧结构**尚未**接入，见 §7.1 |
-| **P1 InputHub 接管** | `game/input/input_hub.gd` 成为唯一出口，内部先**照搬**现有键盘/手柄/触屏/体感逻辑；`drive.gd`/`main.gd`/`lobby.gd` 只读 `InputHub.frame` | 无（重构）            | `drive_smoke`/`layout_smoke` 不变；右侧摇杆读法三处归一                                              |
+| **P1 InputHub 接管** | `game/controls/input_hub.gd` 成为唯一出口，内部先**照搬**现有键盘/手柄/触屏/体感逻辑；`drive.gd`/`main.gd`/`lobby.gd` 只读 `InputHub.frame` | 无（重构）            | `drive_smoke`/`layout_smoke` 不变；右侧摇杆读法三处归一                                              |
 | **P2 profile 化**   | 轴整形进 Rust；按键/轴映射进 TOML；三级覆盖；设置页加"设备医生"                                                                        | 手感参数变可调；默认值与现在等价 | `controls_smoke`：虚拟设备注入 raw 序列 → 断言 shaped/merged；`gyro_smoke` 的能力位断言扩展为"注册表说可用 ⇔ 该来源真能出数" |
 | **P3 反馈**          | `FeedbackFrame` 落地：A（手柄/手机）+ **扭矩内联的七轨触觉**（无厂商依赖，人人可用）；B 档标准 FFB 单独立项                                         | 新增功能             | 三档降级矩阵逐条过；`deadman` 断线回中；扭矩预算不越限                                                        |
 | **P4 厂商通道**        | `TactileSink` 插槽 + 首个厂商后端（Wheel LFE / 360 Hz 二选一先做），其余按需                                                      | 新增功能             | 单品牌真机验收：七轨可单独开关、切回内联不崩                                                                  |

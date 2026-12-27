@@ -497,7 +497,7 @@ extern "C" void vettura_chrono_build_id(char* out, int32_t out_len) {
 #else
     id += "chrono=unknown ";
 #endif
-    // FP 契约（见 docs/build.md §8.2；不一致会让不同编译器结果分叉）。
+    // FP 契约（见 docs/build/build-guide.md §8.2；不一致会让不同编译器结果分叉）。
 #if defined(__clang__) || defined(__GNUC__)
     id += "fp=strict-no-contract ";
 #elif defined(_MSC_VER)

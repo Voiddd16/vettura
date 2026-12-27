@@ -99,7 +99,7 @@ GDScript 降级成"未标记的 dev 构建"，不报错）。
 | `scripts/build.py` | `Plan.release` → `Plan.flavor`；`--flavor/--profile/--export-mode`；TUI 从两个 checkbox 改成 flavor 单选 |
 | `scripts/android.py` | `step_lib` 的 `--release`、`step_export` 的 `--export-debug` 参数化 |
 | `.gitignore` | 忽略 `game/build_info.json` |
-| `godot/common/src/logging/*` | `Flavor` / `apply_flavor()` / 分区清单 / 会话时钟（见 `logging-channels.md`） |
+| `godot/common/src/logging/*` | `Flavor` / `apply_flavor()` / 分区清单 / 会话时钟（见 `../logging/logging-channels-reference.md`） |
 | `game/build_info.gd`（新） | 读 JSON（`const preload`，不用 `class_name`） |
 | `game/lobby.tscn` / `.gd` | `Hint` 包进 `HintRow`，右侧 `BuildStamp`，按 flavor 显隐 |
 | `game/settings_popup.tscn` / `.gd` | 第 7 个页签「关于」+ 一键导出诊断包 |

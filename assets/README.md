@@ -44,5 +44,5 @@ cargo test --manifest-path assets/Cargo.toml --test track_module -- --ignored   
 
 ## 相关文档
 
-- [`docs/architecture.md`](../docs/architecture.md)「数据流 → 加载一辆 AC 车」
-- [`docs/physics.md`](../docs/physics.md)：映射的物理语义与取舍
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)「数据流 → 加载一辆 AC 车」
+- [`docs/physics/physics-overview.md`](../docs/physics/physics-overview.md)：映射的物理语义与取舍

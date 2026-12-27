@@ -8,7 +8,7 @@
 `DisplayPipeline`）与这里发生关系：
 
 - **不依赖补丁**：FSR 1、FSR 2.2、MetalFX Spatial/Temporal、VRS、XR
-  都是 Godot 4.7 的 Viewport 能力，直接可用；
+  都是 Godot 4.8 的 Viewport 能力，直接可用；
 - **需要补丁**：FSR 3.1（以及后续帧生成、更多 VRS 密度）通过本目录的补丁
   序列接入；运行时检测不到时自动回退到 FSR2/FSR1/MetalFX/原生。
 
@@ -22,7 +22,7 @@ engine/
 │   ├── README.md              # 补丁命名、series、验收
 │   └── 4.7/
 │       ├── FSR31_DESIGN.md    # FSR3.1 要碰的引擎层与验收清单
-│       └── series             # 按顺序应用的 patch 列表（当前为空）
+│       └── series             # 按顺序应用的 patch 列表（当前为空；该 4.7 序列待 rebase 到 4.8）
 └── mods/
     ├── README.md              # manifest 格式与桥接 singleton 契约
     └── example-fsr31/         # 模板：复制成 manifest.json 并启用
@@ -65,10 +65,11 @@ SCALING_3D_MODE_MAX = 7,
 
 ## 补丁工作流
 
-1. 用与 `project.godot` 一致的 Godot 版本（当前 4.7.2）打底：
-   `git clone --branch 4.7.2-stable https://github.com/godotengine/godot`；
-2. 在引擎源码里实现 `engine/patches/4.7/<NNNN-name>.patch` 描述的内容；
-3. 用 `git format-patch` 生成补丁，按 `patches/4.7/series` 顺序维护；
+1. 用与 `project.godot` 一致的 Godot 版本（当前 4.8）打底：
+   `git clone --branch 4.8-stable https://github.com/godotengine/godot`；
+2. 在引擎源码里实现 `engine/patches/4.7/<NNNN-name>.patch` 描述的内容
+   （现有 `patches/4.7` 序列基于 4.7，**待 rebase 到 4.8**）；
+3. 用 `git format-patch` 生成补丁，按 `patches/4.7/series` 顺序维护（待 rebase 到 4.8）；
    检查/应用可用 `python3 scripts/engine_patch.py --source <godot> --check|--apply`；
 4. 构建自定义编辑器/导出模板：
    `scons platform=macos target=editor arch=arm64`（按目标平台调整）；

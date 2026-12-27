@@ -506,11 +506,23 @@ pit_lane 要额外做两件事：按发车格顺序逐车放出、放出的车�
 
 **已知降级点，不要当成已完成**：
 
-1. **调校的物理应用未接通**。`set_setup` 只记录数值与算 digest；`apply_setup`
-   能把 camber/阻尼/弹簧/防倾杆写进 `VehicleSpec`，但已加入 Jolt 世界的车不能
-   原地换 spec——`setup_jolt_with_spec` 会把车切成 Standalone、脱离统一步进，
-   而 `VehicleHandle` 也会失效（发车格、重置、进站都依赖它）。
-   要真正生效，需要给 `world` 加"原地替换 spec"接口，在换节重建车辆时统一应用。
+1. **调校的物理应用已接通（2026-12-16）**。新增 `World::apply_vehicle_setup`
+   （`world/src/world.rs`）：克隆当前 `VehicleSpec` → `apply_setup` → 用新规格
+   重建 Jolt 车辆与车身，**保持 `VehicleHandle`、位姿、车速与热状态不变**
+   （`body_to_vehicle` 同步更新，旧的 body 在新建成功后移除）。
+   `WorldBody.set_setup` 成功后立刻调用它；`start_weekend_session` 在继承调校
+   之后对现存车辆重新应用一遍。`apply_setup` 的单位也已按 `setup.ini` 声明
+   修正（`SPRING_RATE` N/mm、`DAMP_*` Ns/m、`PACKER_RANGE` mm 绝对值；
+   `FRONT_BIAS`/`BRAKE_POWER_MULT` 新接）。回归：`world` 单测
+   `applying_a_setup_rebuilds_the_vehicle_in_place_and_reaches_physics`、
+   `assets/tests/real_car.rs::camber_setup_reaches_the_runtime_camber`。
+   仍缺：**逐轮胎压**（`PRESSURE_*` 返回的列表被忽略）、**toe**、**翼片**、
+   **差速器/限转** 的物理落点。
+   四车模交叉核对后修正：`PACKER_RANGE_*` 写 `travel_m`（不是 `bump_stop_travel_m`，
+   后者来自 `BUMPSTOP_UP`）；`ARB_FRONT`/`ARB_REAR` 按 `[ARB]` 的 Nm 写入
+   `anti_roll = value × 0.5`；`BRAKE_POWER_MULT` 从出厂 `base_spec` 重新应用，
+   重复 `set_setup` 不再叠乘；`ROD_LENGTH_*`/`TOE_OUT_*`/`ARB_F`/`ARB_R` 量纲
+   无依据，改为只识别不写物理。
 2. **逐轮胎压未应用**。`world` 只有整组 `reset_tyres`，没有
    `set_tyre_pressure(handle, wheel, psi)`；胎压值已进摘要与继承。
 3. **静态 toe 只存不算**。`SuspensionSpec.static_toe_rad` 已加，Jolt 没有 toe 入口；

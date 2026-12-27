@@ -20,7 +20,7 @@ singleton；真正的 native 代码必须在引擎/扩展侧编译好。这样�
   "enabled": true,
   "provides": ["upscaler.fsr3_1"],
   "engine": {
-    "min": "4.7",
+    "min": "4.8",
     "patches": ["0001-fsr31.patch"]
   },
   "bridge": {

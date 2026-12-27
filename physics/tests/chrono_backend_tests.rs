@@ -181,7 +181,7 @@ fn steering_changes_heading() {
 
 /// 同进程内的确定性：同一 spec + 同一输入序列，两次运行必须逐位相同。
 ///
-/// 跨编译器/跨机器的逐位一致性靠 docs/build.md §8.2 的浮点 flag 保证，
+/// 跨编译器/跨机器的逐位一致性靠 docs/build/build-guide.md §8.2 的浮点 flag 保证，
 /// 这个测试只守住「后端自身没有引入不确定性」（时间戳、随机数、线程等）。
 #[test]
 fn identical_inputs_produce_bit_identical_states() {

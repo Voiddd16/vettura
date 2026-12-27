@@ -16,7 +16,7 @@ Jolt 世界。拆出来之后，这层数据可以被不跑物理的工具/分�
 | `groove.rs` | `GrooveMap`：位置驱动橡胶堆积（`groove.ini`）→ 行驶线随时间提升抓地 |
 | `weather.rs` | `Weather`：湿滑/积水/温度/风/空气密度对抓地、滚阻、气动的影响 |
 | `spline.rs` | `AiSpline`（`fast_lane.ai` / `pit_lane.ai` / `ideal_line.ai` v7）解析、投影、按里程采样、逐点曲率；`from_points` / `with_geometry` 用于程序生成与重建线 |
-| `racing_line.rs` | 赛道宽度内的赛车线重排：最小化离散曲率（坐标下降 + 超松弛），横向斜率/平滑钳制，用 `Σ ds·√κ` 简化圈速门禁决定是否采纳；`optimize_if_faster` 是调用入口 |
+| `racing_line.rs` | 赛道宽度内的赛车线重排：最小化离散曲率（坐标下降 + 超松弛），横向斜率/平滑钳制；`optimize_min_time` 迭代「速度加权曲率 → 重解」（最小时间线），`optimize_if_faster` 用简化圈速门禁决定是否采纳 |
 | `section.rs` | `TrackSection`：`sections.ini` 的分段边界语义 |
 | `lib.rs` | `TrackError` / `TrackResult` 与公开重导出 |
 
@@ -57,5 +57,5 @@ cargo bench --manifest-path track/Cargo.toml --bench spline   # AI 线投影全�
 
 ## 相关文档
 
-- [`docs/physics.md`](../docs/physics.md)：表面/天气/橡胶模型细节
-- [`docs/architecture.md`](../docs/architecture.md)：crate 图与数据流
+- [`docs/physics/physics-overview.md`](../docs/physics/physics-overview.md)：表面/天气/橡胶模型细节
+- [`docs/architecture/architecture-overview.md`](../docs/architecture/architecture-overview.md)：crate 图与数据流

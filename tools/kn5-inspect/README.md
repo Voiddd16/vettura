@@ -24,4 +24,4 @@ cargo run --manifest-path tools/kn5-inspect/Cargo.toml -- --synth               
 典型排查流程：车模加载不对 → `--nodes` 看 `WHEEL_*` 挂点位置与层级 →
 `--materials` 看贴图槽位/ shader → `--extract-dds` 抽贴图单独验证。
 
-格式细节见 [`docs/kn5-format.md`](../../docs/kn5-format.md)。
+格式细节见 [`docs/kn5/kn5-format-spec.md`](../../docs/kn5/kn5-format-spec.md)。
