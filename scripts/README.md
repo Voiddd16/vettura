@@ -301,7 +301,7 @@ GitHub Secrets 只能写入、不能通过 API 读回；本地不应依赖仓库
 
 ```bash
 python3 scripts/prepare_fmod_addon.py --from-github --platform macos
-python3 scripts/prepare_fmod_addon.py --status --platform macos  # --check 同样可用
+python3 scripts/prepare_fmod_addon.py --check --platform macos
 ```
 
 `--from-github` 默认取 `main` 上最近一次成功的准备运行，也可显式指定 `RUN_ID`；下载后会校验 `.ready.json` 的 FMOD 版本、插件提交和平台再安装到 `addons/fmod`。本地不需要读取 FMOD Secrets。
