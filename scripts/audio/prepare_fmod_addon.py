@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""准备生成的 addons/fmod：官方 SDK → 编译 GDExtension → 安装运行库/AAR → 写就绪戳。
+"""准备生成的 addons/fmod：官方 SDK → 编译 GDExtension → 安装运行库 → 写就绪戳。
 
 仅做编排；下载/进度/校验/解压复用 scripts/tools/fetch.py 与 fetch_fmod.py。
-当前自动构建支持 macOS 宿主（macOS universal，可附加 Android arm64/x86_64）。
+支持 macOS、Linux、Windows 原生宿主；Android AAR 自动化不是本脚本的目标。
 生成的 addons/fmod 与 .cache 都不入库。
 """
-
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
-import tempfile
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -30,17 +26,30 @@ from fetch import FetchError, sha256_file  # noqa: E402
 PLUGIN_REPO = "https://github.com/Voiddd16/fmod-gdextension.git"
 PLUGIN_BRANCH = "feat/event-velocity"
 PLUGIN_COMMIT = "9ed6926264610e0a3f7cab22347e84f489108277"
-CACHE = ROOT / ".cache" / "fmod"
-REPO = ROOT / ".cache" / "fmod-gdextension-build"
-TOOLS = ROOT / ".cache" / "fmod-build-tools"
-SCONS_CACHE = ROOT / ".cache" / "fmod-scons-cache"
+CACHE = Path(os.environ.get("VETTURA_FMOD_CACHE_DIR", ROOT / ".cache" / "fmod"))
+REPO = Path(os.environ.get("VETTURA_FMOD_PLUGIN_DIR", ROOT / ".cache" / "fmod-gdextension-build"))
+TOOLS = Path(os.environ.get("VETTURA_FMOD_TOOLS_DIR", ROOT / ".cache" / "fmod-build-tools"))
+SCONS_CACHE = Path(os.environ.get("VETTURA_FMOD_SCONS_CACHE", ROOT / ".cache" / "fmod-scons-cache"))
 LOG_DIR = CACHE / "build-logs"
-ADDON = ROOT / "addons" / "fmod"
+ADDON = Path(os.environ.get("VETTURA_FMOD_ADDON_DIR", ROOT / "addons" / "fmod"))
 OVERLAY = Path(__file__).resolve().parent / "fmod_overlay"
+DESKTOP = ("macos", "linux", "windows")
 
 
 def log(level: str, message: str) -> None:
     print(f"[prepare-fmod] {level} {message}", flush=True)
+
+
+def host_platform() -> str:
+    return {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(
+        platform.system(), platform.system().lower())
+
+
+def host_arch() -> str:
+    machine = platform.machine().lower()
+    if platform.system() == "Windows":
+        return "arm64" if machine in ("arm64", "aarch64") else "x86_64"
+    return "arm64" if machine in ("arm64", "aarch64") else "x86_64"
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -81,7 +90,7 @@ def ensure_scons() -> dict[str, str]:
     probe = subprocess.run([sys.executable, "-c", "import SCons"], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if probe.returncode != 0:
-        log("INFO", "安装 SCons 到 .cache/fmod-build-tools")
+        log("INFO", "安装 SCons 到缓存工具目录")
         TOOLS.mkdir(parents=True, exist_ok=True)
         run([sys.executable, "-m", "pip", "install", "--quiet", "--target", str(TOOLS), "scons"],
             env=env, log_name="install-scons.log")
@@ -89,7 +98,7 @@ def ensure_scons() -> dict[str, str]:
 
 
 def _patch_macos_include(repo: Path) -> None:
-    """本机 CLT 的 clang 不会自动加入 SDK 内的 libc++ 头；给缓存 SConstruct 加可选 include。"""
+    """本机 CLT 的 clang 若不会自动加入 SDK 内 libc++ 头，给缓存 SConstruct 加可选 include。"""
     sconstruct = repo / "SConstruct"
     text = sconstruct.read_text()
     if "FMOD_BUILD_EXTRA_INCLUDE" in text:
@@ -121,127 +130,92 @@ def ensure_sdk(plat: str, force: bool = False) -> Path:
                                      expected_sha256=expected)
 
 
-def _symlink_sdk(repo: Path, name: str, api_dir: Path) -> None:
+def _link_sdk(repo: Path, name: str, api_dir: Path) -> None:
     libs = repo / "libs"
     libs.mkdir(exist_ok=True)
     link = libs / name
-    target = os.path.relpath(api_dir, libs)
     if link.is_symlink():
-        if os.readlink(link) == target:
+        if os.readlink(link) == os.path.relpath(api_dir, libs):
             return
         link.unlink()
     elif link.exists():
-        shutil.rmtree(link)
-    os.symlink(target, link)
+        if link.is_dir():
+            shutil.rmtree(link)
+        else:
+            link.unlink()
+    if platform.system() == "Windows":
+        shutil.copytree(api_dir, link)
+    else:
+        os.symlink(os.path.relpath(api_dir, libs), link)
+
+
+def _scons_targets(targets: tuple[str, ...], platform_name: str, arch: str,
+                   env: dict[str, str], prefix: str) -> None:
+    jobs = str(os.cpu_count() or 4)
+    for target in targets:
+        log("BUILD", f"{platform_name} {arch} {target}")
+        run([sys.executable, "-m", "SCons", f"platform={platform_name}", f"arch={arch}",
+             f"target={target}", f"-j{jobs}", "fmod_lib_dir=libs/"],
+            cwd=REPO, env=env, log_name=f"{prefix}-{arch}-{target}.log")
 
 
 def build_macos(api_dir: Path) -> None:
     env = ensure_scons()
-    _symlink_sdk(REPO, "osx", api_dir)
+    _link_sdk(REPO, "osx", api_dir)
     sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
     include = Path(sdk) / "usr/include/c++/v1"
     if include.is_dir():
         _patch_macos_include(REPO)
         env["FMOD_BUILD_EXTRA_INCLUDE"] = str(include)
-    jobs = str(os.cpu_count() or 4)
-    for target in ("editor", "template_debug", "template_release"):
-        log("BUILD", f"macOS universal {target}")
-        run([sys.executable, "-m", "SCons", "platform=macos", "arch=universal",
-             f"target={target}", f"-j{jobs}", "fmod_lib_dir=libs/"],
-            cwd=REPO, env=env, log_name=f"macos-{target}.log")
-    _compile_distance_filter_macos(api_dir)
-
-
-def _compile_distance_filter_macos(api_dir: Path) -> None:
+    _scons_targets(("editor", "template_debug", "template_release"), "macos", "universal",
+                   env, "macos")
     source = api_dir / "core/examples/plugins/fmod_distance_filter.cpp"
     out = CACHE / "build/macos/libfmod_distance_filter.dylib"
     out.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["CPLUS_INCLUDE_PATH"] = str(api_dir / "core/inc")
-    log("BUILD", "macOS Distance Filter（官方 2.03.16 源码，universal）")
+    cenv = os.environ.copy()
+    cenv["CPLUS_INCLUDE_PATH"] = str(api_dir / "core/inc")
+    log("BUILD", "macOS Distance Filter（官方源码，universal）")
     run(["clang++", "-std=c++17", "-O2", "-dynamiclib", "-arch", "x86_64", "-arch", "arm64",
          f"-I{api_dir / 'core/inc'}", str(source), "-o", str(out)],
-        env=env, log_name="distance-filter-macos.log")
+        env=cenv, log_name="distance-filter-macos.log")
 
 
-def ensure_ndk() -> Path:
-    candidates = [os.environ.get("ANDROID_NDK_ROOT"), os.environ.get("ANDROID_NDK_HOME")]
-    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-    if (sdk / "ndk").is_dir():
-        candidates.extend(sorted((p for p in (sdk / "ndk").iterdir() if p.is_dir()), reverse=True))
-    for value in candidates:
-        if value and (Path(value) / "toolchains/llvm/prebuilt").is_dir():
-            return Path(value)
-    raise FetchError("找不到 Android NDK（设置 ANDROID_NDK_ROOT 或安装 NDK 28.x）")
-
-
-def build_android(api_dir: Path, mac_api_dir: Path) -> None:
+def build_linux(api_dir: Path) -> None:
     env = ensure_scons()
-    ndk = ensure_ndk()
-    env["ANDROID_NDK_ROOT"] = env["ANDROID_NDK_HOME"] = str(ndk)
-    _symlink_sdk(REPO, "android", api_dir)
-    jobs = str(os.cpu_count() or 4)
-    for target in ("template_debug", "template_release"):
-        for arch in ("arm64", "x86_64"):
-            log("BUILD", f"Android {arch} {target}")
-            run([sys.executable, "-m", "SCons", "platform=android", f"arch={arch}",
-                 f"target={target}", f"-j{jobs}", "fmod_lib_dir=libs/"],
-                cwd=REPO, env=env, log_name=f"android-{arch}-{target}.log")
-    source = mac_api_dir / "core/examples/plugins/fmod_distance_filter.cpp"
-    if not source.is_file():
-        raise FetchError(f"缺少官方 Distance Filter 源码：{source}")
-    bin_dir = ndk / "toolchains/llvm/prebuilt/darwin-x86_64/bin"
-    for abi, compiler in (("arm64", "aarch64-linux-android24-clang++"),
-                          ("x86_64", "x86_64-linux-android24-clang++")):
-        out = CACHE / "build/android" / abi / "libfmod_distance_filter.so"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        run([str(bin_dir / compiler), "-std=c++17", "-O2", "-shared", "-fPIC",
-             f"-I{mac_api_dir / 'core/inc'}", str(source), "-o", str(out)],
-            log_name=f"distance-filter-android-{abi}.log")
+    _link_sdk(REPO, "linux", api_dir)
+    arch = host_arch()
+    _scons_targets(("editor", "template_debug", "template_release"), "linux", arch, env, "linux")
+    source = api_dir / "core/examples/plugins/fmod_distance_filter.cpp"
+    out = CACHE / "build/linux" / arch / "libfmod_distance_filter.so"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    compiler = shutil.which("clang++") or shutil.which("g++") or "c++"
+    log("BUILD", f"Linux {arch} Distance Filter（官方源码）")
+    run([compiler, "-std=c++17", "-O2", "-shared", "-fPIC", f"-I{api_dir / 'core/inc'}",
+         str(source), "-o", str(out)], log_name=f"distance-filter-linux-{arch}.log")
 
 
-def package_android(api_dir: Path) -> None:
-    native = REPO / "demo/addons/fmod/libs/android"
-    templates = {v: ADDON / f"libs/android/fmod-{v}.aar" for v in ("debug", "release")}
-    if not all(p.is_file() for p in templates.values()):
-        raise FetchError("缺少 AAR 模板；请先在可正常访问 Gradle 依赖的环境运行 "
-                         "android-plugin/gradlew :library:assemble")
-    out_dir = CACHE / "build/android"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for variant, target, lfix in (("debug", "template_debug", "L"),
-                                  ("release", "template_release", "")):
-        replacements: dict[str, Path] = {"libs/fmod.jar": api_dir / "core/lib/fmod.jar"}
-        for arch, abi in (("arm64", "arm64-v8a"), ("x86_64", "x86_64")):
-            replacements[f"jni/{abi}/libGodotFmod.android.{target}.{arch}.so"] = (
-                native / arch / f"libGodotFmod.android.{target}.{arch}.so")
-            replacements[f"jni/{abi}/libfmod{lfix}.so"] = api_dir / f"core/lib/{abi}/libfmod{lfix}.so"
-            replacements[f"jni/{abi}/libfmodstudio{lfix}.so"] = (
-                api_dir / f"studio/lib/{abi}/libfmodstudio{lfix}.so")
-        out = out_dir / f"fmod-{variant}.aar"
-        with zipfile.ZipFile(templates[variant]) as zin, zipfile.ZipFile(
-                out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-            names = set()
-            for info in zin.infolist():
-                names.add(info.filename)
-                data = (replacements[info.filename].read_bytes() if info.filename in replacements
-                        else zin.read(info))
-                entry = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                entry.compress_type = info.compress_type
-                entry.external_attr = info.external_attr
-                zout.writestr(entry, data)
-            if set(replacements) - names:
-                raise FetchError(f"{templates[variant].name} 缺少待替换条目")
-        log("OK", f"生成 Android AAR {out.name}")
+def build_windows(api_dir: Path) -> None:
+    env = ensure_scons()
+    _link_sdk(REPO, "windows", api_dir)
+    arch = host_arch()
+    _scons_targets(("editor", "template_debug", "template_release"), "windows", arch, env, "windows")
+    source = api_dir / "core/examples/plugins/fmod_distance_filter.cpp"
+    out = CACHE / "build/windows" / arch / "fmod_distance_filter.dll"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    log("BUILD", f"Windows {arch} Distance Filter（官方源码）")
+    run(["cl", "/nologo", "/LD", "/O2", f"/I{api_dir / 'core/inc'}", str(source),
+         f"/Fe:{out}"], env=env, log_name=f"distance-filter-windows-{arch}.log")
 
 
-def install(platforms: list[str]) -> None:
+def install(plat: str) -> None:
     source_addon = REPO / "demo/addons/fmod"
     if not ADDON.exists():
         shutil.copytree(source_addon, ADDON, ignore=shutil.ignore_patterns("libs", ".gitignore"))
     for item in OVERLAY.iterdir():
         if item.is_file():
             shutil.copy2(item, ADDON / item.name)
-    if "macos" in platforms:
+    arch = host_arch()
+    if plat == "macos":
         dest = ADDON / "libs/macos"
         if dest.exists():
             shutil.rmtree(dest)
@@ -249,56 +223,79 @@ def install(platforms: list[str]) -> None:
         (ADDON / "plugins/macos").mkdir(parents=True, exist_ok=True)
         shutil.copy2(CACHE / "build/macos/libfmod_distance_filter.dylib",
                      ADDON / "plugins/macos/libfmod_distance_filter.dylib")
-    if "android" in platforms:
-        for arch in ("arm64", "x86_64"):
-            target = ADDON / f"plugins/android/{arch}"
-            target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(CACHE / f"build/android/{arch}/libfmod_distance_filter.so",
-                         target / "libfmod_distance_filter.so")
-        dest = ADDON / "libs/android"
-        dest.mkdir(parents=True, exist_ok=True)
-        for variant in ("debug", "release"):
-            shutil.copy2(CACHE / f"build/android/fmod-{variant}.aar", dest / f"fmod-{variant}.aar")
+    elif plat == "linux":
+        _install_arch_libs(source_addon, "linux", arch, "libfmod_distance_filter.so")
+    elif plat == "windows":
+        _install_arch_libs(source_addon, "windows", arch, "fmod_distance_filter.dll")
+
+
+def _install_arch_libs(source_addon: Path, plat: str, arch: str, filter_name: str) -> None:
+    src = source_addon / "libs" / plat / arch
+    if not src.is_dir():
+        raise FetchError(f"插件构建产物缺失：{src}")
+    dest = ADDON / "libs" / plat / arch
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dest)
+    plugin_dest = ADDON / "plugins" / plat / arch
+    plugin_dest.mkdir(parents=True, exist_ok=True)
+    built_plugin = CACHE / "build" / plat / arch
+    if plat == "linux":
+        shutil.copy2(built_plugin / filter_name, plugin_dest / filter_name)
+    else:
+        shutil.copy2(built_plugin / filter_name, plugin_dest / filter_name)
+
+
+def stamp_path() -> Path:
+    return ADDON / ".ready.json"
+
+
+def is_ready(plat: str) -> tuple[bool, str]:
+    path = stamp_path()
+    if not path.is_file():
+        return False, f"缺少就绪戳 {path}"
+    try:
+        stamp = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return False, f"就绪戳无法读取：{error}"
+    if stamp.get("fmod_version") != fetch_fmod.DEFAULT_VERSION:
+        return False, "FMOD 版本与锁文件不符"
+    if stamp.get("plugin_commit") != PLUGIN_COMMIT:
+        return False, "插件提交与锁不符"
+    if plat not in stamp.get("platforms", []):
+        return False, f"未准备平台 {plat}"
+    return True, "就绪"
 
 
 def write_stamp(platforms: list[str]) -> None:
-    stamp = {
-        "fmod_version": fetch_fmod.DEFAULT_VERSION,
-        "plugin_commit": PLUGIN_COMMIT,
-        "platforms": platforms,
-        "built_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-    }
-    (ADDON / ".ready.json").write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
-    log("OK", f"addons/fmod 就绪：{', '.join(platforms)}")
+    stamp = {"fmod_version": fetch_fmod.DEFAULT_VERSION, "plugin_commit": PLUGIN_COMMIT,
+             "platforms": platforms,
+             "built_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    stamp_path().write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--android", action="store_true", help="同时构建并安装 Android AAR")
-    parser.add_argument("--force", action="store_true", help="强制重新下载官方归档")
+    parser.add_argument("--platform", choices=DESKTOP, default=host_platform(),
+                        help="要准备的目标平台（默认当前宿主）")
+    parser.add_argument("--force", action="store_true", help="强制重新下载官方归档并重建")
     parser.add_argument("--check", action="store_true", help="只检查就绪戳，不构建")
     args = parser.parse_args(argv)
-    platforms = ["macos"] + (["android"] if args.android else [])
     try:
-        if platform.system() != "Darwin":
-            raise FetchError("当前自动构建仅支持 macOS 宿主（可附加 Android）")
         if args.check:
-            stamp = json.loads((ADDON / ".ready.json").read_text(encoding="utf-8"))
-            ok = (stamp.get("fmod_version") == fetch_fmod.DEFAULT_VERSION
-                  and stamp.get("plugin_commit") == PLUGIN_COMMIT
-                  and set(platforms).issubset(stamp.get("platforms", [])))
-            log("OK" if ok else "ERROR", "就绪" if ok else "addons/fmod 缺少或版本不符")
+            ok, reason = is_ready(args.platform)
+            log("OK" if ok else "ERROR", reason if ok else f"{reason}；请运行 python3 scripts/prepare_fmod_addon.py")
             return 0 if ok else 1
-        mac_api = ensure_sdk("macos", force=args.force)
+        if args.platform != host_platform():
+            raise FetchError(f"只能在对应宿主原生构建 {args.platform}（当前 {host_platform()}）")
+        api = ensure_sdk(args.platform, force=args.force)
         ensure_source()
-        build_macos(mac_api)
-        if args.android:
-            android_api = ensure_sdk("android", force=args.force)
-            build_android(android_api, mac_api)
-            package_android(android_api)
-        install(platforms)
-        write_stamp(platforms)
+        {"macos": build_macos, "linux": build_linux, "windows": build_windows}[args.platform](api)
+        install(args.platform)
+        write_stamp([args.platform])
+        log("OK", f"addons/fmod 就绪：{args.platform}")
         return 0
     except (FetchError, OSError, ValueError, KeyError) as error:
         log("ERROR", str(error))

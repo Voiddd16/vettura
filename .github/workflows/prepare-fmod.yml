@@ -1,0 +1,75 @@
+name: Prepare FMOD addon (desktop)
+
+# 官方 SDK 需要 FMOD 账号，只在受信任的 main 推送或手动触发时运行；不供 fork PR 使用。
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ignore archive/build caches"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "scripts/tools/fetch.py"
+      - "scripts/audio/fetch_fmod.py"
+      - "scripts/audio/fmod.lock.json"
+      - "scripts/audio/prepare_fmod_addon.py"
+      - "scripts/audio/fmod_overlay/**"
+      - ".github/workflows/prepare-fmod.yml"
+
+jobs:
+  prepare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos
+            name: macOS universal
+          - os: ubuntu-24.04
+            platform: linux
+            name: Linux x86_64
+          - os: windows-latest
+            platform: windows
+            name: Windows x64
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONIOENCODING: utf-8
+      FMOD_USER: ${{ secrets.FMOD_USER }}
+      FMOD_PASS: ${{ secrets.FMOD_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Enable MSVC toolchain (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Cache official archives and plugin build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/fmod/archives
+            .cache/fmod-gdextension-build
+            .cache/fmod-scons-cache
+            .cache/fmod-build-tools
+          key: fmod-20316-${{ runner.os }}-${{ hashFiles('scripts/audio/fmod.lock.json') }}
+      - name: Run fetch/tests
+        run: python -m unittest discover -s scripts/tests
+      - name: Prepare FMOD addon from official SDK
+        shell: bash
+        run: |
+          args="--platform ${{ matrix.platform }}"
+          if [ "${{ inputs.force }}" = "true" ]; then args="$args --force"; fi
+          python scripts/prepare_fmod_addon.py $args
+          python scripts/prepare_fmod_addon.py --check --platform ${{ matrix.platform }}
+      - name: Upload generated addon
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmod-addon-${{ matrix.platform }}
+          path: addons/fmod
+          retention-days: 1
