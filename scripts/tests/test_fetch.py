@@ -111,6 +111,17 @@ class FetchToolTests(unittest.TestCase):
         self.assertTrue(any(" 30%" in line and "[####" in line for line in lines))
         self.assertTrue(any("100%" in line for line in lines))
 
+    def test_items_progress_and_url_redaction(self) -> None:
+        stream = io.StringIO()
+        progress = fetch.Progress(2, label="test", action="解压中", stream=stream, items=True)
+        progress.update(1)
+        progress.finish(2)
+        self.assertIn("1/2 项", stream.getvalue())
+        self.assertNotIn("KiB", stream.getvalue())
+        self.assertEqual(
+            fetch._redact_url("https://cdn.example/a.zip?Expires=1&Signature=secret"),
+            "https://cdn.example/a.zip")
+
 
 if __name__ == "__main__":
     unittest.main()

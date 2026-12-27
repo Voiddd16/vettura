@@ -93,12 +93,13 @@ class Progress:
     """终端进度条；非 TTY（CI/管道）自动降级为每 10% 一行日志。"""
 
     def __init__(self, total: int | None, *, label: str = "fetch", action: str = "下载中",
-                 stream: TextIO | None = None, width: int = 28) -> None:
+                 stream: TextIO | None = None, width: int = 28, items: bool = False) -> None:
         self.total = total if total and total > 0 else None
         self.label = label
         self.action = action
         self.stream = stream or sys.stderr
         self.width = width
+        self.items = items
         self.tty = bool(getattr(self.stream, "isatty", lambda: False)())
         self.started = time.monotonic()
         self._last_render = 0.0
@@ -112,11 +113,16 @@ class Progress:
         speed = done / elapsed
         if self.total is None:
             bar = "?" * self.width
+            if self.items:
+                return f"[{self.label}] {self.action} [{bar}] 已处理 {done} 项"
             return (f"[{self.label}] {self.action} [{bar}] {_human_bytes(done)}  "
                     f"{_human_bytes(speed)}/s")
         fraction = min(1.0, done / self.total)
         filled = int(fraction * self.width)
         bar = "#" * filled + "-" * (self.width - filled)
+        if self.items:
+            return (f"[{self.label}] {self.action} [{bar}] {fraction * 100:3.0f}%  "
+                    f"{done}/{self.total} 项")
         eta = (self.total - done) / speed if speed > 0 else 0.0
         return (f"[{self.label}] {self.action} [{bar}] {fraction * 100:3.0f}%  "
                 f"{_human_bytes(done)} / {_human_bytes(self.total)}  "
@@ -161,17 +167,25 @@ class Progress:
         self._finished = True
 
 
+def _redact_url(url: str) -> str:
+    """日志里隐藏签名查询串（CloudFront/S3 的 Policy、Signature 等）。"""
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.query and not parsed.fragment:
+        return url
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+
+
 def _open_url(url: str, *, timeout: float) -> BinaryIO:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         return urllib.request.urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            raise NotFound(f"HTTP 404：{url}") from error
-        raise FetchError(f"HTTP {error.code}：{url}") from error
+            raise NotFound(f"HTTP 404：{_redact_url(url)}") from error
+        raise FetchError(f"HTTP {error.code}：{_redact_url(url)}") from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         reason = getattr(error, "reason", error)
-        raise FetchError(f"网络错误：{reason}（{url}）") from error
+        raise FetchError(f"网络错误：{reason}（{_redact_url(url)}）") from error
 
 
 def _download_once(url: str, part: Path, *, timeout: float, label: str) -> int:
@@ -209,9 +223,9 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
             return dest
         _log("WARN", f"已有文件校验不匹配，重新下载 {dest}", label)
     if expected is not None:
-        _log("INFO", f"下载 {url}（SHA-256 {expected[:12]}…）", label)
+        _log("INFO", f"下载 {_redact_url(url)}（SHA-256 {expected[:12]}…）", label)
     else:
-        _log("INFO", f"下载 {url}", label)
+        _log("INFO", f"下载 {_redact_url(url)}", label)
     part = dest.with_name(dest.name + ".part")
     last_error: FetchError | None = None
     for attempt in range(max(1, retries + 1)):
@@ -221,7 +235,7 @@ def download_file(url: str, dest: Path, *, expected_sha256: str | None = None,
                 actual = sha256_file(part)
                 if actual != expected:
                     raise FetchError(
-                        f"SHA-256 不匹配：期望 {expected}，实际 {actual}（{url}）")
+                        f"SHA-256 不匹配：期望 {expected}，实际 {actual}（{_redact_url(url)}）")
             os.replace(part, dest)
             size = dest.stat().st_size
             _log("OK", f"已保存 {dest}（{_human_bytes(size)}）", label)
@@ -255,7 +269,7 @@ def _relative_member(name: str, strip_components: int) -> Path | None:
 def _extract_zip(archive: Path, dest: Path, strip_components: int, label: str) -> None:
     with zipfile.ZipFile(archive) as handle:
         infos = handle.infolist()
-        progress = Progress(len(infos), label=label, action="解压中")
+        progress = Progress(len(infos), label=label, action="解压中", items=True)
         for index, info in enumerate(infos, 1):
             relative = _relative_member(info.filename, strip_components)
             if relative is not None:
@@ -292,7 +306,7 @@ def _safe_link_target(dest: Path, link_path: Path, link_target: str) -> bool:
 def _extract_tar(archive: Path, dest: Path, strip_components: int, label: str) -> None:
     with tarfile.open(archive, "r:*") as handle:
         members = handle.getmembers()
-        progress = Progress(len(members), label=label, action="解压中")
+        progress = Progress(len(members), label=label, action="解压中", items=True)
         for index, member in enumerate(members, 1):
             relative = _relative_member(member.name, strip_components)
             if relative is not None:

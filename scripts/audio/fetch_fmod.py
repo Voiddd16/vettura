@@ -29,9 +29,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "tools"))
-from fetch import FetchError, download_file, extract_archive  # noqa: E402
+from fetch import FetchError, download_file, extract_archive, sha256_file  # noqa: E402
 
 DEFAULT_VERSION = "20316"
+LOCK_FILE = Path(__file__).resolve().parent / "fmod.lock.json"
 API_LOGIN = "https://www.fmod.com/api-login"
 API_DOWNLOAD = "https://www.fmod.com/api-get-download-link"
 USER_AGENT = (
@@ -199,20 +200,26 @@ def verify_sdk_version(api_dir: Path, version: str) -> str:
 
 def fetch_platform(platform: str, version: str, cache: Path, *, token: str | None = None,
                    user: str | None = None, allow_download: bool = True,
-                   force: bool = False) -> Path:
+                   force: bool = False, expected_sha256: str | None = None) -> Path:
     """拉取/解包官方 SDK，返回 `api/` 目录；归档缓存于 `.cache/fmod/archives/`。"""
     if platform not in PLATFORMS:
         raise FetchError(f"不支持的平台：{platform}")
     _, suffix = PLATFORMS[platform]
     filename = f"fmodstudioapi{version}{suffix}"
     archive = cache / "archives" / filename
-    if force or not archive.is_file():
+    expected = (expected_sha256 or load_archive_sha256(version, platform)).lower()
+    cached_ok = archive.is_file() and sha256_file(archive) == expected
+    if force or not cached_ok:
+        if archive.is_file():
+            print(f"[fmod] WARN 官方归档 SHA-256 不匹配，重新下载 {archive}", file=sys.stderr)
         if not allow_download:
-            raise FetchError(f"缓存缺少官方归档 {archive}，当前为离线/只解压模式")
+            raise FetchError(
+                f"缓存缺少官方归档或 SHA-256 不匹配 {archive}，当前为离线/只解压模式")
         if not token or not user:
             raise FetchError("下载官方 FMOD SDK 需要先登录官方账号")
         url = official_download_url(token, user, platform, version)
-        download_file(url, archive, timeout=300.0, force=force, label="fmod")
+        download_file(url, archive, expected_sha256=expected, timeout=300.0,
+                      force=force, label="fmod")
     else:
         print(f"[fmod] CACHE 复用官方归档 {archive}", file=sys.stderr)
     sdk_dir = cache / "sdk" / platform
@@ -228,6 +235,31 @@ def fetch_platform(platform: str, version: str, cache: Path, *, token: str | Non
     return target
 
 
+def load_lock(path: Path | None = None) -> dict:
+    lock_path = path or LOCK_FILE
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise FetchError(f"无法读取 FMOD 官方归档锁文件 {lock_path}：{error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("archives"), dict):
+        raise FetchError(f"FMOD 锁文件格式错误：{lock_path}")
+    return data
+
+
+def load_archive_sha256(version: str, platform: str, lock_path: Path | None = None) -> str:
+    lock = load_lock(lock_path)
+    if lock.get("version") != version:
+        raise FetchError(
+            f"锁文件只允许 FMOD {lock.get('version')}，请求的是 {version}")
+    entry = lock["archives"].get(platform)
+    if not isinstance(entry, dict) or not entry.get("sha256"):
+        raise FetchError(f"锁文件缺少 {platform} 官方归档的 SHA-256")
+    digest = str(entry["sha256"]).lower()
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise FetchError(f"锁文件中 {platform} 的 SHA-256 格式无效")
+    return digest
+
+
 def host_platform() -> str:
     name = platform.system()
     mapping = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}
@@ -237,7 +269,8 @@ def host_platform() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--all", action="store_true", help="拉取桌面三个平台")
     parser.add_argument("--android", action="store_true", help="额外拉取 Android")
     parser.add_argument("--platform", action="append", choices=tuple(PLATFORMS),
@@ -263,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
             print("[fmod] OK 官方账号登录成功", file=sys.stderr)
         for plat in platforms:
             fetch_platform(plat, args.version, args.cache_dir.resolve(), token=token,
-                           user=user, allow_download=not args.extract_only, force=args.force)
+                           user=user, allow_download=not args.extract_only, force=args.force,
+                           expected_sha256=load_archive_sha256(args.version, plat))
     except FetchError as error:
         print(f"[fmod] ERROR {error}", file=sys.stderr)
         return 1
