@@ -5,6 +5,21 @@
 
 ## 未发布
 
+### 文档：根许可证采用 MIT + NO CLAUDE License（MITNC-1.0）
+
+- 根目录新增 `LICENSE`（取自 `the-shop/mitnc` 的 v1.0 冻结文本，版权人改为
+  `Vettura contributors`）与 `THIRD_PARTY_NOTICES.md`；这是 source-available 许可，
+  不是 OSI 开源许可，对 Anthropic, PBC 及其关联方和为其利益运行的系统（含 Claude、
+  Claude Code 等）不授予任何许可；
+- 21 个 crate 的 `Cargo.toml` 由 `license = "MIT OR Apache-2.0"` 改为
+  `license-file` 指向根 `LICENSE`（`LicenseRef-*` 不被 crates.io 接受，且均为
+  `publish = false`）；
+- README 增加「许可证」章节并说明许可传递义务，更新 GT7 HUD 文档里「无根 LICENSE /
+  保留所有权利」的过期说法；
+- 明确不在根许可内的内容：`addons/godot_mcp`（MIT）、Barlow 字体（OFL-1.1）、
+  `addons/fmod` 的 FMOD 专有二进制、Chrono 移植公式（BSD-3-Clause）及本地
+  `mods/` / `bundled/` 资源。
+
 ### 修复：`--no-fmod` 关不掉 FMOD；桌面导出不带运行库
 
 排查"桌面 CI 明明绿了，是不是根本没接 FMOD"时发现的两个问题。

@@ -25,5 +25,8 @@ Interactive Entertainment、Polyphony Digital 无关联，也未获其认可。
 
 ## 与项目代码许可的关系
 
-HUD 代码与生成素材都随 Vettura 项目整体许可；仓库当前没有根 `LICENSE`，
-默认适用「保留所有权利」。
+HUD 代码与生成素材都随 Vettura 项目整体许可：**MIT + NO CLAUDE License
+（MITNC-1.0）**（见仓库根 [`LICENSE`](../../../../../LICENSE)）。字体
+Barlow Semi Condensed 仍按 SIL OFL 1.1 单独授权（见 [`fonts/OFL.txt`](fonts/OFL.txt)），
+不属于项目许可的授权范围。第三方组件与资源的完整边界见仓库根
+[`THIRD_PARTY_NOTICES.md`](../../../../../THIRD_PARTY_NOTICES.md)。
