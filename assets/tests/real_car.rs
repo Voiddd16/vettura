@@ -257,3 +257,56 @@ fn real_gt3_hardpoints_derive_plausible_suspension_geometry() {
     assert!((left.camber_rad(0.0).to_degrees() + 3.0).abs() < 0.1);
     assert!(left.camber_rad(0.03) < left.camber_rad(0.0));
 }
+
+/// 调校改外倾必须穿透 `SuspensionGeometry` 的静置快照。
+///
+/// `SuspensionSpec::camber_rad()` 在有几何时读 `geometry.static_camber_rad`
+/// （mapping 时由硬点派生并固化），只改 `static_camber_deg` 的话运行时外倾
+/// 完全不变——992 实测静态 −4/−3/−2 三档动态外倾都停在 −3.70°、圈速相同。
+#[test]
+#[ignore]
+fn camber_setup_reaches_the_runtime_camber() {
+    let root = porsche_992_root();
+    if !root.is_dir() {
+        eprintln!("skipping: {} is not available", root.display());
+        return;
+    }
+    let spec = CarFolder::open(&root)
+        .expect("real car folder should open")
+        .vehicle_spec()
+        .expect("real car data should map");
+    let mut tuned = spec.clone();
+    let mut setup = vettura_physics::CarSetup::new();
+    setup.insert("CAMBER_LF".into(), -4.0);
+    setup.insert("CAMBER_RF".into(), -4.0);
+    vettura_physics::apply_setup(&mut tuned, &setup, &vettura_physics::CarSetupEnums::new());
+
+    let base = spec.wheels[0].suspension.camber_rad(0.02).to_degrees();
+    let after = tuned.wheels[0].suspension.camber_rad(0.02).to_degrees();
+    assert!(
+        (after - base + 1.0).abs() < 1.0e-3,
+        "static camber did not reach runtime: {base:.2} → {after:.2}"
+    );
+    let margin_base = spec
+        .tyres
+        .camber_grip_multiplier(spec.wheels[0].suspension.camber_rad(0.02));
+    let margin_tuned = tuned
+        .tyres
+        .camber_grip_multiplier(tuned.wheels[0].suspension.camber_rad(0.02));
+    assert!(
+        (margin_base - margin_tuned).abs() > 0.005,
+        "camber grip did not change: {margin_base:.4} vs {margin_tuned:.4}"
+    );
+    assert!(
+        (tuned.wheels[0]
+            .suspension
+            .geometry
+            .as_ref()
+            .expect("front geometry")
+            .static_camber_rad
+            .to_degrees()
+            + 4.0)
+            .abs()
+            < 1.0e-3
+    );
+}

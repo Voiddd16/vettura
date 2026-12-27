@@ -1069,14 +1069,45 @@ impl WorldBody {
         else {
             return false;
         };
-        if let Some(setup) = self.car_setups.get_mut(index) {
-            setup.insert(item.key.clone(), item.clamp_value(value));
-            // 校验与范围由 SetupItem 负责。物理应用需要重建 Jolt 车辆，
-            // 而这会让正在使用的 VehicleHandle 失效（发车格、重置、进站都依赖它），
-            // 所以这里只记录数值；真正应用放在换节重建车辆时统一做。
-            true
-        } else {
-            false
+        let Some(setup) = self.car_setups.get_mut(index) else {
+            return false;
+        };
+        setup.insert(item.key.clone(), item.clamp_value(value));
+        // 立刻落到物理上：重建这台车的 Jolt 车辆（handle 不变，节点照常工作），
+        // 玩家在车库拖完滑杆/套用 AI 参考就能直接感受到变化。出库锁定后
+        // 上面的 `setup_locked` 已经把这里挡掉了。
+        self.apply_setup_to_vehicle(index);
+        true
+    }
+
+    /// 把 `car_setups[car_index]` 应用到运行中的那台车：重建 Jolt 车辆与车身，
+    /// `VehicleBody` 节点的 handle 保持不变。互操作细节见
+    /// [`vettura_world::World::apply_vehicle_setup`]。
+    fn apply_setup_to_vehicle(&mut self, car_index: usize) -> bool {
+        let Some(handle) = self
+            .vehicles
+            .get(car_index)
+            .and_then(|vehicle| vehicle.bind().handle())
+        else {
+            return false;
+        };
+        let Some(setup) = self.car_setups.get(car_index).cloned() else {
+            return false;
+        };
+        let enums = self
+            .car_setup_enums
+            .get(car_index)
+            .cloned()
+            .unwrap_or_default();
+        let Some(world) = self.world.as_mut() else {
+            return false;
+        };
+        match world.apply_vehicle_setup(handle, &setup, &enums) {
+            Ok(()) => true,
+            Err(error) => {
+                godot_error!("WorldBody: apply setup failed: {error}");
+                false
+            }
         }
     }
 
@@ -1201,6 +1232,10 @@ impl WorldBody {
                     *target = source.clone();
                 }
             }
+        }
+        // 继承/沿用下来的调校要落到物理上（车已生成的情况下）。
+        for index in 0..self.vehicles.len() {
+            self.apply_setup_to_vehicle(index);
         }
         let start_mode = match setup.start_mode {
             vettura_race_weekend::StartMode::Standing => StartMode::Standing,

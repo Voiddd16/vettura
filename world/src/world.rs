@@ -14,7 +14,9 @@ use oxijolt::{
     BodyId, BodySettings, ContactEvent, EventSettings, MeshSettings, PhysicsWorld, QueryFilter,
     RVec3, RayCast, Shape, Vec3 as JoltVec3, WorldEvents, WorldSettings as JoltWorldSettings,
 };
-use vettura_physics::{Controls, Pose, VehicleSpec, VehicleState};
+use vettura_physics::{
+    CarSetup, CarSetupEnums, Controls, Pose, VehicleSpec, VehicleState, apply_setup,
+};
 
 use crate::debris::{DebrisHandle, DebrisShape, DebrisSnapshot, DebrisSpec};
 use crate::frame::{j2p, j2p_q, j2p_r, p2j, p2j_q, p2j_r};
@@ -315,6 +317,65 @@ impl World {
         let runtime = self.vehicles.remove(index);
         self.body_to_vehicle.remove(&runtime.body);
         runtime.remove(&mut self.physics)
+    }
+
+    /// 运行期应用一套调校：克隆当前 `VehicleSpec` → `apply_setup` → 用新规格
+    /// 原地重建 Jolt 车辆与车身，保持 `VehicleHandle`、位姿与热状态不变。
+    ///
+    /// 调校只在车停着（车库/发车格）时能改，所以重建后从静止开始、清空输入；
+    /// 重新创建 Jolt 车身会让旧的 `BodyId` 失效，这里同步更新
+    /// `body_to_vehicle`，对调用方而言 handle 仍然有效。
+    ///
+    /// 胎压（`PRESSURE_*`）目前没有运行期逐轮入口，`apply_setup` 返回的胎压
+    /// 列表在这里忽略（`TyreSpec::pressure_at` 只由温度推出）。
+    pub fn apply_vehicle_setup(
+        &mut self,
+        handle: VehicleHandle,
+        setup: &CarSetup,
+        enums: &CarSetupEnums,
+    ) -> WorldResult<()> {
+        let index = self
+            .vehicles
+            .iter()
+            .position(|vehicle| vehicle.handle == handle)
+            .ok_or(WorldError::UnknownVehicle)?;
+        // 从出厂规格重新应用整套调校：绝对量重复写无副作用，百分比倍率
+        // （BRAKE_POWER_MULT）也不会在连续 set_setup 时一次次叠乘。
+        let mut spec = self.vehicles[index].base_spec.clone();
+        let _ = apply_setup(&mut spec, setup, enums);
+        let pose = Pose {
+            position: self.vehicles[index].snapshot.reference_position,
+            orientation: self.vehicles[index].snapshot.orientation,
+        };
+        let tuning = self.vehicles[index].tuning;
+        let linear_velocity = self.vehicles[index].snapshot.linear_velocity;
+        let angular_velocity = self.vehicles[index].snapshot.angular_velocity;
+        let mut fresh = VehicleRuntime::create(
+            &mut self.physics,
+            handle,
+            spec,
+            pose,
+            tuning,
+            self.surface_map.table_arc(),
+        )?;
+        // `create` 存的是传入的 spec（已套调校），出厂规格要另存，否则下次
+        // 应用调校会从上一次的结果再乘一遍。
+        fresh.base_spec = self.vehicles[index].base_spec.clone();
+        // 保留车速/角速度：调校通常在停车时改，但自由驾驶里若在移动中改，
+        // 也不该让车像被钉住一样瞬间停住。
+        if linear_velocity.length_squared() > 0.0 || angular_velocity.length_squared() > 0.0 {
+            let mut body = self.physics.body_mut(fresh.body)?;
+            body.set_linear_velocity(p2j(linear_velocity))?;
+            body.set_angular_velocity(p2j(angular_velocity))?;
+        }
+        fresh.inherit_state_from(&self.vehicles[index]);
+        let old = std::mem::replace(&mut self.vehicles[index], fresh);
+        self.body_to_vehicle.remove(&old.body);
+        self.body_to_vehicle
+            .insert(self.vehicles[index].body, handle);
+        let dt = self.fixed_dt;
+        self.vehicles[index].update_snapshot(&self.physics, dt, &self.surface_map)?;
+        old.remove(&mut self.physics)
     }
 
     /// Add one rigid body of debris (bodywork, a loose wheel, a cone, ...).
@@ -1775,5 +1836,82 @@ mod tests {
             exposure_for(Quat::from_rotation_y(std::f32::consts::PI)),
             0.0
         );
+    }
+
+    #[test]
+    fn applying_a_setup_rebuilds_the_vehicle_in_place_and_reaches_physics() {
+        let mut world = World::new(SurfaceMap::new()).unwrap();
+        let car = world
+            .add_vehicle(VehicleSpec::default(), Pose::default())
+            .unwrap();
+        settle(&mut world, 240);
+        let before = world.snapshot(car).unwrap().clone();
+        let original_wheels = before.wheels.len();
+
+        let mut setup = CarSetup::new();
+        setup.insert("CAMBER_LF".into(), -4.0);
+        setup.insert("FRONT_BIAS".into(), 62.0);
+        world
+            .apply_vehicle_setup(car, &setup, &CarSetupEnums::new())
+            .expect("setup applies in place");
+
+        let view = world.vehicle(car).expect("handle stays valid");
+        assert!((view.spec.brakes.front_share - 0.62).abs() < 1.0e-5);
+        assert_eq!(view.spec.wheels[0].suspension.static_camber_deg, -4.0);
+        // 姿态保持：位置与朝向沿用旧快照；重建后的车身需要重新落地。
+        assert!((view.snapshot.reference_position - before.reference_position).length() < 1.0e-3);
+        assert_eq!(view.snapshot.wheels.len(), original_wheels);
+        settle(&mut world, 180);
+        let settled = world.snapshot(car).unwrap();
+        assert!(settled.wheels.iter().all(|wheel| wheel.contact));
+        assert!(
+            (settled.reference_position - before.reference_position).length() < 0.1,
+            "rebuild should leave the car where it was parked"
+        );
+
+        // 外倾改动到达运行时 camber（geometry 快照同步），并且还能继续正常驾驶。
+        let camber = settled.wheels[0].camber_rad.to_degrees();
+        assert!(
+            (camber + 4.0).abs() < 1.0,
+            "runtime camber {camber:.2}° should follow the setup"
+        );
+        world
+            .set_controls(
+                car,
+                Controls {
+                    throttle: 0.5,
+                    ..Controls::default()
+                },
+            )
+            .unwrap();
+        let start = world.snapshot(car).unwrap().reference_position;
+        for _ in 0..120 {
+            world.step_exact(1.0 / 600.0).unwrap();
+        }
+        assert!(world.snapshot(car).unwrap().reference_position.z < start.z - 0.05);
+    }
+
+    #[test]
+    fn repeated_setup_application_does_not_compound_multipliers() {
+        let mut world = World::new(SurfaceMap::new()).unwrap();
+        let base = VehicleSpec::default();
+        let base_torque = base.brakes.max_torque_nm;
+        let car = world.add_vehicle(base, Pose::default()).unwrap();
+        let mut setup = CarSetup::new();
+        setup.insert("BRAKE_POWER_MULT".into(), 90.0);
+        setup.insert("ARB_FRONT".into(), 20_000.0);
+        for _ in 0..3 {
+            world
+                .apply_vehicle_setup(car, &setup, &CarSetupEnums::new())
+                .expect("setup applies");
+        }
+        let view = world.vehicle(car).unwrap();
+        assert!(
+            (view.spec.brakes.max_torque_nm - base_torque * 0.9).abs() < 1.0e-2,
+            "BRAKE_POWER_MULT 叠乘了：{} vs {}",
+            view.spec.brakes.max_torque_nm,
+            base_torque * 0.9
+        );
+        assert!((view.spec.wheels[0].suspension.anti_roll_n_per_m - 10_000.0).abs() < 1.0e-3);
     }
 }

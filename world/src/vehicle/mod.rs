@@ -394,6 +394,9 @@ pub(crate) struct VehicleRuntime {
     pub(crate) body: BodyId,
     pub(crate) vehicle: VehicleId,
     pub(crate) spec: VehicleSpec,
+    /// 出厂规格。调校每次从这份重新应用，相对量（如 `BRAKE_POWER_MULT` 的
+    /// 百分比倍率）才不会在重复 `set_setup` / 换节继承时叠乘。
+    pub(crate) base_spec: VehicleSpec,
     pub(crate) tuning: VehicleTuning,
     pub(crate) snapshot: VehicleSnapshot,
     input: DriveInput,
@@ -584,6 +587,7 @@ impl VehicleRuntime {
             handle,
             body,
             vehicle,
+            base_spec: spec.clone(),
             spec,
             tuning,
             snapshot: VehicleSnapshot::default(),
@@ -690,7 +694,7 @@ impl VehicleRuntime {
         // for the driver, so the clutch can re-engage without dragging the
         // driven wheels. Only the *throttle* is affected——engine rpm itself
         // stays whatever Jolt computes (see the Jolt boundary in
-        // `docs/physics.md`).
+        // `docs/physics/physics-overview.md`).
         if self.shift_blip.is_active() {
             forward = forward.max(self.shift_blip.merged(forward));
         }
@@ -1105,6 +1109,8 @@ impl VehicleRuntime {
     /// Jolt's wheel settings, so this adds them in parallel, at the same wheel
     /// mounts Jolt uses. Adding them rather than replacing the linear spring
     /// keeps the total force exactly `linear + auxiliary`.
+    // 热路径：每个物理步、每台车一次；release profile 中占 step_exact 采样约 9%。
+    #[optimize(speed)]
     pub(crate) fn apply_suspension_forces(
         &mut self,
         physics: &mut PhysicsWorld,
@@ -1631,6 +1637,9 @@ impl VehicleRuntime {
     /// road speed, because more air passes the brakes. The brake input is
     /// scaled by the resulting efficiency in [`Self::apply_input`], so cold
     /// discs bite less and overheated ones fade.
+    // 热路径：每个物理步、每台车一次，逐轮更新刹车/轮胎温度与燃油；release
+    // profile 中约占 step_exact 采样的 5%。
+    #[optimize(speed)]
     pub(crate) fn update_thermals_and_fuel(
         &mut self,
         physics: &PhysicsWorld,
@@ -2215,6 +2224,29 @@ impl VehicleRuntime {
     }
 
     /// Remove this vehicle's constraint and chassis body from the world.
+    /// 把另一份 runtime（同一台车、旧规格）的热状态/油量/磨损等跨步状态接过来。
+    ///
+    /// 调校变更要重建 Jolt 车辆与车身（新 `VehicleSpec`），但车库里的车可能
+    /// 已经是暖胎暖机状态，重建后不该退回环境温度。
+    pub(crate) fn inherit_state_from(&mut self, other: &Self) {
+        self.brake_temperatures_c = other.brake_temperatures_c;
+        self.brake_core_temperatures_c = other.brake_core_temperatures_c;
+        self.fuel_fraction = other.fuel_fraction;
+        self.tyre_temperatures_c = other.tyre_temperatures_c;
+        self.tyre_surface_temperatures_c = other.tyre_surface_temperatures_c;
+        self.tyre_core_temperatures_c = other.tyre_core_temperatures_c;
+        self.tyre_wear_j = other.tyre_wear_j;
+        self.ers_energy_j = other.ers_energy_j;
+        self.ers_lap_deploy_j = other.ers_lap_deploy_j;
+        self.ers_temperature_c = other.ers_temperature_c;
+        self.coolant_c = other.coolant_c;
+        self.oil_c = other.oil_c;
+        self.turbo_boost_bar = other.turbo_boost_bar;
+        self.water_film_mm = other.water_film_mm;
+        self.flat_spot_j = other.flat_spot_j;
+        self.previous_gear = other.previous_gear;
+    }
+
     pub(crate) fn remove(self, physics: &mut PhysicsWorld) -> WorldResult<()> {
         physics.remove_vehicle(self.vehicle)?;
         physics.remove_body(self.body)?;

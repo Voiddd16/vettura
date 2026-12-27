@@ -68,8 +68,20 @@ fn wheel_from_suffix(key: &str) -> Option<Wheel> {
 /// （运行时胎压由 world 的车辆状态管理，不在 `VehicleSpec` 里）。
 /// 未知 key 也记在返回值里，由调用方决定如何提示。
 ///
-/// 只写有物理落点的项：AC 的 `setup.ini` 里还有电子/差速器这类项，
-/// 暂时没有对应字段，跳过而不是硬套到一个不相干的倍率上。
+/// 单位经 4 个车模（992 GT3 R / Audi R8 LMS evo II / BMW M4 GT3 / devcar）
+/// 的 `setup.ini` 与 `suspensions.ini`、`brakes.ini`、`tyres.ini` 交叉核对：
+/// `CAMBER_*` 度、`SPRING_RATE_*` N/mm、`DAMP_*` Ns/m、`PACKER_RANGE_*` mm
+/// （写 `travel_m`；`bump_stop_travel_m` 来自 `BUMPSTOP_UP`，不是这一项）、
+/// `ARB_FRONT` / `ARB_REAR` 直接是 `[ARB]` 的 Nm（写 `anti_roll * 0.5`，与
+/// mapping 同口径）、`FRONT_BIAS` 前轴百分比、`BRAKE_POWER_MULT` 百分比。
+///
+/// 已声明但量纲没有可靠依据、因而只识别不写物理的项：`WING_*`（要按 aero.ini
+/// 与 `wing_*.lut` 查表）、`ROD_LENGTH_*`（`setup.ini` 的 50–380 / −100..100 /
+/// 0–500 与 `suspensions.ini` 的米制推杆长度对不上比例，且 `SuspensionSpec`
+/// 没有对应字段）、`TOE_OUT_*`（声明值 −110..90 与 `suspensions.ini` 的转向
+/// 拉杆长度（米）对不上，Jolt 也无 toe 入口）、`ARB_F` / `ARB_R`（LUT 表不在
+/// `data.acd` 里）。这些项不算 unknown，玩家仍能保存并参与摘要/继承。
+/// 差速器、燃油、限转等没有对应物理字段的项继续记在 `unknown`。
 pub fn apply_setup(
     spec: &mut VehicleSpec,
     setup: &CarSetup,
@@ -78,13 +90,6 @@ pub fn apply_setup(
     let mut pressures = Vec::new();
     let mut unknown = Vec::new();
     for (key, value) in setup {
-        let factor = |raw: f64| -> f32 {
-            if raw.is_finite() {
-                raw.clamp(0.1, 10.0) as f32
-            } else {
-                1.0
-            }
-        };
         let angle_deg = |raw: f64| -> f32 {
             if raw.is_finite() {
                 raw.clamp(-30.0, 30.0) as f32
@@ -106,33 +111,93 @@ pub fn apply_setup(
         if key.starts_with("WING_") {
             continue;
         }
+        // 整车项：刹车前后分配与刹车力度（AC 的声明值是百分比）。
+        if key == "FRONT_BIAS" {
+            if value.is_finite() {
+                spec.brakes.front_share = (*value as f32 / 100.0).clamp(0.3, 0.9);
+            }
+            continue;
+        }
+        if key == "BRAKE_POWER_MULT" {
+            if value.is_finite() {
+                spec.brakes.max_torque_nm *= (*value as f32 / 100.0).clamp(0.5, 1.5);
+            }
+            continue;
+        }
+        // 防倾杆：Audi / BMW / devcar 的 `ARB_FRONT` / `ARB_REAR` 声明值是
+        // `[ARB]` 的 Nm 绝对值（BMW：40000 ↔ `[ARB] FRONT=40000` ↔ spec 20000，
+        // 992 的 `[ARB]` 30150 ↔ spec 15075），所以 `anti_roll = value * 0.5`。
+        if key == "ARB_FRONT" || key == "ARB_REAR" {
+            if value.is_finite() {
+                let front = key == "ARB_FRONT";
+                let stiffness = (*value as f32 * 0.5).max(0.0);
+                for wheel in Wheel::ALL {
+                    if wheel.is_front() == front {
+                        spec.wheels[wheel.index()].suspension.anti_roll_n_per_m = stiffness;
+                    }
+                }
+            }
+            continue;
+        }
+        // 992 的 `ARB_F` / `ARB_R` 只给了 LUT 表、没有 MIN/MAX，表也不在
+        // `data.acd` 里；识别但不改物理。
+        if key.starts_with("ARB_") {
+            continue;
+        }
 
         if let Some(wheel) = wheel_from_suffix(key) {
             let susp = &mut spec.wheels[wheel.index()].suspension;
             if key.starts_with("CAMBER_") {
-                susp.static_camber_deg = angle_deg(*value);
-            } else if key.starts_with("DAMP_BUMP_") {
-                susp.damper_bump_ns_per_m *= factor(*value);
-            } else if key.starts_with("DAMP_REBOUND_") {
-                susp.damper_rebound_ns_per_m *= factor(*value);
+                let deg = angle_deg(*value);
+                susp.static_camber_deg = deg;
+                // `SuspensionSpec::camber_rad()` 在有 `geometry` 时读的是几何里
+                // 那份 `static_camber_rad` 快照（mapping 时由硬点派生），不同步
+                // 的话调校改外倾对物理完全无效（992 实测静态 −4/−3/−2 三档
+                // 动态外倾都停在 −3.70°，圈速完全相同）。
+                if let Some(geometry) = susp.geometry.as_mut() {
+                    geometry.static_camber_rad = deg.to_radians();
+                }
             } else if key.starts_with("DAMP_FAST_BUMP_") {
-                susp.fast_bump_damper_ns_per_m *= factor(*value);
+                // setup.ini 的阻尼是绝对值 Ns/m（992：10600–25000 ↔ spec 10600），
+                // 不是相对原厂的倍率。
+                if value.is_finite() {
+                    susp.fast_bump_damper_ns_per_m = value.max(0.0) as f32;
+                }
             } else if key.starts_with("DAMP_FAST_REBOUND_") {
-                susp.fast_rebound_damper_ns_per_m *= factor(*value);
+                if value.is_finite() {
+                    susp.fast_rebound_damper_ns_per_m = value.max(0.0) as f32;
+                }
+            } else if key.starts_with("DAMP_BUMP_") {
+                if value.is_finite() {
+                    susp.damper_bump_ns_per_m = value.max(0.0) as f32;
+                }
+            } else if key.starts_with("DAMP_REBOUND_") {
+                if value.is_finite() {
+                    susp.damper_rebound_ns_per_m = value.max(0.0) as f32;
+                }
             } else if key.starts_with("SPRING_RATE_") {
-                susp.spring_rate_n_per_m *= factor(*value);
-            } else if key.starts_with("ARB_") {
-                susp.anti_roll_n_per_m *= factor(*value);
+                // 声明值 N/mm → spec 用 N/m（992：70–140 ↔ spec 110000）。
+                if value.is_finite() {
+                    susp.spring_rate_n_per_m = (*value as f32 * 1000.0).max(1.0);
+                }
             } else if key.starts_with("ROD_LENGTH_") {
-                // AC 的 ROD_LENGTH 是毫米；相对原厂值按倍率处理。
-                susp.travel_m *= factor(*value);
+                // 同时出现在 `setup.ini`（992 为 50–380、Audi −100..100、BMW 0–500）
+                // 与 `suspensions.ini`（米制推杆长度 0.025/0.030、0.000/0.002、0.02/0.023）。
+                // 两边比例对不上（992 的 25 mm 甚至落在 50–380 之外），无法确定
+                // setup 值的量纲；`SuspensionSpec` 也没有高度字段，先只识别不写物理。
             } else if key.starts_with("PACKER_RANGE_") {
-                susp.bump_stop_travel_m *= factor(*value);
+                // 声明值 mm → `travel_m`（m）。`suspensions.ini` 的 `PACKER_RANGE`
+                // 就是总行程：992 0.075 ↔ 75、Audi 0.085/0.090 ↔ 85/90、BMW
+                // 0.055/0.070 ↔ 55/70；`bump_stop_travel_m` 来自 `BUMPSTOP_UP`，不同项。
+                if value.is_finite() {
+                    susp.travel_m = (*value as f32 / 1000.0).clamp(0.005, 0.3);
+                }
             } else if key.starts_with("PRESSURE_") {
                 pressures.push((wheel, pressure(*value)));
             } else if key.starts_with("TOE_OUT_") {
-                // 静态 toe 目前没有 Jolt 入口，存在 Spec 里供遥测/将来自研后端使用。
-                susp.static_toe_rad = angle_deg(*value).to_radians();
+                // 四个车模都有这一项，但声明值（−110..90 等）与 `suspensions.ini`
+                // 的转向拉杆长度（米）量纲对不上，Jolt 也没有 toe 入口；不写
+                // `static_toe_rad` 以免塞进错误的角度。
             } else {
                 unknown.push(key.clone());
             }
@@ -192,9 +257,27 @@ mod tests {
             .damper_bump_ns_per_m;
         let mut setup = CarSetup::new();
         setup.insert("CAMBER_LF".into(), -2.5);
-        setup.insert("DAMP_BUMP_LF".into(), 1.2);
+        // 阻尼在 setup.ini 里是绝对值 Ns/m（新建 spec 默认 0，所以用一个正数验证）。
+        setup.insert("DAMP_BUMP_LF".into(), 15_300.0);
+        setup.insert("SPRING_RATE_LF".into(), 90.0);
+        setup.insert("PACKER_RANGE_LF".into(), 60.0);
+        setup.insert("ARB_FRONT".into(), 40_000.0);
+        setup.insert("ARB_REAR".into(), 10_000.0);
+        setup.insert("FRONT_BIAS".into(), 62.0);
         setup.insert("PRESSURE_RF".into(), 27.0);
+        // 已声明但量纲未核的项：识别、不写物理、不算 unknown。
+        setup.insert("ROD_LENGTH_LF".into(), 120.0);
+        setup.insert("TOE_OUT_LF".into(), 20.0);
+        setup.insert("ARB_F".into(), 5.0);
         setup.insert("NO_SUCH_ITEM".into(), 1.0);
+
+        let original_travel = spec.wheels[Wheel::FrontLeft.index()].suspension.travel_m;
+        let original_bump_stop = spec.wheels[Wheel::FrontLeft.index()]
+            .suspension
+            .bump_stop_travel_m;
+        let original_toe = spec.wheels[Wheel::FrontLeft.index()]
+            .suspension
+            .static_toe_rad;
 
         let (pressures, unknown) = apply_setup(&mut spec, &setup, &CarSetupEnums::new());
         assert_eq!(
@@ -209,6 +292,40 @@ mod tests {
                 .damper_bump_ns_per_m
                 > original_damper
         );
+        assert_eq!(
+            spec.wheels[Wheel::FrontLeft.index()]
+                .suspension
+                .damper_bump_ns_per_m,
+            15_300.0
+        );
+        assert_eq!(
+            spec.wheels[Wheel::FrontLeft.index()]
+                .suspension
+                .spring_rate_n_per_m,
+            90_000.0,
+            "SPRING_RATE 是 N/mm，应换算成 90000 N/m"
+        );
+        let front = &spec.wheels[Wheel::FrontLeft.index()].suspension;
+        assert!(
+            (front.travel_m - 0.06).abs() < 1.0e-6,
+            "PACKER_RANGE 应写 travel_m"
+        );
+        assert!(
+            (front.bump_stop_travel_m - original_bump_stop).abs() < 1.0e-6,
+            "PACKER_RANGE 不应改 bump_stop_travel_m（那是 BUMPSTOP_UP）"
+        );
+        assert!(front.travel_m != original_travel);
+        assert!((front.anti_roll_n_per_m - 20_000.0).abs() < 1.0e-3);
+        assert!(
+            (spec.wheels[Wheel::RearLeft.index()]
+                .suspension
+                .anti_roll_n_per_m
+                - 5_000.0)
+                .abs()
+                < 1.0e-3
+        );
+        assert!((front.static_toe_rad - original_toe).abs() < 1.0e-9);
+        assert!((spec.brakes.front_share - 0.62).abs() < 1.0e-5);
         assert_eq!(pressures, vec![(Wheel::FrontRight, 27.0)]);
         assert_eq!(unknown, vec!["NO_SUCH_ITEM".to_owned()]);
     }
