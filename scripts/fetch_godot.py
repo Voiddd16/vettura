@@ -30,12 +30,8 @@ from __future__ import annotations
 import argparse
 import os
 import platform
-import shutil
 import stat
 import sys
-import urllib.error
-import urllib.request
-import zipfile
 from pathlib import Path
 
 # Windows 上 stdout 默认走 cp1252（控制台代码页），打印中文会直接抛
@@ -50,6 +46,10 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VERSION = "4.8"
 DEFAULT_DEST = ROOT / ".cache" / "godot"
+
+# 下载/校验/解压统一走通用拉取工具；这里只保留 Godot 版本、平台与文件定位逻辑。
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+from fetch import FetchError, NotFound, download_file, extract_archive  # noqa: E402
 
 # 平台 → (官方 release 的文件后缀候选, 解压后可执行文件相对路径的候选)
 PLATFORMS: dict[str, tuple[list[str], list[str]]] = {
@@ -76,10 +76,6 @@ def platform_suffixes(plat: str) -> list[str]:
     return order + ["macos.universal"]
 
 
-class NotFound(Exception):
-    """该 URL 是 404 —— 换下一个候选后缀，不要直接退出。"""
-
-
 def host_platform() -> str:
     return {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}.get(
         platform.system(), platform.system().lower())
@@ -88,49 +84,6 @@ def host_platform() -> str:
 def release_url(version: str, suffix: str) -> str:
     return (f"https://github.com/godotengine/godot/releases/download/"
             f"{version}-stable/Godot_v{version}-stable_{suffix}.zip")
-
-
-def download(url: str, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[godot] 下载 {url}")
-    try:
-        # GitHub 的 release 资产会 302 到 objects.githubusercontent.com，
-        # urllib 默认跟随重定向，但需要带 UA（否则偶发 403）。
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "vettura-build-script"})
-        with urllib.request.urlopen(request, timeout=180) as response, \
-                open(target, "wb") as handle:
-            total = int(response.headers.get("Content-Length") or 0)
-            done = 0
-            while chunk := response.read(1 << 20):
-                handle.write(chunk)
-                done += len(chunk)
-                if total:
-                    print(f"\r  {done / 1e6:7.1f} / {total / 1e6:.1f} MB", end="")
-        print()
-    except urllib.error.HTTPError as error:
-        target.unlink(missing_ok=True)
-        if error.code == 404:
-            # 版本号/文件名不对 —— 交给调用方换下一个候选后缀。
-            raise NotFound(url) from error
-        raise SystemExit(
-            f"[godot] 下载失败：HTTP {error.code}\n"
-            f"        地址：{url}\n"
-            f"        网络或 GitHub 侧的问题，稍后重试即可") from error
-    except urllib.error.URLError as error:
-        target.unlink(missing_ok=True)
-        raise SystemExit(
-            f"[godot] 下载失败：{error.reason}\n"
-            f"        地址：{url}\n"
-            f"        本机网络或证书问题（Python 找不到 CA 证书时就会这样，"
-            f"可换系统自带的 python3 再试）") from error
-
-
-
-def extract(archive: Path, dest: Path) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(dest)
 
 
 def locate(dest: Path, version: str, plat: str) -> Path:
@@ -180,7 +133,12 @@ def main() -> int:
             if candidate.is_file() and not args.force:
                 print(f"[godot] 复用已下载的 {candidate}")
             else:
-                download(url, candidate)
+                try:
+                    download_file(url, candidate, force=True, timeout=180.0, label="godot")
+                except NotFound:
+                    raise
+                except FetchError as error:
+                    raise SystemExit(f"[godot] 下载失败：{error}") from error
         except NotFound:
             if args.url:
                 raise SystemExit(
@@ -199,7 +157,10 @@ def main() -> int:
             + "\n".join(f"  {url}" for url in missing)
             + f"\n  多半是版本号写错或官方改了包名；用 --url 直接给一个能下的 zip")
 
-    extract(archive, dest)
+    try:
+        extract_archive(archive, dest, label="godot")
+    except FetchError as error:
+        raise SystemExit(f"[godot] 解压失败：{error}") from error
     executable = locate(dest, version, args.platform)
     if args.platform != "windows":
         # 官方 zip 里的 Unix 可执行位有时会丢（Windows 打的包尤其）。
