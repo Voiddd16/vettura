@@ -6,10 +6,15 @@ extends RefCounted
 ## 避免散在 render_quality / weather_rig / display_pipeline / rain_system 四处而对不上。
 ## 只放常量与判定，不放状态；实际写 Viewport / Environment 的仍是对应模块。
 
-## 移动端 3D 内部渲染的目标宽度（像素）。手机横屏普遍 1920~2400 px，像素成本近似线性；
-## 1600 px 比 1080p 高一档、看不出软化，省 30%~45% 像素着色。低于此宽度不缩放，避免反向放大。
-const MOBILE_TARGET_WIDTH := 1600.0
-const MOBILE_MIN_SCALE := 0.60
+## 移动端 3D 内部渲染的起手宽度（像素）。手机横屏普遍 1920~2400 px：
+## 非低端机 1920 px（2400 宽的机器起手 80%，不再从 67% 起步）；
+## 低端机仍用 1600 px 像素预算，避免一上来就压太狠。
+## 动态分辨率允许的下限：非低端机 80%（真机对比 60% 双线性放大颗粒/发糊明显，
+## 而且 Baku 在 60%~100% 之间主要是 CPU/顶点受限，压到 60% 换不来帧率）；
+## 低端机保留 50% 保底。
+const MOBILE_TARGET_WIDTH := 1920.0
+const MOBILE_LOW_END_TARGET_WIDTH := 1600.0
+const MOBILE_MIN_SCALE := 0.80
 const MOBILE_LOW_END_MIN_SCALE := 0.50
 const MOBILE_MAX_SCALE := 1.0
 
@@ -139,6 +144,10 @@ static func is_low_end() -> bool:
 
 static func min_scale() -> float:
 	return MOBILE_LOW_END_MIN_SCALE if is_low_end() else MOBILE_MIN_SCALE
+
+
+static func target_width() -> float:
+	return MOBILE_LOW_END_TARGET_WIDTH if is_low_end() else MOBILE_TARGET_WIDTH
 
 
 static func fps_cap() -> int:

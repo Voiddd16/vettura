@@ -93,14 +93,13 @@ func _apply_settings() -> void:
 		_environment.ssr_enabled = forward_plus and high and _float("ssr", 1.0) > 0.5
 
 	_environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	_environment.adjustment_enabled = true
-	# 没有记录时保留基线环境调好的轻微 contrast/saturation；有记录才覆盖。
-	_environment.adjustment_brightness = _float("brightness",
-		_environment.adjustment_brightness)
-	_environment.adjustment_contrast = _float("contrast",
-		_environment.adjustment_contrast)
-	_environment.adjustment_saturation = _float("saturation",
-		_environment.adjustment_saturation)
+	# 没有记录时保留基线环境调好的轻微 brightness/contrast/saturation；有记录才覆盖。
+	# 这些只是模组/环境基准，RenderFX 会把用户的画面色彩倍率叠在外层。
+	var base_color: Vector3 = RenderFX.environment_base_adjustment(_environment)
+	RenderFX.apply_environment_adjustment(_environment,
+			_float("brightness", base_color.x),
+			_float("contrast", base_color.y),
+			_float("saturation", base_color.z))
 
 
 func _float(key: String, fallback: float) -> float:

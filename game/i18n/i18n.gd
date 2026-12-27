@@ -280,6 +280,10 @@ const EN := {
 	"转向联动视角": "Steering-linked View",
 	"仅座舱视角：满舵时视线偏向弯心（0=关）。":
 			"Cockpit only: look into the corner at full lock (0 = off).",
+	"仅座舱视角：满舵时视线平滑偏向弯心（0=关）。开启后座舱由自动看弯接管，与体感自由视角互斥。":
+			"Cockpit only: smoothly turn toward the apex at full lock (0 = off). When enabled, apex-follow owns the cockpit view and cannot be combined with motion free-look.",
+	"体感自由视角（视角/叠加）与转向联动视角互斥：开启一个会自动关闭另一个。":
+			"Motion free-look (Look/Both) and Steering-linked View are mutually exclusive: enabling one turns the other off.",
 	"启用倾斜转向与体感视角": "Enable Tilt Steering and Motion View",
 	"灵敏度": "Sensitivity",
 	"反转倾斜方向": "Invert Tilt",
@@ -353,6 +357,13 @@ const EN := {
 			"F11 / Alt+Enter toggles fullscreen anytime. On macOS, Borderless Fullscreen is native fullscreen; mobile uses the system fullscreen policy.",
 	"垂直同步（减少画面撕裂）": "V-Sync (reduce tearing)",
 	"实时阴影": "Real-time Shadows",
+	"画面色彩（仅 3D 场景，不影响 HUD 与菜单）":
+			"Picture Color (3D scene only; HUD and menus are unaffected)",
+	"亮度": "Brightness",
+	"对比度": "Contrast",
+	"饱和度": "Saturation",
+	"偏灰偏暗时先提高亮度与饱和度；修改立即生效，只调 3D 画面，不影响 HUD 与菜单文字。":
+			"If the picture looks dull or dark, raise Brightness and Saturation first; changes apply instantly to the 3D picture only, not HUD or menu text.",
 	"3D 分辨率": "3D Resolution",
 	"低端设备可以把 3D 分辨率降到 70% 左右，UI 仍保持清晰。":
 			"Lower-end devices can drop 3D resolution to around 70%; UI stays sharp.",

@@ -297,19 +297,19 @@ func _set_scale(value: float) -> void:
 	pipeline_changed.emit(state())
 
 
-## 供画质档位（雨/草 tier）设置「3D 分辨率上限」。动态时成为 `_dynamic_max`，静态时即固定比例，
-## 且不低于平台下限（低端机不会被压糊）。这是 `RainSystem` 唯一能碰分辨率的方式——
-## 直接写 `viewport.scaling_3d_scale` 会在下次帧率采样时被覆盖。
+## 供画质档位（雨/草 tier）设置「3D 分辨率上限」。动态时成为 `_dynamic_max`；
+## 静态（关掉动态分辨率、用「3D 分辨率」滑杆固定比例）时只是上限：取
+## `min(用户固定比例, cap)`，不能把用户设的 80% 等固定比例盖回 100%（旧实现会）。
+## 这是 `RainSystem` 唯一能碰分辨率的方式——直接写 `viewport.scaling_3d_scale`
+## 会在下次帧率采样时被覆盖。
 func set_scale_cap(value: float) -> void:
 	var cap := clampf(value, 0.1, 1.0)
-	_base_scale = cap
 	if _dynamic:
 		_dynamic_max = clampf(cap, _effective_min_scale(), DEFAULT_MAX_SCALE)
 		_set_scale(minf(_scale, _dynamic_max))
 	else:
 		_dynamic_max = DEFAULT_MAX_SCALE
-		_set_scale(cap)
-	_base_scale = _scale
+		_set_scale(minf(_base_scale, cap))
 
 
 func _apply_scale() -> void:
@@ -343,14 +343,14 @@ func _apply_mipmap_bias() -> void:
 
 
 func _initial_adaptive_scale() -> float:
-	# 移动端按像素预算起手：目标宽度 1600 px（不按窗口乘比例）。2160 px 手机开局 0.74、
-	# 第一帧省 45% 像素；之后由帧率反馈在 [min, 1.0] 调整。
+	# 移动端按像素预算起手（不按窗口乘比例）：非低端机 1920 px（2400 宽手机开局 80%，
+	# 2160 宽手机 89%）；低端机 1600 px。之后由帧率反馈在 [min, 1.0] 调整。
 	if RenderTier.is_mobile():
 		var screen := DisplayServer.window_get_size()
 		var width := maxf(float(screen.x), 1.0)
 		if width <= 1.0 and _viewport != null and _viewport.get_texture() != null:
 			width = maxf(_viewport.get_texture().get_size().x, 1.0)
-		var target := minf(width, RenderTier.MOBILE_TARGET_WIDTH)
+		var target := minf(width, RenderTier.target_width())
 		return clampf(target / width, _effective_min_scale(), _dynamic_max)
 
 	var window_width := maxf(float(DisplayServer.window_get_size().x), 1280.0)
@@ -388,12 +388,18 @@ func _resolve_target_fps(value: float) -> float:
 	if refresh <= 1.0:
 		refresh = 60.0
 	refresh = clampf(refresh, 30.0, 240.0)
+	# 移动端引擎帧率被 `RenderQuality._apply_frame_cap()` 封顶（默认 60，低端 30）；
+	# 目标设成 90/120 时永远达不到，动态分辨率会一路掉到下限（真机实测 3D 60%
+	# 双线性放大，画面糊/颗粒）。目标 FPS 必须不超过移动端帧率上限。
+	var fps_cap := 240.0
+	if RenderTier.is_mobile():
+		fps_cap = float(RenderTier.fps_cap())
 	if value < 0.0:
-		return refresh
+		return minf(refresh, fps_cap)
 	if value == 0.0:
 		# 默认不追 120/144 Hz 显示器，避免赛车场景为了高刷把分辨率压太低。
-		return minf(refresh, 60.0)
-	return clampf(value, 30.0, 240.0)
+		return minf(minf(refresh, 60.0), fps_cap)
+	return clampf(minf(value, fps_cap), 30.0, fps_cap)
 
 
 # ---------------------------------------------------------------- 上采样

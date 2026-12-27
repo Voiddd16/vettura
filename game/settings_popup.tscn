@@ -188,6 +188,107 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 20
 text = "实时阴影"
 
+[node name="ColorHint" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
+theme_override_font_sizes/font_size = 16
+text = "画面色彩（仅 3D 场景，不影响 HUD 与菜单）"
+autowrap_mode = 3
+
+[node name="BrightnessRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="BrightnessLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/BrightnessRow"]
+custom_minimum_size = Vector2(100, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "亮度"
+
+[node name="BrightnessSlider" type="HSlider" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/BrightnessRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 50.0
+max_value = 200.0
+step = 5.0
+value = 100.0
+
+[node name="BrightnessValue" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/BrightnessRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(74, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "100%"
+horizontal_alignment = 2
+
+[node name="ContrastRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="ContrastLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/ContrastRow"]
+custom_minimum_size = Vector2(100, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "对比度"
+
+[node name="ContrastSlider" type="HSlider" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/ContrastRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 70.0
+max_value = 150.0
+step = 5.0
+value = 100.0
+
+[node name="ContrastValue" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/ContrastRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(74, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "100%"
+horizontal_alignment = 2
+
+[node name="SaturationRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="SaturationLabel" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/SaturationRow"]
+custom_minimum_size = Vector2(100, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "饱和度"
+
+[node name="SaturationSlider" type="HSlider" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/SaturationRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 0.0
+max_value = 200.0
+step = 5.0
+value = 100.0
+
+[node name="SaturationValue" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox/SaturationRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(74, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "100%"
+horizontal_alignment = 2
+
+[node name="ColorNote" type="Label" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.78, 1)
+theme_override_font_sizes/font_size = 16
+text = "偏灰偏暗时先提高亮度与饱和度；修改立即生效，只调 3D 画面，不影响 HUD 与菜单文字。"
+autowrap_mode = 3
+
 [node name="ScaleRow" type="HBoxContainer" parent="Margin/Center/Panel/PanelMargin/Body/Tabs/画面/VideoBox"]
 layout_mode = 2
 theme_override_constants/separation = 14

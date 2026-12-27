@@ -96,7 +96,8 @@ const GYRO_MODE_LOOK := "look"
 const GYRO_MODE_BOTH := "both"
 const GYRO_MODES := [GYRO_MODE_OFF, GYRO_MODE_STEER, GYRO_MODE_LOOK, GYRO_MODE_BOTH]
 
-var gyro_mode := GYRO_MODE_BOTH
+## 默认「只转向」：转向联动视角默认开着（0.5），与体感自由视角互斥。
+var gyro_mode := GYRO_MODE_STEER
 var gyro_steer_enabled := true
 var gyro_look_enabled := true
 var gyro_look_delta := Vector2.ZERO
@@ -147,6 +148,11 @@ var _gyro_steer_saturation := 1.0
 func _ready() -> void:
 	# 暂停（设置弹窗）时 Esc / Start / B / Android 返回仍要工作。
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# Android 系统返回键默认让引擎直接退出（`quit_on_go_back = true`），
+	# 导航栈（`push_nav_handler` / `NOTIFICATION_WM_GO_BACK_REQUEST`）根本收不到。
+	# 真机实测：弹窗里按返回整个 Activity 被结束，而不是关弹窗。必须显式关掉。
+	if OS.has_feature("mobile"):
+		get_tree().quit_on_go_back = false
 	# `VETTURA_FORCE_TOUCH=1` 让桌面也能看到移动端控件（否则只能真机调），只改「是否按触摸设备处理」。
 	_touch_device = OS.has_feature("mobile") \
 			or DisplayServer.is_touchscreen_available() \
@@ -835,8 +841,8 @@ func _init_gyro() -> void:
 	gyro_enabled = bool(GameSettings.get_value("input", "gyro_enabled", true)) and gyro_available
 	# 老配置两个 bool → 四选一的迁移在 `GameSettings._load()` 做（那里能区分「真没有 gyro_mode」与默认值回落）。
 	# 这里只读取已合法的模式。
-	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", GYRO_MODE_BOTH))
-	gyro_mode = saved_mode if GYRO_MODES.has(saved_mode) else GYRO_MODE_BOTH
+	var saved_mode := String(GameSettings.get_value("input", "gyro_mode", GYRO_MODE_STEER))
+	gyro_mode = saved_mode if GYRO_MODES.has(saved_mode) else GYRO_MODE_STEER
 	_apply_gyro_mode()
 	calibrate_gyro()
 	_gyro_calibrated = false
@@ -1004,9 +1010,9 @@ func _apply_gyro_mode() -> void:
 		_reset_tilt()
 
 
-## 体感模式的唯一入口。非法值退回"叠加"（老用户默认手感）。
+## 体感模式的唯一入口。非法值退回"转向"（与默认开启的转向联动视角不冲突）。
 func set_gyro_mode(mode: String) -> void:
-	var resolved := mode if GYRO_MODES.has(mode) else GYRO_MODE_BOTH
+	var resolved := mode if GYRO_MODES.has(mode) else GYRO_MODE_STEER
 	gyro_mode = resolved
 	_apply_gyro_mode()
 	GameSettings.set_value("input", "gyro_mode", resolved)

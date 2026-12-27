@@ -160,6 +160,26 @@ func _check_settings_ui() -> void:
 		_fail("设置弹窗在暂停时不处理输入，实时舵量预览会冻住")
 	if popup._gyro_hint == null or String(popup._gyro_hint.text).is_empty():
 		_fail("陀螺仪提示文案为空")
+	# 视角互斥在设置页上的联动：选「视角」→ 转向联动滑杆归零；拖高转向联动 → 模式自动降为关。
+	var ui_orig_mode := GameInput.gyro_mode_value()
+	var ui_orig_strength := float(GameSettings.get_value("input", "steer_view_strength", 0.5))
+	var look_idx := GameInput.GYRO_MODES.find(GameInput.GYRO_MODE_LOOK)
+	popup._gyro_mode_option.item_selected.emit(look_idx)
+	await get_tree().process_frame
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_LOOK,
+			"设置页选择视角模式没有生效")
+	var steer_view_slider: HSlider = popup._gyro_rows["steer_view_strength"]["slider"]
+	_near(steer_view_slider.value, 0.0, "选择体感自由视角后转向联动滑杆未归零")
+	steer_view_slider.value = 50.0
+	await get_tree().process_frame
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_OFF,
+			"拉高转向联动视角后体感模式没有自动降为关（实际 %s）" % GameInput.gyro_mode_value())
+	_expect(popup._gyro_mode_option.selected == GameInput.GYRO_MODES.find(GameInput.GYRO_MODE_OFF),
+			"体感模式下拉没有同步到自动降级后的值")
+	GameSettings.set_value("input", "steer_view_strength", 0.0)
+	GameInput.set_gyro_mode(ui_orig_mode)
+	GameSettings.set_value("input", "steer_view_strength", ui_orig_strength)
+	await get_tree().process_frame
 
 	# 车声音量三档同样是运行时生成的（音频标签页里只有主音量那行）。
 	if popup._audio_rows.size() != 3:
@@ -195,12 +215,13 @@ func _check_disabled_zero() -> void:
 	# 设置默认值要能被 GameSettings 补齐（老配置文件没有这些键）。
 	_near(float(GameSettings.get_value("input", "gyro_steer_deadzone")), 0.08, "默认死区")
 	_near(float(GameSettings.get_value("input", "gyro_steer_saturation")), 1.0, "默认饱和度")
-	# Phase 14：默认模式是"叠加"，与老配置两个 bool 都 true 的手感一致。
+	# 默认「只转向」：转向联动视角默认开着（0.5），与体感自由视角互斥，不能默认叠加。
 	_expect(GameInput.GYRO_MODES.has(GameInput.gyro_mode_value()), "模式值合法")
-	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_BOTH,
-			"默认模式应为叠加（实际 %s）" % GameInput.gyro_mode_value())
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_STEER,
+			"默认模式应为只转向（实际 %s）" % GameInput.gyro_mode_value())
 	_check_mode_migration()
 	_check_mutual_exclusion()
+	_check_look_exclusion()
 
 
 ## 老配置两个 bool → 四选一模式，四种组合都要对。
@@ -230,6 +251,34 @@ func _check_mutual_exclusion() -> void:
 	_expect(not GameInput.gyro_steer_enabled and not GameInput.gyro_look_enabled,
 			"关模式：两项都关")
 	GameInput.set_gyro_mode(original)
+
+
+## 体感自由视角（look/both）与转向联动视角（steer_view_strength>0）互斥：
+## 设置层任一个打开都会自动关闭另一个，不能同时生效。
+func _check_look_exclusion() -> void:
+	var original_mode := GameInput.gyro_mode_value()
+	var original_strength := float(GameSettings.get_value("input", "steer_view_strength", 0.5))
+	# 打开体感自由视角 → 自动看弯心归零。
+	GameSettings.set_value("input", "steer_view_strength", 0.5)
+	GameInput.set_gyro_mode(GameInput.GYRO_MODE_BOTH)
+	_expect(GameInput.gyro_look_enabled, "both 模式应启用体感视角")
+	_expect(float(GameSettings.get_value("input", "steer_view_strength", 0.5)) <= 0.001,
+			"开体感自由视角后转向联动视角未归零")
+	# 调高转向联动视角 → 含 look 的模式降为只转向（both→steer、look→off）。
+	GameSettings.set_value("input", "steer_view_strength", 0.5)
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_STEER,
+			"开转向联动后 both 未降为 steer（实际 %s）" % GameInput.gyro_mode_value())
+	_expect(not GameInput.gyro_look_enabled, "开转向联动后体感视角仍在生效")
+	GameInput.set_gyro_mode(GameInput.GYRO_MODE_LOOK)
+	_expect(float(GameSettings.get_value("input", "steer_view_strength", 0.5)) <= 0.001,
+			"look 模式开启后转向联动未归零")
+	GameSettings.set_value("input", "steer_view_strength", 0.5)
+	_expect(GameInput.gyro_mode_value() == GameInput.GYRO_MODE_OFF,
+			"look 模式遇转向联动未降为 off（实际 %s）" % GameInput.gyro_mode_value())
+	# 恢复，保证不影响后续断言与用户配置。
+	GameSettings.set_value("input", "steer_view_strength", 0.0)
+	GameInput.set_gyro_mode(original_mode)
+	GameSettings.set_value("input", "steer_view_strength", original_strength)
 
 
 func _near(actual: float, expected: float, label: String) -> void:

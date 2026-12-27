@@ -52,6 +52,8 @@ func _ready() -> void:
 	_apply_mesh_lod()
 	_apply_sky_quality(env, forward_plus)
 	_apply_viewport_quality(forward_plus)
+	# 默认环境也接入用户的画面色彩设置（无 WeatherRig 的探针/场景同样生效）。
+	RenderFX.apply_environment_adjustment(env, 1.0, 1.0, 1.0)
 	# 大厅/车库/主菜单没有 WeatherRig，云彩也要动：由这个 autoload
 	# 推进默认环境的 cloud_offset。天气场景会 duplicate 一份自己的材质并
 	# 自行推进，两边互不影响。
@@ -203,7 +205,8 @@ func _call_render_fx(performance: bool) -> void:
 		fx.call("set_performance_mode", performance)
 
 ## 抗锯齿/去色带按后端选：桌面 MSAA 4x + debanding。移动端：
-## 中高端 2x MSAA + 关 FXAA（草的 alpha-to-coverage 边缘只有 MSAA 能修，叠 FXAA 白花钱还磨糊车缝）；
+## 中高端 2x MSAA + FXAA（MSAA 修几何边/草 alpha-to-coverage，FXAA 补车漆高光、
+## 护栏网格、贴图高频边缘的闪烁；实测 2x MSAA 单独用仍有明显镜面爬行/颗粒）；
 ## 低端关 MSAA 只留 FXAA（带宽优先）；debanding 保留（天空/雾纯渐变在 8 bit 上会出色带，比 glow 便宜一个数量级）。
 func _apply_viewport_quality(forward_plus: bool) -> void:
 	var viewport := get_viewport()
@@ -216,8 +219,7 @@ func _apply_viewport_quality(forward_plus: bool) -> void:
 	else:
 		var low_end := RenderTier.is_low_end()
 		viewport.msaa_3d = Viewport.MSAA_DISABLED if low_end else Viewport.MSAA_2X
-		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if low_end \
-			else Viewport.SCREEN_SPACE_AA_DISABLED
+		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		viewport.use_debanding = true
 
 
