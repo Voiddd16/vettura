@@ -28,7 +28,8 @@ class PrepareCheckTests(unittest.TestCase):
     def _run(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--check", "--platform", "macos"],
-            env=self.env, text=True, capture_output=True)
+            env=self.env, text=True, encoding="utf-8", errors="replace",
+            capture_output=True)
 
     def test_missing_stamp_fails_with_actionable_message(self) -> None:
         result = self._run()
