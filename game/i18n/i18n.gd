@@ -127,6 +127,9 @@ const EN := {
 	"车辆：%s": "Car: %s",
 	"赛道：%s": "Track: %s",
 	"车库：%s": "Garage: %s",
+	"无（车辆浮空展示）": "None (car floating)",
+	"没有可用车库与车辆，请点「车库模组」/「车辆库」选择。":
+			"No usable garage or car. Use Garage Mods / Car Library to pick one.",
 	"模组：%d 辆车 · %d 条赛道 · %d 个展示车库":
 			"Mods: %d cars · %d tracks · %d showroom(s)",
 	"拖动画面旋转镜头 · 滚轮缩放 · 车库与车辆都可以随时替换":

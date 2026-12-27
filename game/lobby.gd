@@ -5,12 +5,15 @@ extends Node3D
 ## `GameSettings["garage"]["car_path"]`（空用默认 F1 2008）；车库/车模库面板只选路径写回设置，
 ## 本页异步重建 3D。加载用 `Kn5SceneBuilder` 分帧推进（55 MB 车库不卡首帧），
 ## 车辆放在 `AC_PIT_0` / `AC_START_0` 等 dummy 上，没有则退回包围盒中心。
+## 没有可用车库（例如构建期未选默认车库）时**不拿赛道模组顶替**：车辆浮空展示。
 
 const SafeArea := preload("res://game/safe_area.gd")
 const BuildInfo := preload("res://game/build_info.gd")
 const GarageMod := preload("res://game/garage_mod.gd")
 
 const DEFAULT_CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
+## 无车库时车辆的浮空高度（与展厅 `main.gd` 一致），避免把车放在赛道/地面上。
+const FLOAT_HEIGHT := 1.2
 
 const GARAGE_LAYER := 2
 const SETTINGS_LAYER := 3
@@ -57,6 +60,8 @@ var _car_name := "（未选择车辆）"
 var _track_path := ""
 var _track_layout := ""
 var _track_name := ""
+## 已预热过的赛道（`path + "\n" + layout`）；同一选择不重复解析。
+var _preheated_track_key := ""
 
 ## 当前涂装：id 是 `skins/<目录名>`，空字符串 = 原厂外观；名字只用于信息面板。
 var _livery_id := ""
@@ -180,17 +185,24 @@ func _boot() -> void:
 	# 先让首帧把大厅 UI 与加载遮罩画出来，再开始解析大 KN5。
 	await get_tree().process_frame
 	var garage := _preferred_garage()
-	var garage_ok := await _load_garage(garage)
-	if not garage_ok and garage != GarageMod.DEFAULT_PATH:
-		Log.ui_warn("[lobby] 车库模组不可用，回退默认：%s" % GarageMod.DEFAULT_PATH)
-		garage_ok = await _load_garage(GarageMod.DEFAULT_PATH)
-	if garage_ok:
-		await _load_car(_preferred_car())
-	else:
-		_loading_label.text = I18n.t("没有可用车库。仍可打开设置或选择其它车库模组。")
-		_update_info(I18n.t("没有可用车库，请点「车库模组」选择。"))
-		await get_tree().process_frame
+	var garage_ok := false
+	if not garage.is_empty():
+		garage_ok = await _load_garage(garage)
+		if not garage_ok and garage != GarageMod.DEFAULT_PATH:
+			Log.ui_warn("[lobby] 车库模组不可用，回退默认：%s" % GarageMod.DEFAULT_PATH)
+			garage_ok = await _load_garage(GarageMod.DEFAULT_PATH)
+	if not garage_ok:
+		# 没有默认/可用车库时不拿 mods 里的赛道模组顶替（未经验证的赛道不能当展厅）：
+		# 车辆直接浮空展示，玩家仍可从「车库模组」手动选一个。
+		_garage_name = ""
+		_clear_garage()
+		_place_car_anchor()
+	var car_ok := await _load_car(_preferred_car())
+	if not garage_ok and not car_ok:
+		_update_info(I18n.t("没有可用车库与车辆，请点「车库模组」/「车辆库」选择。"))
 	_finish_loading()
+	# 解析前移：等大厅首帧画完，在空闲帧预热已选赛道的纯数据部分（§13）。
+	call_deferred("_preheat_selected_track")
 
 
 func _process(delta: float) -> void:
@@ -249,9 +261,10 @@ func _preferred_garage() -> String:
 		return path
 	if not GarageMod.visual_plan(GarageMod.DEFAULT_PATH).is_empty():
 		return GarageMod.DEFAULT_PATH
-	# 默认目录不在时，自动用 mods 库里第一个可展示的赛道/车库。
-	var scenes := ModLibrary.visual_scenes()
-	return scenes[0].path if not scenes.is_empty() else ""
+	# 编译期没有默认车库（或本机没有可用车库）时返回空，让车辆浮空展示。
+	# 不能自动拿 `ModLibrary.visual_scenes()` 的第一项：赛道排序在车库前面，
+	# 会把未经验证的赛道模组当展厅，车辆也被放到赛道起跑点/包围盒里。
+	return ""
 
 
 func _preferred_car() -> String:
@@ -267,6 +280,8 @@ func _preferred_car() -> String:
 
 ## 按 `garage_mod.gd` 的计划异步加载一个车库；返回是否至少有一个模型成功。
 func _load_garage(path: String) -> bool:
+	if path.is_empty():
+		return false
 	var token := ++_load_token
 	_clear_car()
 	_clear_garage()
@@ -419,7 +434,13 @@ func _clear_car() -> void:
 
 
 ## 把 CarPivot 放到车库的起跑/维修区 dummy 上；没有 dummy 用包围盒中心。
+## 没有加载任何车库时车辆浮空展示（不落到地面，也不塞进赛道）。
 func _place_car_anchor() -> void:
+	if _garage_node == null:
+		_car_pivot.global_transform = Transform3D(Basis.IDENTITY,
+				Vector3(0.0, FLOAT_HEIGHT, 0.0))
+		_update_focus()
+		return
 	var pose := _spawn_pose()
 	# 车模原点通常就是地面接触点，抬高 2 cm 避免和地面 z-fighting。
 	pose.origin.y += 0.02
@@ -620,12 +641,13 @@ func _update_info(message: String = "") -> void:
 		track_text = _track_name
 		if not _track_layout.is_empty():
 			track_text += " · " + ModLibrary.layout_label(_track_layout)
+	var garage_text := _garage_name if not _garage_name.is_empty() \
+			else I18n.t("无（车辆浮空展示）")
 	var lines := PackedStringArray([
 			I18n.t("车辆：%s", [_car_name]),
 			I18n.t("涂装：%s", [_livery_label()]),
 			I18n.t("赛道：%s", [track_text]),
-			I18n.t("车库：%s", [_garage_name if not _garage_name.is_empty()
-					else I18n.t("未加载")]),
+			I18n.t("车库：%s", [garage_text]),
 			I18n.t("模组目录：%s", [ModRoots.root_label()]),
 			I18n.t("模组：%d 辆车 · %d 条赛道 · %d 个展示车库",
 					[int(counts.get("car", 0)), int(counts.get("track", 0)),
@@ -663,6 +685,7 @@ func _on_setting_changed(section: String, key: String, value: Variant) -> void:
 		_ensure_track_selection()
 		_update_info()
 		_refresh_drive_button()
+		call_deferred("_preheat_selected_track")
 
 
 func _on_drive_pressed() -> void:
@@ -696,11 +719,13 @@ func _on_mods_pressed() -> void:
 func _on_mod_root_changed(path: String) -> void:
 	ModLibrary.rescan()
 	_ensure_track_selection()
+	_preheated_track_key = ""
 	_refresh_drive_button()
 	_update_info("" if path.is_empty() \
 			else I18n.t("模组根目录已设为：%s", [path]))
 	if _car_node == null or _garage_node == null:
 		await _reload_scene()
+	call_deferred("_preheat_selected_track")
 
 
 func _on_showroom_pressed() -> void:
@@ -726,6 +751,28 @@ func _on_track_selected(track_path: String, layout: String) -> void:
 	_close_overlay()
 	_update_info()
 	_refresh_drive_button()
+	call_deferred("_preheat_selected_track")
+
+
+## 进赛道前的纯数据预热（§13 解析前移）：把 `TrackModule::load`、AI 线/赛车线、
+## 维修区线与发车格放到大厅空闲帧跑；进 `drive.tscn` 时 `load_track_physics`
+## 直接复用缓存。同一选择只预热一次；旧扩展或没有赛道时静默跳过。
+func _preheat_selected_track() -> void:
+	if _track_path.is_empty() or not is_inside_tree():
+		return
+	if not ClassDB.class_exists("WorldBody") \
+			or not ClassDB.class_has_method("WorldBody", "preheat_track"):
+		return
+	var key := _track_path + "\n" + _track_layout
+	if key == _preheated_track_key:
+		return
+	_preheated_track_key = key
+	var started := Time.get_ticks_usec()
+	if WorldBody.preheat_track(_track_path, _track_layout):
+		print("[lobby] preheated track in %.1f ms (%s)" % [
+				float(Time.get_ticks_usec() - started) / 1000.0, _track_name])
+	else:
+		_preheated_track_key = ""
 
 
 func _on_car_pressed() -> void:
@@ -856,6 +903,10 @@ func _on_garage_selected(mod_path: String) -> void:
 			GameSettings.save()
 	if ok:
 		await _load_car(_preferred_car())
+	else:
+		_garage_name = ""
+		_clear_garage()
+		_place_car_anchor()
 	_finish_loading()
 
 

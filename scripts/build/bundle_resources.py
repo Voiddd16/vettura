@@ -78,6 +78,26 @@ def is_car_dir(path: Path) -> bool:
             or (path / "data" / "car.ini").is_file())
 
 
+def is_track_dir(path: Path) -> bool:
+    """是不是**赛道**模组（有 `models.ini` 或 `models_*.ini`）。
+
+    与 `game/mod_library.gd` 的分类一致：赛道不是展厅，缺省自动挑车库时必须跳过，
+    否则会把未经验证的赛道模组当成默认车库打进包/摆车。
+    """
+    return any(
+        entry.is_file() and entry.name.lower().startswith("models")
+        and entry.name.lower().endswith(".ini")
+        for entry in path.iterdir()
+    )
+
+
+def is_garage_dir(path: Path) -> bool:
+    """缺省展厅候选：不是车、不是赛道，且目录根有 `.kn5`（单模型车库）。"""
+    return (not is_car_dir(path) and not is_track_dir(path)
+            and any(entry.is_file() and entry.name.lower().endswith(".kn5")
+                    for entry in path.iterdir()))
+
+
 def auto_garage() -> str | None:
     """缺省展厅：以 `bundled/default_garage.txt` 为准，没有才去猜。
 
@@ -87,11 +107,10 @@ def auto_garage() -> str | None:
        展厅，也是运行时 `BundledResources` 读的那份。**不按目录排序重挑**，
        否则同一份 checkout 的默认展厅会随机漂。
     2. `bundled/garage/` 下第一个目录。
-    3. `mods/` 下第一个**不是车**的目录（按名字排序，保证可复现）。
+    3. `mods/` 下第一个**车库**目录（按名字排序，保证可复现；跳过车模与赛道）。
 
-    返回能直接塞进 `Selection("garage", ...)` 的值：落在 `bundled/garage/` 下的
-    返回相对 garage 根的路径，其它返回绝对路径。找不到返回 `None`（CI 上既没
-    `bundled/` 也没 `mods/`，此时不打包——这是我们要的行为）。
+    找不到返回 `None`（CI 上既没 `bundled/` 也没 `mods/`，或本地只有车/赛道）——
+    此时不打包默认车库，运行时大厅让车辆浮空展示，而不是拿赛道顶替。
     """
     garage_root = BUNDLE_DIR / "garage"
 
@@ -112,12 +131,12 @@ def auto_garage() -> str | None:
             if candidate.is_dir() and not candidate.name.startswith("."):
                 return candidate.name
 
-    # 3) mods/ 里的（排除车）。
+    # 3) mods/ 里的车库目录（跳过车辆与赛道）。
     mods_root = ROOT / "mods"
     if mods_root.is_dir():
         for candidate in sorted(mods_root.iterdir()):
             if (candidate.is_dir() and not candidate.name.startswith(".")
-                    and not is_car_dir(candidate)):
+                    and is_garage_dir(candidate)):
                 return candidate.relative_to(ROOT).as_posix()
     return None
 
