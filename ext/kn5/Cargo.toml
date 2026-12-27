@@ -2,7 +2,7 @@
 name = "vettura-ext-kn5"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 authors = ["Vettura contributors"]
 publish = false

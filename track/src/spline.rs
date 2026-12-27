@@ -510,6 +510,9 @@ impl AiSpline {
 
     /// Nearest segment over `len` segments starting at `start`, wrapping at
     /// the end of the lap. Returns `None` only when there is nothing to scan.
+    // 热路径：AI 每帧投影都会进入的最近段扫描；release profile 中它是 spline
+    // 基准里自耗时最高的函数。优先按执行速度优化。
+    #[optimize(speed)]
     fn scan_segments(&self, position: Vec3, start: usize, len: usize) -> Option<SegmentBest> {
         let count = self.points.len();
         let mut best: Option<SegmentBest> = None;
