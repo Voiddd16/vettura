@@ -1,0 +1,21 @@
+{
+  "version": "20316",
+  "archives": {
+    "macos": {
+      "filename": "fmodstudioapi20316mac-installer.dmg",
+      "sha256": "49fa113caba4008f8e5f860d1c8761f91a01875276095fbfa0d9b3f878f72858"
+    },
+    "windows": {
+      "filename": "fmodstudioapi20316win-installer.exe",
+      "sha256": "f78c07cc639b3b9e9efef5a86d85ab19c52eabddccc9e8f720085ffddc51fcd7"
+    },
+    "linux": {
+      "filename": "fmodstudioapi20316linux.tar.gz",
+      "sha256": "e84a9c3f1ee9151abbca2b00ce531c8ab1e89709817335735fa769f59d65772a"
+    },
+    "android": {
+      "filename": "fmodstudioapi20316android.tar.gz",
+      "sha256": "cbb5ce0ac71bbf449890b577ab988975c3951ef935e7a35483f654c059ca4137"
+    }
+  }
+}

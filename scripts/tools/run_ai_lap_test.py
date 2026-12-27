@@ -6,11 +6,12 @@
     python3 scripts/run_ai_lap_test.py
 
 流程：
-1. （默认）`cargo clean` + 逐个扩展 `cargo build` + 带 fmod 的 audio 扩展；
+1. （默认）`cargo clean` + 逐个扩展 `cargo build`；
 2. 逐 crate `cargo test` 与 `cargo fmt --check`；
 3. Godot 分别以车后/驾驶位镜头跑整圈：引擎 MovieWriter（`--write-movie`）把每个
-   渲染帧直接写进同一个 AVI，同时 FMOD 写 WAV 音轨（MovieWriter 录不到 FMOD）；
-4. ffmpeg 把 AVI 转成 H.264，按音轨/视频时长用 atempo 对齐后混流成 mp4；
+   渲染帧直接写进同一个 AVI；FMOD 通过 fmod-gdextension 的 Godot Audio Bus
+   （On Demand）进入 Godot 混音，PCM 音轨随录制帧一起写进 AVI；
+4. ffmpeg 把 AVI（视频 + 对齐好的音轨）转成 H.264/AAC 的 mp4；
 5. 两段合并成一个视频；
 6. 抽帧与音量检查，写 REPORT.md。
 
@@ -22,7 +23,7 @@
     --views chase     只录车后（默认 chase,cockpit；也可重复 --view）
     --view drone      其它视角：hood/bumper/wheel/drone/tcam/orbit
     --no-audio        只录视频、不采集/混流音频
-    --keep-avi        保留中间 AVI/WAV
+    --keep-avi        保留中间 AVI
     --out-dir PATH    指定输出目录（默认 build/ai_lap_test/<时间戳>）
 
 赛道 / 车辆 / 视角都可参数化：
@@ -171,19 +172,6 @@ def detect_duplicate_run(path: str, ffmpeg: str) -> tuple[int, int]:
     return (best, best_at) if hashes else (0, 0)
 
 
-def atempo_chain(factor: float) -> str:
-    """把任意 atempo 比例拆成若干 0.5..2.0 的段（兼容旧 ffmpeg）。"""
-    parts: list[float] = []
-    while factor > 2.0:
-        parts.append(2.0)
-        factor /= 2.0
-    while factor < 0.5:
-        parts.append(0.5)
-        factor /= 0.5
-    parts.append(factor)
-    return ",".join(f"atempo={p:.6f}" for p in parts)
-
-
 def tail_lines(path: Path, count: int = 12) -> str:
     if not path.exists():
         return ""
@@ -260,17 +248,12 @@ def build_all(godot_build: bool, tests: bool, clean: bool) -> dict[str, str]:
         info["clean_s"] = f"{time.time() - started:.0f}"
 
     if godot_build:
-        step("cargo build（4 个扩展，无 workspace）")
+        step("cargo build（逐个扩展，无 workspace）")
         started = time.time()
         for _crate, rel, _lib in extensions.EXTENSIONS:
             run(["cargo", "build", "--manifest-path", extensions.manifest(rel)], env=env)
         info["workspace_s"] = f"{time.time() - started:.0f}"
 
-        step("cargo build ext/audio --features fmod")
-        started = time.time()
-        run(["cargo", "build", "--manifest-path", extensions.manifest("ext/audio"),
-             "--features", "fmod"], env=env)
-        info["gdext_s"] = f"{time.time() - started:.0f}"
 
     if tests:
         step("cargo test（逐个 crate）")
@@ -303,8 +286,7 @@ def build_all(godot_build: bool, tests: bool, clean: bool) -> dict[str, str]:
 # 录制
 # ---------------------------------------------------------------------------
 
-def recording_env(args: argparse.Namespace, view: str, out_dir: Path,
-                  audio: bool) -> dict[str, str]:
+def recording_env(args: argparse.Namespace, view: str, out_dir: Path) -> dict[str, str]:
     env = dict(os.environ)
     env.update({
         # 让探针把关掉 canvas_items 拉伸、按窗口 1:1 渲染，录到的才是真实分辨率。
@@ -344,8 +326,6 @@ def recording_env(args: argparse.Namespace, view: str, out_dir: Path,
     for name, value in optional.items():
         if value is not None:
             env[name] = str(value)
-    if audio:
-        env["VETTURA_AUDIO_WAV"] = str(out_dir / f"audio_{view}.wav")
     return env
 
 
@@ -360,7 +340,7 @@ def record(args: argparse.Namespace, views: list[str], out_dir: Path) -> dict[st
     results: dict[str, dict] = {}
 
     def launch(view: str) -> subprocess.Popen:
-        env = recording_env(args, view, out_dir, audio=args.audio)
+        env = recording_env(args, view, out_dir)
         scenario_log = out_dir / f"{view}_run.log"
         scenario_log.parent.mkdir(parents=True, exist_ok=True)
         sink = open(scenario_log, "w", encoding="utf-8", errors="replace")
@@ -426,35 +406,22 @@ def encode_and_mux(args: argparse.Namespace, views: list[str],
         avi = movie_path(out_dir, view)
         final = videos / f"{idx:02d}_{view}.mp4"
         step(f"编码 {view}")
-        # AVI 里有一条静音 PCM 音轨（FMOD 不经过 Godot 混音总线），这里丢弃它，
-        # 声音统一由 FMOD 写出的 WAV 提供。
-        command = [ffmpeg, "-y", "-i", str(avi)]
-        maps = ["-map", "0:v:0"]
+        # FMOD 走 Godot Audio Bus（On Demand），MovieWriter 写进 AVI 的 PCM
+        # 音轨已与视频帧采样对齐；编码时直接沿用同一输入的音频流。
+        command = [ffmpeg, "-y", "-i", str(avi), "-map", "0:v:0"]
         if args.audio:
-            audio = out_dir / f"audio_{view}.wav"
-            if not audio.exists():
-                raise SystemExit(f"{view} 音轨缺失：{audio}")
-            avi_s = media_duration(avi, ffprobe)
-            audio_s = media_duration(audio, ffprobe)
-            tempo = audio_s / avi_s if avi_s > 0 else 1.0
-            # 输入先声明，`-map` 统一放到输入之后（夹在 -i 之间会被当成输入选项）。
-            command += ["-i", str(audio)]
-            maps += ["-map", "1:a:0", "-filter:a", atempo_chain(tempo)]
-            log(f"  音轨 {audio_s:.2f}s / 视频 {avi_s:.2f}s → atempo {tempo:.4f}")
-        command += maps
+            command += ["-map", "0:a:0"]
         command += [
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-crf", str(args.crf), "-preset", args.preset,
-            "-c:a", "aac", "-b:a", "256k", "-shortest",
-            "-movflags", "+faststart", str(final),
         ]
+        if args.audio:
+            command += ["-c:a", "aac", "-b:a", "256k"]
+        command += ["-shortest", "-movflags", "+faststart", str(final)]
         run(command, log_path=out_dir / f"encode_{view}.log")
 
         record = {"video": str(final), "duration": media_duration(final, ffprobe),
                   "final": str(final)}
-        if args.audio:
-            record.update(audio=str(out_dir / f"audio_{view}.wav"),
-                          atempo=tempo)
         encoded[view] = record
         log(f"  {view}: {record['duration']:.1f}s -> {final.name}")
     return encoded
@@ -565,8 +532,7 @@ def write_report(args: argparse.Namespace, views: list[str], build: dict[str, st
     ]
     labels = {
         "clean_s": "cargo clean",
-        "workspace_s": "cargo build（4 个扩展）",
-        "gdext_s": "cargo build ext/audio --features fmod",
+        "workspace_s": "cargo build（逐个扩展）",
         "tests": "cargo test（逐个 crate）",
         "fmt": "cargo fmt --check（逐个 crate）",
     }

@@ -1,6 +1,6 @@
 //! Daytona roadcourse full-lap AI regression.
 //!
-//! Ignored by default: it loads the real track and F1 car, then runs a whole
+//! Ignored by default: it loads the real track and the 992 GT3 R, then runs a whole
 //! lap of Jolt vehicle physics at 600 Hz with the AI driver called at 60 Hz —
 //! the same cadence the Godot probe uses. Prints one line per simulated
 //! second so a regression can be read like a telemetry trace.
@@ -17,8 +17,8 @@
 //! Environment:
 //! - `AI_LAP_TRACK`: track directory under `mods/`, default `daytona_2017`.
 //! - `AI_LAP_LAYOUT`: layout suffix of `models_*.ini`, default `roadcourse`.
-//! - `AI_LAP_CAR`: car directory under `mods/`.
-//! - `AI_LAP_SKILL`: AC AI level `0..=110`, default `100`.
+//! - `AI_LAP_CAR`: car directory under `mods/`, default `trr_porsche_992_gt3r`.
+//! - `AI_LAP_SKILL`: AC AI level `0..=110`, default `110`.
 //! - `AI_LAP_MAX_S`: simulation budget, default 200 s.
 //! - `AI_LAP_MAX_TIME_S`: asserted lap-time ceiling, default 175 s.
 //! - `AI_LAP_MAX_LATERAL_M`: asserted line deviation ceiling, default 12 m.
@@ -55,7 +55,7 @@ fn car_root() -> PathBuf {
         .join("../mods")
         .join(env_text(
             "AI_LAP_CAR",
-            "F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari",
+            "trr_porsche_992_gt3r",
         ))
 }
 
@@ -106,7 +106,7 @@ fn ai_lap_stays_on_track() {
         .ok()
         .and_then(|text| text.trim().parse::<f32>().ok())
         .filter(|value| value.is_finite() && (0.0..=110.0).contains(value))
-        .unwrap_or(100.0);
+        .unwrap_or(110.0);
 
     let track = TrackModule::load_layout(&track_root, &layout).expect("load track");
     let spec = CarFolder::open(&car_root)

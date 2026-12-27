@@ -58,3 +58,6 @@ export_presets.cfg.vettura-bak
 .DS_Store
 *.tmp
 /build/
+
+# FMOD 插件由 scripts/prepare_fmod_addon.py 从官方 SDK 生成，不入库
+/addons/fmod/

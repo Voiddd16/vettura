@@ -80,41 +80,163 @@ struct BuiltMesh {
     lod_ms: f64,
 }
 
-/// 把 `root` 子树里可合并的静态网格按材质合并，返回统计。
-pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
-    let mut instances: Vec<Gd<MeshInstance3D>> = Vec::new();
-    collect_meshes(&root.clone().upcast::<Node>(), &mut instances);
+/// 合批的分步任务：先扫描累积几何、再逐组构建网格、最后移除被合并的原节点。
+///
+/// 之所以分步：Daytona 的 2000+ 个网格合批要 1.5 s 左右，一次性做完会把
+/// 分帧加载省下来的主线程时间又还回去。调用方可以每次给它一个小预算，
+/// 把合批摊到多帧；[`merge_static_children`] 是“一次做完”的兼容包装。
+pub struct MergeJob {
+    root: Gd<Node3D>,
+    root_inverse: Transform3D,
+    spatial_bucket: f32,
+    instances: Vec<Gd<MeshInstance3D>>,
+    groups: HashMap<(i64, i32, i32, i32), MergeGroup>,
+    built: Vec<Option<MergeGroup>>,
+    removable: Vec<Gd<MeshInstance3D>>,
+    phase: MergePhase,
+    stats: MergeStats,
+    /// 花在 `step` 里的累计时间（秒，不含帧间让出的等待）。
+    busy_secs: f64,
+}
 
-    let root_inverse = root.get_global_transform().affine_inverse();
-    // 分组键：材质实例 ID + 阴影投射设置 + 空间块（默认 200 m）。
-    //
-    // 纯按材质合并会让一个组覆盖整条赛道，视锥剔除粒度变粗、每帧绘制的
-    // 三角形翻倍（Daytona 实测 1.2M → 2.3M）。按 200 m 空间块再切一刀：
-    // draw call 仍比逐网格低一个数量级，同时保留“不在视野里的块被剔掉”。
-    //
-    // 块大小可用 `VETTURA_MERGE_BUCKET=<米>` 覆盖；移动端默认更细（见
-    // `spatial_bucket_m`），因为太阳阴影只有 64 m，200 m 的块会整块挤进
-    // 阴影视锥，阴影 pass 的白白多画一倍几何。
-    let spatial_bucket = spatial_bucket_m();
-    let mut groups: HashMap<(i64, i32, i32, i32), MergeGroup> = HashMap::new();
-    let mut removable: Vec<Gd<MeshInstance3D>> = Vec::new();
+enum MergePhase {
+    Scan { next: usize },
+    Build { next: usize },
+    Remove { next: usize },
+    Done,
+}
 
-    for instance in &instances {
+impl MergeJob {
+    /// 收集 `root` 子树里所有 `MeshInstance3D`，准备分步合批。
+    pub fn new(root: &Gd<Node3D>) -> Self {
+        let mut instances: Vec<Gd<MeshInstance3D>> = Vec::new();
+        collect_meshes(&root.clone().upcast::<Node>(), &mut instances);
+        Self {
+            root: root.clone(),
+            root_inverse: root.get_global_transform().affine_inverse(),
+            spatial_bucket: spatial_bucket_m(),
+            instances,
+            groups: HashMap::new(),
+            built: Vec::new(),
+            removable: Vec::new(),
+            phase: MergePhase::Scan { next: 0 },
+            stats: MergeStats::default(),
+            busy_secs: 0.0,
+        }
+    }
+
+    /// 已完成的估算进度 `0.0..=1.0`（扫描 40% / 建网格 40% / 移除原节点 20%）。
+    pub fn progress(&self) -> f32 {
+        match &self.phase {
+            MergePhase::Scan { next } => {
+                let total = self.instances.len().max(1) as f32;
+                0.4 * (*next as f32 / total)
+            }
+            MergePhase::Build { next } => {
+                let total = self.built.len().max(1) as f32;
+                0.4 + 0.4 * (*next as f32 / total)
+            }
+            MergePhase::Remove { next } => {
+                let total = self.removable.len().max(1) as f32;
+                0.8 + 0.2 * (*next as f32 / total)
+            }
+            MergePhase::Done => 1.0,
+        }
+    }
+
+    /// 截至目前的统计（`groups` / `merged_nodes` / `vertices` / LOD 累计）。
+    pub fn stats(&self) -> &MergeStats {
+        &self.stats
+    }
+
+    /// 花在 `step` 里的累计耗时（毫秒，不含帧间等待）。
+    pub fn busy_ms(&self) -> f64 {
+        self.busy_secs * 1e3
+    }
+
+    /// 推进最多 `max_items` 个工作项（扫描一个实例 / 构建一个批次 / 移除一个
+    /// 原节点）。`0` = 一次做完。返回是否全部完成。
+    pub fn step(&mut self, max_items: usize) -> bool {
+        let started = std::time::Instant::now();
+        let done = self.step_inner(max_items);
+        self.busy_secs += started.elapsed().as_secs_f64();
+        done
+    }
+
+    fn step_inner(&mut self, max_items: usize) -> bool {
+        let mut budget = if max_items == 0 {
+            usize::MAX
+        } else {
+            max_items
+        };
+        while budget > 0 {
+            match self.phase {
+                MergePhase::Scan { next } => {
+                    if next >= self.instances.len() {
+                        self.built = self.groups.drain().map(|(_, group)| Some(group)).collect();
+                        self.phase = MergePhase::Build { next: 0 };
+                        continue;
+                    }
+                    let instance = self.instances[next].clone();
+                    self.phase = MergePhase::Scan { next: next + 1 };
+                    budget -= 1;
+                    self.scan_one(&instance);
+                }
+                MergePhase::Build { next } => {
+                    if next >= self.built.len() {
+                        self.phase = MergePhase::Remove { next: 0 };
+                        continue;
+                    }
+                    let group = self.built[next].take();
+                    self.phase = MergePhase::Build { next: next + 1 };
+                    budget -= 1;
+                    if let Some(group) = group {
+                        self.build_one(group);
+                    }
+                }
+                MergePhase::Remove { next } => {
+                    if next >= self.removable.len() {
+                        self.phase = MergePhase::Done;
+                        if self.stats.lod_batches > 0 {
+                            godot_print!(
+                                "kn5 merge: LOD generated for {} / {} batches in {:.0} ms",
+                                self.stats.lod_batches,
+                                self.stats.groups,
+                                self.stats.lod_ms
+                            );
+                        }
+                        return true;
+                    }
+                    // 与原一次性实现一致：倒序移除，先处理挂在后面的子节点。
+                    let index = self.removable.len() - 1 - next;
+                    let instance = self.removable[index].clone();
+                    self.phase = MergePhase::Remove { next: next + 1 };
+                    budget -= 1;
+                    self.remove_one(&instance);
+                }
+                MergePhase::Done => return true,
+            }
+        }
+        matches!(self.phase, MergePhase::Done)
+    }
+
+    /// 扫描一个实例：满足条件的网格几何累积进对应分组，记入待移除表。
+    fn scan_one(&mut self, instance: &Gd<MeshInstance3D>) {
         if !instance.is_visible_in_tree() || instance.has_meta("vettura_wet_layer") {
-            continue;
+            return;
         }
         let Some(mesh_resource) = instance.get_mesh() else {
-            continue;
+            return;
         };
         if mesh_resource.get_surface_count() != 1 {
-            continue;
+            return;
         }
         // 蒙皮网格：有 skin 或挂了 SKN 骨骼子节点。
         if instance.get_skin().is_some() || instance.has_node(&NodePath::from("SKN")) {
-            continue;
+            return;
         }
         let Some(material) = mesh_resource.surface_get_material(0) else {
-            continue;
+            return;
         };
         // 只合并完全不透明的材质（StandardMaterial3D.transparency == 0）。
         // 用动态属性读取，避免依赖具体材质子类的绑定。
@@ -125,24 +247,24 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
             transparency_value.to::<i32>()
         };
         if transparency != 0 {
-            continue;
+            return;
         }
 
-        let transform = root_inverse * instance.get_global_transform();
+        let transform = self.root_inverse * instance.get_global_transform();
         let cast_shadows = instance.get_cast_shadows_setting();
         // 用网格 AABB 中心的世界坐标决定空间块。
         let aabb = instance.get_aabb();
         let center = instance.get_global_transform() * aabb.center();
-        let bucket_x = (center.x / spatial_bucket).floor() as i32;
-        let bucket_z = (center.z / spatial_bucket).floor() as i32;
+        let bucket_x = (center.x / self.spatial_bucket).floor() as i32;
+        let bucket_z = (center.z / self.spatial_bucket).floor() as i32;
         let key = (
             material.instance_id().to_i64(),
             cast_shadows.ord(),
             bucket_x,
             bucket_z,
         );
-        let entry = groups.entry(key).or_insert_with(|| MergeGroup {
-            material: material.clone(),
+        let entry = self.groups.entry(key).or_insert_with(|| MergeGroup {
+            material,
             cast_shadows,
             vertices: Vec::new(),
             normals: Vec::new(),
@@ -153,39 +275,33 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
             indices: Vec::new(),
         });
         if entry.push(&mesh_resource, transform) {
-            removable.push(instance.clone());
+            self.removable.push(instance.clone());
         }
     }
 
-    let mut stats = MergeStats::default();
-    let mut total_vertices = 0usize;
-    for (_, group) in groups {
-        total_vertices += group.vertices.len();
+    /// 构建一个批次网格并挂到根节点下。
+    fn build_one(&mut self, group: MergeGroup) {
+        self.stats.vertices += group.vertices.len();
         let cast_shadows = group.cast_shadows;
         let Some(built) = group.build() else {
-            continue;
+            return;
         };
         let mut merged = MeshInstance3D::new_alloc();
         merged.set_name(&StringName::from("merged"));
         merged.set_mesh(&built.mesh);
         merged.set_cast_shadows_setting(cast_shadows);
-        root.add_child(&merged.clone().upcast::<Node>());
-        stats.groups += 1;
+        self.root
+            .add_child(&merged.clone().upcast::<Node>());
+        self.stats.groups += 1;
         if built.lod_ms > 0.0 {
-            stats.lod_batches += 1;
-            stats.lod_ms += built.lod_ms;
+            self.stats.lod_batches += 1;
+            self.stats.lod_ms += built.lod_ms;
         }
     }
-    stats.vertices = total_vertices;
-    if stats.lod_batches > 0 {
-        godot_print!(
-            "kn5 merge: LOD generated for {} / {} batches in {:.0} ms",
-            stats.lod_batches,
-            stats.groups,
-            stats.lod_ms
-        );
-    }
-    for instance in removable.iter().rev() {
+
+    /// 移除一个已合并的原实例：先把它没被合并的子节点（湿路面层、蒙皮、
+    /// 半透明、dummy 挂点…）提升到父级并保留世界变换，再删除自己。
+    fn remove_one(&mut self, instance: &Gd<MeshInstance3D>) {
         // `free()` 会删除整个子树。KN5 的节点树里 mesh 可能带子节点（子 mesh、
         // dummy、骨骼挂点），其中没被合并的（湿路面层、蒙皮、半透明…）必须
         // 提升到父级保留下来——否则会随父网格一起消失（停车场等区域“浮空/
@@ -204,10 +320,18 @@ pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
             }
             parent.remove_child(&instance.clone().upcast::<Node>());
         }
-        stats.merged_nodes += 1;
+        self.stats.merged_nodes += 1;
         instance.clone().free();
     }
-    stats
+}
+
+/// 把 `root` 子树里可合并的静态网格按材质合并，返回统计。
+///
+/// 一次性版本：内部用 [`MergeJob`] 以无限预算跑完；需要分帧请直接用 `MergeJob`。
+pub fn merge_static_children(root: &mut Gd<Node3D>) -> MergeStats {
+    let mut job = MergeJob::new(root);
+    while !job.step(0) {}
+    *job.stats()
 }
 
 fn collect_meshes(node: &Gd<Node>, out: &mut Vec<Gd<MeshInstance3D>>) {

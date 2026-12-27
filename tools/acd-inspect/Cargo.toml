@@ -2,8 +2,8 @@
 name = "acd-inspect"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.94"
-license = "MIT OR Apache-2.0"
+rust-version = "1.101"
+license-file = "../../LICENSE"
 authors = ["Vettura contributors"]
 publish = false
 

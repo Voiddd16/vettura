@@ -5,16 +5,14 @@
 
     python3 scripts/android.py doctor          # 只看缺什么，不改任何东西
     python3 scripts/android.py all             # 模板 + 设置 + NDK + 编译 + 导出
-    python3 scripts/android.py all --fmod      # 同上，但链接 FMOD 并打进 APK
-    python3 scripts/android.py export          # 只重跑导出
+    python3 scripts/android.py export          # 只重跑导出（Gradle 构建）
 
 每一步都可单独执行（`templates` / `settings` / `sdk` / `lib` / `export`），
 脚本是幂等的：已装好的模板、已写好的设置、已编译的库都会跳过。
 
-`--fmod` 是构建选项（不是平台的默认行为）：编译期给 `vettura-godot` 打开
-`fmod` feature，导出后把 `.cache/fmod/runtime/android/<abi>/` 的运行期 `.so`
-注入 APK 的 `lib/<abi>/` 并重签（见 `scripts/pack_fmod.py`）。
-SDK 用 `python3 fetch_fmod.py --android` 拉到本地缓存，不进仓库。
+FMOD 音频随 `addons/fmod` 的插件 AAR 进包（Gradle 构建，预设
+`gradle_build/use_gradle_build=true`）；旧的 Rust 扩展编译参数 / 导出后注入
+运行期库 / 重签流程已移除。`--fmod` 仅作为旧脚本兼容参数保留（忽略）。
 
 `--godot` 指定 Godot 可执行文件；默认按平台探测
 `/Applications/Godot.app/Contents/MacOS/Godot`。
@@ -61,10 +59,6 @@ ABIS = {
 ANDROID_SDK_ENV = "ANDROID_HOME"
 ANDROID_SDK_DEFAULT = Path.home() / "Library" / "Android" / "sdk"
 GODOT_VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?)\.(\w+)")
-# FMOD 运行期缓存（`fetch_fmod.py` 的产物）与 Android ABI 列表；
-# 与 fetch_fmod.ANDROID_ABIS 保持一致，但这里不 import 它以免连带拉登录逻辑。
-FMOD_CACHE = ROOT / ".cache" / "fmod"
-FMOD_ANDROID_ABIS = ("arm64-v8a", "x86_64")
 
 
 class Step:
@@ -233,53 +227,6 @@ def clang_path(ndk: Path, abi: str) -> Path:
     return ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin" / f"{prefix}24-clang"
 
 
-# ------------------------------------------------------------------- FMOD
-
-def fmod_enabled(args: argparse.Namespace) -> bool:
-    """本次构建是否要带 FMOD（编译期 feature + 导出后注入运行期库）。"""
-    # 默认开启：FMOD 关掉就等于没有声音，只有在显式 `--no-fmod` 时才不接。
-    return bool(getattr(args, "fmod", True))
-
-
-def fmod_abi_dir(abi: str) -> Path:
-    """`fetch_fmod.py --android` 收集出来的该 ABI 运行期目录。"""
-    return FMOD_CACHE / "runtime" / "android" / abi
-
-
-def fmod_abis_ready(abis: list[str] | None = None) -> dict[str, bool]:
-    """每个 ABI 的 `libfmod` / `libfmodstudio` 是否都已经在缓存里。"""
-    return {
-        abi: all((fmod_abi_dir(abi) / name).is_file()
-                 for name in ("libfmod.so", "libfmodstudio.so"))
-        for abi in (abis or list(FMOD_ANDROID_ABIS))
-    }
-
-
-def require_fmod(abis: list[str] | None = None) -> None:
-    """启用 `--fmod` 但缓存里没有 Android 运行期库时，给出明确的一步修复命令。"""
-    ready = fmod_abis_ready(abis)
-    if all(ready.values()):
-        return
-    missing = [abi for abi, ok in ready.items() if not ok]
-    raise RuntimeError(
-        f"FMOD Android 运行期库缺失（{missing}）；先执行：\n"
-        f"    cd scripts && python3 fetch_fmod.py --android"
-    )
-
-
-def native_links_fmod(abi: str) -> bool:
-    """已编译的 `.so` 是否 `DT_NEEDED libfmod.so`（即用 --fmod 编出来的）。
-
-    直接扫 ELF 的字符串表即可：动态库名会以 `libfmod.so\\0` 出现在 .dynstr 里。
-    """
-    library = ROOT / "target" / "android" / abi / "libvettura_ext_audio.so"
-    if not library.is_file():
-        return False
-    return b"libfmod.so\x00" in library.read_bytes()
-
-
-# ------------------------------------------------------------------- 各步骤
-
 def step_doctor(args: argparse.Namespace) -> None:
     godot = Path(args.godot)
     print(f"Godot        : {godot} ({godot_full_config(godot)})")
@@ -294,12 +241,9 @@ def step_doctor(args: argparse.Namespace) -> None:
         libs = {lib: ROOT / "target" / "android" / abi / f"lib{lib}.so"
                 for _, _, lib in extensions.EXTENSIONS}
         ready = all(path.exists() for path in libs.values())
-        fmod_tag = " (fmod)" if native_links_fmod(abi) else ""
-        print(f"  扩展 {abi:12} {'OK' if ready else '未编译'}{fmod_tag}")
-    ready = fmod_abis_ready()
-    summary = "、".join(f"{abi}={'OK' if ok else '缺失'}" for abi, ok in ready.items())
-    print(f"FMOD android : {summary}"
-          f"（`fetch_fmod.py --android` 拉取；编译时加 `--fmod`）")
+        print(f"  扩展 {abi:12} {'OK' if ready else '未编译'}")
+    aar = ROOT / "addons" / "fmod" / "libs" / "android" / "fmod-debug.aar"
+    print(f"FMOD 插件 AAR: {'OK' if aar.is_file() else '缺失'} ({aar})")
     print(f"导出 preset  : {(ROOT / 'export_presets.cfg').exists() and PRESET_NAME or '缺失'}")
 
 
@@ -436,17 +380,10 @@ def step_lib(args: argparse.Namespace) -> None:
     if unknown:
         raise RuntimeError(f"不支持的 ABI：{', '.join(unknown)}（可选：{', '.join(ABIS)}）")
 
-    if fmod_enabled(args):
-        require_fmod(abis)
-
     targets = sorted({ABIS[abi][0] for abi in abis})
     with Step("安装 Rust Android 目标"):
         run(["rustup", "target", "add", *targets])
 
-    # `ext/audio` 的 `default = ["fmod"]`：关掉时必须同时传 `--no-default-features`，
-    # 否则"不带 FMOD"的 `.so` 仍然 `DT_NEEDED libfmod.so`，而导出不会注入运行期库
-    # → 真机启动 dlopen 失败（导出期的守卫只是兜底，别让它成为唯一防线）。
-    audio_flags = ["--features", "fmod"] if fmod_enabled(args) else ["--no-default-features"]
     # profile 由 `build.py` 按 flavor 传下来；单独跑 `android.py lib` 时默认 release
     # （和以前的硬编码行为一致，不会静默改变命令行用法）。
     profile = getattr(args, "profile", "release")
@@ -456,7 +393,7 @@ def step_lib(args: argparse.Namespace) -> None:
         clang = clang_path(ndk, abi)
         if not clang.exists():
             raise RuntimeError(f"NDK clang 不存在：{clang}")
-        with Step(f"编译扩展 {abi}（{target}）{' + fmod' if fmod_enabled(args) else ''}"):
+        with Step(f"编译扩展 {abi}（{target}）"):
             build = ROOT / "target" / target / profile
             llvm_bin = clang.parent
             env = {
@@ -478,10 +415,6 @@ def step_lib(args: argparse.Namespace) -> None:
                 candidate = llvm_bin / suffix
                 if candidate.exists():
                     env[f"{tool}_{target}"] = str(candidate)
-            if fmod_enabled(args):
-                # build.rs 靠它定位 SDK（api/）与运行期目录；虽然也能从祖先目录的
-                # `.cache/fmod` 推出来，显式传一份省得踩缓存目录被改名的坑。
-                env["FMOD_CACHE_DIR"] = str(FMOD_CACHE)
             if abi == "armeabi-v7a":
                 arm_clang = clang
                 env.update({
@@ -500,13 +433,11 @@ def step_lib(args: argparse.Namespace) -> None:
                 })
             destination = ROOT / "target" / "android" / abi
             destination.mkdir(parents=True, exist_ok=True)
-            # 没有 workspace：逐个扩展编；只有 audio 打开 fmod。
+            # 没有 workspace：逐个扩展编（FMOD 已移到 addons/fmod 插件）。
             for crate, rel, lib in extensions.EXTENSIONS:
-                crate_features = audio_flags if crate == "vettura-ext-audio" else []
-                tag = " + fmod" if fmod_enabled(args) and crate == "vettura-ext-audio" else ""
-                print(f"  cargo build {crate}{tag}")
+                print(f"  cargo build {crate}")
                 run(["cargo", "build", "--manifest-path", extensions.manifest(rel),
-                     *release_flag, "--target", target, *crate_features], env=env)
+                     *release_flag, "--target", target], env=env)
                 source = build / f"lib{lib}.so"
                 if not source.exists():
                     raise RuntimeError(f"编译产物缺失：{source}")
@@ -645,23 +576,15 @@ def android_arch_preset(abi: str | list[str], export_path: str | None = None):
 
 def step_export(args: argparse.Namespace) -> None:
     import hud_build  # 同目录模块；选择由 build.py 传入或读 build_manifest.cfg
-    import pack_fmod   # FMOD 运行期库注入 APK（--fmod 时才用）
 
     godot = require_godot(args.godot)
     # 只导出选中的 ABI（`build.py --platform android+arm64` 会传一个）。
     abis = getattr(args, "abis", None) or list(ABIS)
     if not (ROOT / "export_presets.cfg").exists():
         raise RuntimeError("缺少 export_presets.cfg（Android preset）；请先创建")
-    if fmod_enabled(args):
-        require_fmod(abis)
-    else:
-        # 库是 --fmod 编的、导出却不注入 → 真机启动时 dlopen 直接失败；提前拦住。
-        linked = [abi for abi in ABIS if native_links_fmod(abi)]
-        if linked:
-            raise RuntimeError(
-                f"{linked} 的 libvettura_ext_audio.so 依赖 libfmod.so，但导出没带 --fmod；"
-                "加上 --fmod 重新导出（或重编不带 fmod 的库）"
-            )
+    # FMOD 由 `addons/fmod` 的 GDExtension + Android AAR 提供：
+    # 导出需要 Gradle 构建（export_presets.cfg 的 gradle_build/use_gradle_build=true），
+    # 插件自带 fmod.jar / libGodotFmod / FMOD 运行期库，不再导出后二次注入或重签。
     # 导出模板跟随 flavor：dev 用 debug 模板（给志愿者），release 用 release 模板。
     # 以前这里写死 `--export-debug`，导致「release 库 + debug 模板」的混合包。
     mode = getattr(args, "export_mode", "debug")
@@ -692,13 +615,6 @@ def step_export(args: argparse.Namespace) -> None:
             with Step("内置资源设为不压缩"):
                 count = bundle_resources.store_in_apk(apk)
             print(f"  已设 {count} 个 bundled 条目为不压缩（STORED）")
-        if fmod_enabled(args):
-            # 导出模板的 extractNativeLibs=false，.so 必须直接躺在 APK 的
-            # lib/<abi>/ 里；改包后签名失效，pack_fmod 会重新对齐并重签。
-            with Step("注入 FMOD 运行期库"):
-                pack_fmod.pack("android", apk, "release", FMOD_CACHE, offline=True,
-                               abis=abis)
-            print(f"APK（含 FMOD）: {apk} ({apk.stat().st_size / 1e6:.1f} MB)")
     finally:
         if changed:
             restore = restore_project_godot()
@@ -724,7 +640,7 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="忽略缓存，强制重装")
     parser.add_argument("--ndk", action="store_true", help="连同 NDK 一起安装")
     parser.add_argument("--fmod", action="store_true",
-                        help="编译时打开 fmod feature，并把运行期库注入 APK（需先跑 fetch_fmod.py --android）")
+                        help="(兼容，忽略) FMOD 已随 addons/fmod 的 AAR 进包")
     parser.add_argument("step", choices=[*STEPS.keys(), "all"], help="要执行的步骤")
     args = parser.parse_args()
 

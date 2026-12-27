@@ -95,6 +95,8 @@ const EN := {
 	"车辆：（未加载）\n车库：（未加载）": "Car: (not loaded)\nGarage: (not loaded)",
 	"正在准备车库…": "Preparing garage…",
 	"正在准备赛道…": "Preparing track…",
+	"正在准备音频…": "Preparing audio…",
+	"正在准备界面…": "Preparing interface…",
 	"正在加载车库…": "Loading garage…",
 	"正在加载车辆…": "Loading car…",
 	"正在加载车库：%s": "Loading garage: %s",
@@ -125,6 +127,9 @@ const EN := {
 	"车辆：%s": "Car: %s",
 	"赛道：%s": "Track: %s",
 	"车库：%s": "Garage: %s",
+	"无（车辆浮空展示）": "None (car floating)",
+	"没有可用车库与车辆，请点「车库模组」/「车辆库」选择。":
+			"No usable garage or car. Use Garage Mods / Car Library to pick one.",
 	"模组：%d 辆车 · %d 条赛道 · %d 个展示车库":
 			"Mods: %d cars · %d tracks · %d showroom(s)",
 	"拖动画面旋转镜头 · 滚轮缩放 · 车库与车辆都可以随时替换":
@@ -159,6 +164,11 @@ const EN := {
 			"Using qualifying garage-exit setup; locked in parc fermé",
 	"调整后立刻生效；出库锁定后不能再改":
 			"Changes apply immediately; locked once the car leaves the garage",
+	"套用 AI 参考调校": "Apply AI Reference Setup",
+	"AI 参考调校可用（标有 AI 建议值的项），可一键套用后再手动微调":
+			"AI reference setup available for items marked AI; apply it with one click, then fine-tune manually",
+	"AI 110 档飞行圈：原厂 119.73 s → 119.61 s":
+			"AI level 110 flying lap: stock 119.73 s → 119.61 s",
 	"分段 %d/%d    ": "Sector %d/%d    ",
 	"%s上一圈 %s    最佳 %s": "%sLast %s    Best %s",
 	"ABS · TC · 自动挡": "ABS · TC · Auto",
@@ -275,6 +285,10 @@ const EN := {
 	"转向联动视角": "Steering-linked View",
 	"仅座舱视角：满舵时视线偏向弯心（0=关）。":
 			"Cockpit only: look into the corner at full lock (0 = off).",
+	"仅座舱视角：满舵时视线平滑偏向弯心（0=关）。开启后座舱由自动看弯接管，与体感自由视角互斥。":
+			"Cockpit only: smoothly turn toward the apex at full lock (0 = off). When enabled, apex-follow owns the cockpit view and cannot be combined with motion free-look.",
+	"体感自由视角（视角/叠加）与转向联动视角互斥：开启一个会自动关闭另一个。":
+			"Motion free-look (Look/Both) and Steering-linked View are mutually exclusive: enabling one turns the other off.",
 	"启用倾斜转向与体感视角": "Enable Tilt Steering and Motion View",
 	"灵敏度": "Sensitivity",
 	"反转倾斜方向": "Invert Tilt",
@@ -348,6 +362,13 @@ const EN := {
 			"F11 / Alt+Enter toggles fullscreen anytime. On macOS, Borderless Fullscreen is native fullscreen; mobile uses the system fullscreen policy.",
 	"垂直同步（减少画面撕裂）": "V-Sync (reduce tearing)",
 	"实时阴影": "Real-time Shadows",
+	"画面色彩（仅 3D 场景，不影响 HUD 与菜单）":
+			"Picture Color (3D scene only; HUD and menus are unaffected)",
+	"亮度": "Brightness",
+	"对比度": "Contrast",
+	"饱和度": "Saturation",
+	"偏灰偏暗时先提高亮度与饱和度；修改立即生效，只调 3D 画面，不影响 HUD 与菜单文字。":
+			"If the picture looks dull or dark, raise Brightness and Saturation first; changes apply instantly to the 3D picture only, not HUD or menu text.",
 	"3D 分辨率": "3D Resolution",
 	"低端设备可以把 3D 分辨率降到 70% 左右，UI 仍保持清晰。":
 			"Lower-end devices can drop 3D resolution to around 70%; UI stays sharp.",

@@ -36,7 +36,7 @@ python3 scripts/build.py -p android+arm64 --bundle --garage ltk_csr_garage --car
 
 - **编译库**（默认）：桌面走 cargo（跨架构时先 `rustup target add`，产物落在
   `target/<triple>/<profile>/`），Android 转发 `scripts/android.py lib --abi <abi>`；
-- **导出包**：Android 走 `android.py export`（导出后会注入 FMOD 运行期库），
+- **导出包**：Android 走 `android.py export`（Gradle 构建，`addons/fmod` AAR 随包导出），
   桌面走 `godot --export-<profile> "<preset>" "<export_path>"`（路径取自
   `export_presets.cfg`，不重复写死）；
 - **静态检查 / 单元测试**：`cargo check + clippy` / `cargo test`，与平台无关，只跑一次。
@@ -54,16 +54,17 @@ python3 scripts/build.py -p android+arm64 --bundle --garage ltk_csr_garage --car
 - `--release`：`--flavor release` 的旧写法，仍然有效；
 - `--profile debug|release`：单独覆盖 cargo profile（默认跟随 flavor）；
 - `--export-mode debug|release`：单独覆盖 Godot 导出模板（默认跟随 flavor）；
-- FMOD：**默认开启**——`ext/audio` 的 `fmod` feature 是 default，桌面原生目标
-  直接链接，Android 编译期开 feature 并在导出后注入运行期 `.so`；
-  `--fmod` 保留为兼容旧脚本的 no-op，`--no-fmod` 才关闭（关了就没声音）；
+- FMOD：音频已迁移到 `addons/fmod` 的 fmod-gdextension 插件（Godot Audio Bus +
+  On Demand），不再编进 Rust 扩展；`--fmod` / `--no-fmod` 仅保留为旧脚本兼容参数，
+  均不再影响构建；
 - `--bundle` + `--bundle-compress auto|none`（默认 `auto`）：把项目根的
   `bundled/`（按 `garage/ cars/ tracks/ graphics/ audio/ config/` 分类）打进包。
   `auto` 压成 payload 由 EditorExportPlugin 注入、运行时自动解压；`none` 原样
   进包、导出后 APK 条目设为 STORED、运行时只拷贝不解压。`--garage/--car/--track`
   给 `bundled/` 下的目录名或任意路径；有 `--bundle` 或 bundled/ 有内容时自动启用。
   **`--garage` 缺省不用写**：按 `bundled/default_garage.txt` → `bundled/garage/`
-  第一个目录 → `mods/` 里第一个非车目录的顺序自动挑（见 `bundle_resources.auto_garage`）；
+  第一个目录 → `mods/` 里第一个车库目录（跳过车模与赛道）的顺序自动挑
+  （见 `bundle_resources.auto_garage`）；一个都找不到时不打包，车辆在大厅浮空展示；
 - `--hud auto|gt7|telemetry|broadcast|retro|endurance|irdashies|h2h|classic|all`：本次构建包含的 HUD 风格，写入
   `game/hud/build_manifest.cfg`，导出时未选中的风格目录会被临时排除；
 - `--split-arch`：Android 按 ABI 拆包，每个架构单独出一个 `Vettura-<abi>.apk`
@@ -227,7 +228,7 @@ class Plan:
     # None = 跟随 flavor；给了值就压过 flavor 派生出来的默认。
     profile_override: str | None = None
     export_mode_override: str | None = None
-    fmod: bool = True
+    fmod: bool = False  # 兼容旧字段；音频由 addons/fmod 插件提供，不再由构建开关控制
     hud: str = "auto"
     # 内置模组：车库成为默认展厅，车辆/赛道随包分发。
     garage: str = ""
@@ -323,7 +324,7 @@ def legacy_plan(action: str, args: argparse.Namespace) -> Plan:
     """老的 `host|android|apk|all|check|test` 映射到同一份 Plan。"""
     host = [v for v in VARIANTS if is_native(v)][:1]
     android_all = [v for v in VARIANTS if v.platform == "android" and v.arch != "armv7"]
-    plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+    plan = Plan(flavor=resolve_flavor(args), fmod=False, hud=args.hud, jobs=args.jobs,
                 garage=args.garage or "", cars=args.car or [], tracks=args.track or [],
                 bundle=args.bundle, no_bundle=args.no_bundle,
                 bundle_compress=args.bundle_compress,
@@ -407,7 +408,7 @@ def android_namespace(plan: Plan, abis: list[str],
         cache=str(ROOT / ".cache" / "godot"),
         force=False,
         ndk=False,
-        fmod=plan.fmod,
+        fmod=False,
         abis=abis,
         # Android 那边也要跟着 flavor 走，否则会出现「release 库 + debug 模板」的怪包。
         flavor=plan.flavor,
@@ -448,18 +449,6 @@ def build_variant(variant: Variant, plan: Plan) -> dict[str, Path]:
             command += ["-j", str(plan.jobs)]
         if not native:
             command += ["--target", variant.triple]
-        # FMOD 只链进 audio 扩展，其它扩展不该被它拖下水。
-        #
-        # **两个方向都要显式指定**：`ext/audio` 的 `default = ["fmod"]`，所以
-        # 只加 `--features fmod` 关不掉它——`--no-fmod` 必须配 `--no-default-features`，
-        # 否则"关掉 FMOD"的构建照样链 `libfmod`，而导出又不会带上运行期库，
-        # 结果是音频扩展在装机后 dlopen 失败（Android 有导出期守卫会拦住，
-        # 桌面则是静默坏掉）。
-        if native and crate == "vettura-ext-audio":
-            if plan.fmod:
-                command += ["--features", "fmod"]
-            else:
-                command += ["--no-default-features"]
         with android_script.Step(f"编译 {crate} · {variant.title}（{profile}）"):
             android_script.run(command)
 
@@ -532,50 +521,6 @@ def finalize_macos(plan: Plan, artifacts: dict[str, list[Path]]) -> None:
         print(f"  universal：{output}（{output.stat().st_size / 1e6:.1f} MB）")
 
 
-def native_library_needs_fmod(variant: Variant, plan: Plan) -> bool:
-    """刚编出的 audio 扩展是否真的链了 FMOD（扫二进制里的动态库名）。
-
-    不用 `plan.fmod` 判断：`--fmod` 但缺 SDK 时 `build.rs` 会退化成 stub，
-    产物里根本没有 FMOD 依赖，这时再拷运行期库既没意义又可能触发一次下载。
-    """
-    base = ROOT / "target" if is_native(variant) else ROOT / "target" / variant.triple
-    library = base / plan.profile / extensions.lib_filename("vettura_ext_audio", variant.platform)
-    if not library.is_file():
-        return False
-    data = library.read_bytes().lower()
-    return any(marker in data for marker in (b"libfmod.dylib", b"fmod.dll", b"libfmod.so"))
-
-
-def distribute_fmod(variant: Variant, plan: Plan, output: Path) -> None:
-    """把 FMOD 运行期库放到导出的可执行文件旁边。
-
-    `.gdextension` 用 `@loader_path` / 同目录找库，而 Godot 导出只搬 `res://`
-    里的东西——`libfmod*.dylib` / `fmod.dll` / `libfmod.so` 都不在其中。少了这一步，
-    装好的机器上音频扩展 dlopen 失败：游戏能跑，但完全没声音，日志里只有一行
-    "GDExtension library not found"（桌面没有 Android 那样的导出期守卫）。
-
-    macOS 传 `.app`，`pack_fmod.resolve_dest()` 会落到 `Contents/MacOS`
-    （Godot 把可执行文件与扩展都放那里）。
-    """
-    if not plan.fmod or variant.platform not in ("macos", "windows", "linux"):
-        return
-    if not native_library_needs_fmod(variant, plan):
-        print("  [fmod] 产物未链 FMOD（SDK 缺失时是 stub），跳过运行期库分发")
-        return
-    import pack_fmod  # 只有真要用时才导入；它依赖音频分簇里的 fetch_fmod
-
-    # **必须过 `resolve_dest`**：`pack()` 只往传入的目录里拷，不会自己展开
-    # `.app`。直接传 `.app` 会把 dylib 丢在 bundle 根目录（dyld 只看
-    # `Contents/MacOS`，那边找不到库 —— 等于白拷）。
-    # 非 macOS 的导出物是**文件**（`Vettura.exe` / `Vettura.x86_64`），要传它的
-    # 父目录，否则 `pack()` 会在那个名字上建一个目录。
-    dest = output if output.suffix == ".app" else output.parent
-    dest = pack_fmod.resolve_dest(dest, variant.platform)
-    with android_script.Step(f"分发 FMOD 运行期库（{variant.platform}）"):
-        pack_fmod.pack(variant.platform, dest, plan.profile,
-                       android_script.FMOD_CACHE, offline=True)
-
-
 def export_variant(variant: Variant, plan: Plan) -> None:
     if not variant.preset:
         raise SystemExit(f"{variant.title} 还没有导出预设，只能编译库"
@@ -606,7 +551,6 @@ def export_variant(variant: Variant, plan: Plan) -> None:
                 f"release 模板没配签名）")
         print(f"  产物：{output}")
 
-    distribute_fmod(variant, plan, output)
 
 
 def describe(plan: Plan) -> list[str]:
@@ -630,7 +574,6 @@ def describe(plan: Plan) -> list[str]:
         actions.append("单元测试")
     lines.append("动作：" + ("、".join(actions) if actions else "无"))
     lines.append("选项：" + " · ".join(filter(None, [
-        "FMOD" if plan.fmod else "",
         f"HUD={plan.hud}",
         f"jobs={plan.jobs}" if plan.jobs else "",
     ])) or "无")
@@ -665,6 +608,32 @@ def bundle_wanted(plan: Plan, selections: list[bundled.Selection]) -> bool:
     一起带出去——所以对外分发必须用 `--no-bundle` 明确关掉。
     """
     return plan.bundle or bool(selections) or bundled.has_content()
+
+
+def _ensure_fmod_addon(plan: Plan) -> None:
+    """原生桌面构建前检查生成的 addons/fmod；拉取/准备逻辑留在独立脚本。"""
+    desktop = sorted({variant.platform for variant in plan.variants
+                      if variant.platform in ("macos", "linux", "windows")})
+    if not desktop:
+        return
+    script = ROOT / "scripts" / "audio" / "prepare_fmod_addon.py"
+
+    def ready() -> bool:
+        return all(subprocess.run(
+            [sys.executable, str(script), "--check", "--platform", plat],
+            env=os.environ.copy()).returncode == 0 for plat in desktop)
+
+    if ready():
+        return
+    if os.environ.get("VETTURA_AUTO_PREPARE") == "1" and len(desktop) == 1:
+        print(f"[fmod] addons/fmod 未就绪，调用独立准备脚本（{desktop[0]}）")
+        subprocess.run([sys.executable, str(script), "--platform", desktop[0]], check=True)
+        if ready():
+            return
+    raise SystemExit(
+        "[fmod] addons/fmod 未就绪或版本不符；请先运行 "
+        "`python3 scripts/prepare_fmod_addon.py`"
+        "（或显式设置 VETTURA_AUTO_PREPARE=1 自动准备）")
 
 
 def execute(plan: Plan) -> int:
@@ -708,6 +677,7 @@ def execute(plan: Plan) -> int:
     if not (plan.build_lib or plan.export):
         return 0
 
+    _ensure_fmod_addon(plan)
     hud_build.prepare(plan.hud)
     macos_artifacts: dict[str, list[Path]] = {}
     built_by_variant: dict[Variant, dict[str, Path]] = {}
@@ -829,7 +799,7 @@ def check_print_hygiene() -> None:
         return
     print(f"\x1b[33m  日志插桩：非冒烟 print 从 {PRINT_BASELINE} 涨到 {count} 处。"
           f"报障时想看到的信息请用 Log.info/warn/error：\x1b[0m")
-    print("    判据与分类见 docs/logging.md §5「GDScript 侧怎么选」")
+    print("    判据与分类见 docs/logging/logging-module-overview.md §5「GDScript 侧怎么选」")
 
 
 def test() -> None:
@@ -877,13 +847,7 @@ def run_tui(plan: Plan) -> Plan | None:
             return None
         plan.flavor = "dev" if flavor_pick == 0 else "release"
 
-        option_picks = tui.multi_select(
-            "构建选项",
-            ["接 FMOD（Android：编译开 feature 并注入 APK；桌面：原生目标才链接）"],
-            preselected=[0], allow_empty=True)
-        if option_picks is None:
-            return None
-        plan.fmod = 0 in option_picks
+        plan.fmod = False
 
     if plan.export and plan.flavor == "dev":
         print("\x1b[33m提示：dev 用 debug 模板导出，适合给志愿者收集数据；"
@@ -946,12 +910,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export", action="store_true", help="编译后导出游戏包")
     parser.add_argument("--check", action="store_true", help="先跑 cargo check + clippy")
     parser.add_argument("--test", action="store_true", help="逐个 crate 跑 cargo test")
-    # FMOD 默认开启：不开就完全没声音。`--fmod` 保留为兼容旧脚本的 no-op。
+    # 兼容旧脚本：FMOD 音频现在随 addons/fmod 插件提供，这两个开关均为 no-op。
     parser.add_argument("--fmod", dest="fmod", action="store_true",
-                        help="(兼容) 接 FMOD——现在是默认行为")
+                        help="(兼容，忽略) FMOD 音频已随 addons/fmod 插件内置")
     parser.add_argument("--no-fmod", dest="fmod", action="store_false",
-                        help="关闭 FMOD（没有声音，只在专门验证无音频构建时用）")
-    parser.set_defaults(fmod=True)
+                        help="(兼容，忽略) FMOD 音频已随 addons/fmod 插件内置")
+    parser.set_defaults(fmod=False)
     parser.add_argument("--bundle", action="store_true",
                         help="把 bundled/ 打进包；有 bundled/ 内容时也会自动启用")
     parser.add_argument("--no-bundle", action="store_true",
@@ -962,7 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Android 按 ABI 拆包：每个架构一个 APK（Vettura-<abi>.apk）")
     parser.add_argument("--garage", metavar="名称或目录",
                         help="默认车库：不给时自动挑（default_garage.txt → bundled/garage/ 首个 "
-                             "→ mods/ 里首个非车目录）；也可给 bundled/garage/ 下的目录名或任意目录")
+                             "→ mods/ 里首个车库目录，跳过车模与赛道）；也可给 bundled/garage/ 下的目录名或任意目录")
     parser.add_argument("--car", action="append", metavar="名称或目录",
                         help="内置车辆，可重复")
     parser.add_argument("--track", action="append", metavar="名称或目录",
@@ -994,7 +958,7 @@ def main() -> None:
         plan.test = plan.test or args.test
         raise SystemExit(execute(plan))
 
-    plan = Plan(flavor=resolve_flavor(args), fmod=args.fmod, hud=args.hud, jobs=args.jobs,
+    plan = Plan(flavor=resolve_flavor(args), fmod=False, hud=args.hud, jobs=args.jobs,
                 garage=args.garage or "", cars=args.car or [], tracks=args.track or [],
                 bundle=args.bundle, no_bundle=args.no_bundle,
                 bundle_compress=args.bundle_compress,

@@ -13,11 +13,12 @@
 //! - ✅ `[INCLUDE]` / `[INCLUDE: path]` 原地展开、变量传参、去重与防环
 //! - ✅ `$Var` / `${Var}` 变量替换、缺失语义、列表索引/子集/`:count` 等模式
 //! - ✅ `[DEFAULTS]`、`[@INIPP] @ERASE_REFERENCED`、`ACTIVE = 0`
+//! - ✅ `[TEMPLATE:]` / `EXTENDS` / `EARLYRESOLVE`、`[SEC : TEMPLATE]` 模板实例化
+//! - ✅ `[MIXIN:]` / `@MIXIN`、`@GENERATOR` / `@OUTPUT` / `@GENERATOR_STARTING_INDEX`
 //! - ⛔ `$"Lua"` 表达式、`[FUNCTION:]`、`[USE:*.lua]`：按项目安全边界**不执行**，
 //!   产出 [`Severity::Warning`] 诊断并保留原始值，交由上层决定降级策略
-//! - ⛔ `[TEMPLATE:]` / mixin / generator：第一阶段尚未展开，产出诊断并跳过
 //!
-//! 规范来自 INIpp 公开 README（MIT），不涉及 GPL 代码与逆向地址。
+//! 规范来自 INIpp 公开实现（MIT，`ac-custom-shaders-patch/inipp`），不涉及 GPL 代码与逆向地址。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -54,7 +55,9 @@ pub struct Options {
     pub allow_includes: bool,
     pub max_depth: usize,
     pub max_files: usize,
-    /// 默认 true：被 `$Var` 引用过的定义键不出现在展平结果里（INIpp 默认行为）。
+    /// 默认 true：被 `$Var` 引用过的定义键不出现在展平结果里。
+    /// 官方 CLI 默认 false；项目为了让 `[DEFAULTS]` 的辅助变量不泄漏到绑定层而默认为 true，
+    /// 做官方 oracle 对照时显式设 false。
     pub erase_referenced: bool,
     /// 附加的 include 搜索目录（对应官方 `-i`）。
     pub search_paths: Vec<PathBuf>,
@@ -156,15 +159,6 @@ fn logical_lines(source: &str, text: &str, diagnostics: &mut Vec<Diagnostic>) ->
             && let Some(end) = rest.rfind(']')
         {
             let name = rest[..end].trim();
-            if name.is_empty() {
-                diagnostics.push(Diagnostic::new(
-                    source,
-                    line_no,
-                    Severity::Warning,
-                    "空 section 名，已跳过",
-                ));
-                continue;
-            }
             out.push(LogicalLine::Section(SectionLine {
                 name: name.to_owned(),
                 line: line_no,
@@ -346,6 +340,26 @@ struct OutSection {
     entries: Vec<Entry>,
 }
 
+/// `[TEMPLATE: X]` / `[MIXIN: X]` 的定义体。值延迟到实例化时再替换变量。
+#[derive(Debug, Clone)]
+struct TemplateDef {
+    name: String,
+    entries: Vec<Entry>,
+    parents: Vec<String>,
+    early_resolve: bool,
+    /// 定义时的变量快照，作为模板作用域的 fallback。
+    scope: BTreeMap<String, Vec<String>>,
+}
+
+/// 一次展开的作用域帧：显式变量（inline params / 生成索引 / `$TARGET`）优先级最高，
+/// 其次是目标 section 已有的键（模板 `$Key` 延迟绑定），最后是模板作用域 fallback。
+#[derive(Debug, Clone, Default)]
+struct ScopeFrame {
+    explicit: BTreeMap<String, Vec<String>>,
+    section_values: Option<BTreeMap<String, Vec<String>>>,
+    fallbacks: Vec<BTreeMap<String, Vec<String>>>,
+}
+
 struct PendingInclude {
     header: SectionLine,
     paths: Vec<String>,
@@ -357,6 +371,9 @@ struct Context {
     variables: BTreeMap<String, Vec<String>>,
     referenced: BTreeSet<String>,
     sections: Vec<OutSection>,
+    /// 当前正在读取的输入节。generator 追加的输出节不改变它，
+    /// 否则触发 generator 之后的键值会被写进刚生成的节。
+    current_section: Option<usize>,
     diagnostics: Vec<Diagnostic>,
     files: Vec<String>,
     included: BTreeSet<(String, String)>,
@@ -372,6 +389,21 @@ struct Context {
     /// 当前文件的逻辑行与游标，供 `KEY_...` 向前避让显式索引。
     lines: Vec<LogicalLine>,
     line_cursor: usize,
+    /// 模板与 mixin 定义表（键为大写名）。
+    templates: BTreeMap<String, TemplateDef>,
+    mixins: BTreeMap<String, TemplateDef>,
+    /// 正在收集的 `[TEMPLATE:]` / `[MIXIN:]` 定义（键为大写名，值为是否 mixin）。
+    active_definition: Option<(String, bool)>,
+    /// 当前 section 引用的延迟模板名（在 section 结束时展开）。
+    pending_templates: Vec<String>,
+    /// 展开期作用域栈。
+    scope_stack: Vec<ScopeFrame>,
+    /// 每个输出 section 内被 `$Var` 引用过的变量名，供 `erase_referenced` 按节擦除。
+    section_refs: Vec<BTreeSet<String>>,
+    /// 记录当前变量替换属于哪个输出 section（模板展开时可能指向生成的目标节）。
+    current_refs: Option<usize>,
+    /// (section 下标, 模板名, 键名)：用于判断模板能否覆盖已有键。
+    set_via_template: BTreeSet<(usize, String, String)>,
 }
 
 impl Context {
@@ -383,6 +415,7 @@ impl Context {
             variables: BTreeMap::new(),
             referenced: BTreeSet::new(),
             sections: Vec::new(),
+            current_section: None,
             diagnostics: Vec::new(),
             files: Vec::new(),
             included: BTreeSet::new(),
@@ -393,6 +426,14 @@ impl Context {
             pending_include: None,
             lines: Vec::new(),
             line_cursor: 0,
+            templates: BTreeMap::new(),
+            mixins: BTreeMap::new(),
+            active_definition: None,
+            pending_templates: Vec::new(),
+            scope_stack: Vec::new(),
+            section_refs: Vec::new(),
+            current_refs: None,
+            set_via_template: BTreeSet::new(),
         }
     }
 
@@ -439,6 +480,7 @@ impl Context {
             match line {
                 LogicalLine::Section(s) => {
                     self.flush_include(path, depth);
+                    self.finish_section();
                     self.multi_targets.clear();
                     self.begin_section(s);
                 }
@@ -446,6 +488,7 @@ impl Context {
             }
         }
         self.flush_include(path, depth);
+        self.finish_section();
 
         // `[INCLUDE]` 传参只在子文件生效；被包含文件里 `[DEFAULTS]` 等公共定义
         // 因为内联展开而继续对父文件可见。
@@ -492,25 +535,42 @@ impl Context {
     }
 
     fn begin_section(&mut self, s: SectionLine) {
+        self.current_section = None;
         let upper = s.name.to_ascii_uppercase();
 
-        // 高级 INIpp 结构：不执行、不静默吞掉
-        if upper.starts_with("TEMPLATE:")
-            || upper.starts_with("MIXIN:")
-            || upper.starts_with("FUNCTION:")
-            || upper.starts_with("USE:")
-        {
+        // `[TEMPLATE: X]` / `[MIXIN: X]`：定义体，值延迟到实例化时替换
+        if let Some((name, parents, early_resolve, is_mixin)) = parse_definition_header(&s.name) {
+            let key = name.to_ascii_uppercase();
+            let def = TemplateDef {
+                name,
+                entries: Vec::new(),
+                parents,
+                early_resolve,
+                scope: self.variables.clone(),
+            };
+            if is_mixin {
+                self.mixins.insert(key.clone(), def);
+            } else {
+                self.templates.insert(key.clone(), def);
+            }
+            self.active_definition = Some((key, is_mixin));
+            return;
+        }
+
+        // Lua 相关结构：不执行、不静默吞掉
+        if upper.starts_with("FUNCTION:") || upper.starts_with("USE:") {
             self.diagnostics.push(Diagnostic::new(
                 &s.source,
                 s.line,
                 Severity::Warning,
-                format!("INIpp 高级结构 [{}] 暂未展开（模板/Mixin/Lua 函数）", s.name),
+                format!("INIpp Lua 结构 [{}] 未执行（项目禁止任意代码执行）", s.name),
             ));
             return;
         }
 
         if upper == "@INIPP" {
-            self.push_named_section(s.name);
+            let pos = self.push_named_section(s.name);
+            self.current_section = Some(pos);
             return;
         }
 
@@ -530,48 +590,141 @@ impl Context {
             return;
         }
 
+        // `[SEC : T1, T2]`：实例化模板（section 直接键优先于延迟模板键）
+        if let Some((sec_name, names)) = parse_instantiation_header(&s.name) {
+            let early_flags: Vec<bool> = names
+                .iter()
+                .map(|n| {
+                    self.templates
+                        .get(&n.to_ascii_uppercase())
+                        .is_some_and(|t| t.early_resolve)
+                })
+                .collect();
+            if names
+                .iter()
+                .any(|n| self.templates.contains_key(&n.to_ascii_uppercase()))
+            {
+                let name = self.expand_section_name(&sec_name, &s.source, s.line);
+                let pos = self.push_named_section(name);
+                self.current_section = Some(pos);
+                self.pending_templates = names
+                    .iter()
+                    .zip(&early_flags)
+                    .filter(|(_, early)| !**early)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let early: Vec<String> = names
+                    .iter()
+                    .zip(&early_flags)
+                    .filter(|(_, early)| **early)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                for def in self.collect_templates(&early, &s.source, s.line) {
+                    self.apply_template(pos, &def, true, &ScopeFrame::default(), 0);
+                }
+                return;
+            }
+            // 冒号右侧没有匹配到任何模板时，与官方 INIpp 一致：右侧各项
+            // 退化为普通节名（例如 `[SECTION : Template]` → `[Template]`）。
+            // 官方先按右侧名称查找模板，找不到才按右侧名称建节。
+            let mut positions = Vec::new();
+            for n in &names {
+                self.diagnostics.push(Diagnostic::new(
+                    &s.source,
+                    s.line,
+                    Severity::Warning,
+                    format!("Template is missing: {n}"),
+                ));
+                let name = self.expand_section_name(n, &s.source, s.line);
+                positions.push(self.push_named_section(name));
+            }
+            if let Some(&first) = positions.first() {
+                self.current_section = Some(first);
+            }
+            if positions.len() > 1 {
+                self.multi_targets = positions;
+            }
+            return;
+        }
+
         // 多节共享值 `[A, B]`
         if s.name.contains(',') && !s.name.contains('"') && !s.name.contains('\'') {
             let targets = split_top_level(&s.name, ',');
             if targets.len() > 1 {
                 for target in &targets {
                     let name = self.expand_section_name(target, &s.source, s.line);
-                    let pos = self
-                        .sections
-                        .iter()
-                        .position(|sec| sec.name == name)
-                        .unwrap_or_else(|| {
-                            let pos = self.sections.len();
-                            self.sections.push(OutSection {
-                                name,
-                                entries: Vec::new(),
-                            });
-                            pos
-                        });
+                    let pos = self.get_or_push_section(&name);
                     self.multi_targets.push(pos);
                 }
+                self.current_section = self.multi_targets.first().copied();
                 return;
             }
         }
 
         let name = self.expand_section_name(&s.name, &s.source, s.line);
-        self.push_named_section(name);
+        let pos = self.push_named_section(name);
+        self.current_section = Some(pos);
     }
 
-    fn push_named_section(&mut self, name: String) {
+    fn push_named_section(&mut self, name: String) -> usize {
+        let pos = self.sections.len();
         self.sections.push(OutSection {
             name,
             entries: Vec::new(),
         });
+        self.section_refs.push(BTreeSet::new());
+        pos
+    }
+
+    fn get_or_push_section(&mut self, name: &str) -> usize {
+        self.sections
+            .iter()
+            .position(|sec| sec.name == name)
+            .unwrap_or_else(|| self.push_named_section(name.to_owned()))
     }
 
     fn add_entry(&mut self, source: &str, e: Entry) {
+        if let Some((def_key, is_mixin)) = self.active_definition.clone() {
+            let table = if is_mixin {
+                &mut self.mixins
+            } else {
+                &mut self.templates
+            };
+            if let Some(def) = table.get_mut(&def_key) {
+                def.entries.push(e);
+            }
+            return;
+        }
         if let Some(pending) = &mut self.pending_include {
             pending.entries.push(e);
             return;
         }
 
+        let upper = e.key.to_ascii_uppercase();
+        if upper == "@MIXIN" || upper.starts_with("@MIXIN:") || upper == "@" {
+            if let Some(sec_pos) = self.current_section {
+                self.resolve_mixin_trigger(&e, source, sec_pos, false, 0);
+            }
+            return;
+        }
+        if upper == "@GENERATOR_STARTING_INDEX" || upper.starts_with("@GENERATOR:") {
+            return;
+        }
+        if upper == "@GENERATOR" || upper.starts_with("@GENERATOR ") {
+            self.resolve_generator_trigger(&e, source, None, 0);
+            return;
+        }
+
+        // 当前 section 已有键对 `$Key` 可见（模板延迟绑定的基础）
+        let target_values = self
+            .current_section
+            .map(|pos| section_values(&self.sections[pos].entries));
+        self.scope_stack.push(ScopeFrame {
+            section_values: target_values,
+            ..Default::default()
+        });
         let values = self.substitute_values(&e, source);
+        self.scope_stack.pop();
         self.record_variables(&e.key, &values);
 
         // key 自动索引：`PROP_...` / `KEY_...`，先避开本节（及共享目标）显式索引
@@ -589,8 +742,8 @@ impl Context {
             for &pos in &self.multi_targets {
                 self.sections[pos].entries.push(entry.clone());
             }
-        } else if let Some(last) = self.sections.last_mut() {
-            last.entries.push(entry);
+        } else if let Some(pos) = self.current_section {
+            self.sections[pos].entries.push(entry);
         }
     }
 
@@ -768,11 +921,17 @@ impl Context {
             ));
             return vec![entry.raw.clone()];
         }
-        entry
+        let mut values: Vec<String> = entry
             .values
             .iter()
             .map(|value| self.substitute_one(value))
-            .collect()
+            .collect();
+        // `${Missing}` 展开为空；当它位于多值末尾时，官方结果不会留下尾逗号
+        // （如 `$Param, ${1}` 且 `$1` 未绑定时只输出 `$Param` 的值）。
+        while values.len() > 1 && values.last().is_some_and(|value| value.is_empty()) {
+            values.pop();
+        }
+        values
     }
 
     fn substitute_one(&mut self, value: &str) -> String {
@@ -827,15 +986,29 @@ impl Context {
         out
     }
 
-    fn lookup_var(&self, name: &str) -> Option<&Vec<String>> {
-        if let Some(v) = self.variables.get(name) {
-            return Some(v);
+    /// 按官方作用域优先级查找：`explicit` → 目标 section 已有键 → fallback → 全局变量。
+    fn lookup_var(&self, name: &str) -> Option<Vec<String>> {
+        let find_in = |map: &BTreeMap<String, Vec<String>>| -> Option<Vec<String>> {
+            map.get(name)
+                .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+                .cloned()
+        };
+        for frame in self.scope_stack.iter().rev() {
+            if let Some(v) = find_in(&frame.explicit) {
+                return Some(v);
+            }
+            if let Some(sec) = &frame.section_values
+                && let Some(v) = find_in(sec)
+            {
+                return Some(v);
+            }
+            for fb in frame.fallbacks.iter().rev() {
+                if let Some(v) = find_in(fb) {
+                    return Some(v);
+                }
+            }
         }
-        let lower = name.to_ascii_lowercase();
-        self.variables
-            .iter()
-            .find(|(k, _)| k.to_ascii_lowercase() == lower)
-            .map(|(_, v)| v)
+        find_in(&self.variables)
     }
 
     /// `${Name:modifier}` / `${Name:1}` / `${Name:1:2}` / `${Name::3}`。
@@ -845,8 +1018,11 @@ impl Context {
             None => (expr.trim(), None),
         };
         let _ = braced;
-        let var = self.lookup_var(name)?.clone();
+        let var = self.lookup_var(name)?;
         self.referenced.insert(name.to_owned());
+        if let Some(pos) = self.current_refs {
+            self.section_refs[pos].insert(name.to_owned());
+        }
         let Some(modifier) = rest else {
             return Some(var.join(","));
         };
@@ -921,6 +1097,454 @@ impl Context {
         Some(var.iter().skip(start_idx).take(len).cloned().collect())
     }
 
+    // -----------------------------------------------------------------------
+    // 模板 / Mixin / Generator 展开
+    // -----------------------------------------------------------------------
+
+    /// 上一节结束：展开 `[SEC : TEMPLATE]` 引用的延迟模板。
+    fn finish_section(&mut self) {
+        let names = std::mem::take(&mut self.pending_templates);
+        self.active_definition = None;
+        let Some(pos) = self.current_section else {
+            return;
+        };
+        if names.is_empty() {
+            return;
+        }
+        let (source, line) = self.section_source_line(pos);
+        let defs = self.collect_templates(&names, &source, line);
+        for def in defs {
+            self.apply_template(pos, &def, true, &ScopeFrame::default(), 0);
+        }
+    }
+
+    fn section_source_line(&self, _pos: usize) -> (String, usize) {
+        // 诊断定位到当前文件；精确行号在模板头解析时记录更可靠。
+        (self.files.last().cloned().unwrap_or_default(), 0)
+    }
+
+    /// 按官方 `add_template` 顺序收集模板及其父模板：自身优先，然后递归 parents。
+    fn collect_templates(
+        &mut self,
+        names: &[String],
+        source: &str,
+        line: usize,
+    ) -> Vec<TemplateDef> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for name in names {
+            self.collect_template_one(&name.to_ascii_uppercase(), &mut out, &mut seen, source, line, 0);
+        }
+        out
+    }
+
+    fn collect_template_one(
+        &mut self,
+        key: &str,
+        out: &mut Vec<TemplateDef>,
+        seen: &mut BTreeSet<String>,
+        source: &str,
+        line: usize,
+        depth: usize,
+    ) {
+        if depth > 16 || !seen.insert(key.to_owned()) {
+            return;
+        }
+        let Some(def) = self.templates.get(key).cloned() else {
+            self.diagnostics.push(Diagnostic::new(
+                source,
+                line,
+                Severity::Warning,
+                format!("Template is missing: {key}"),
+            ));
+            return;
+        };
+        let parents = def.parents.clone();
+        out.push(def);
+        for parent in parents {
+            self.collect_template_one(&parent.to_ascii_uppercase(), out, seen, source, line, depth + 1);
+        }
+    }
+
+    /// 把一个模板定义展开进目标 section。
+    fn apply_template(
+        &mut self,
+        sec_pos: usize,
+        def: &TemplateDef,
+        within_template: bool,
+        incoming: &ScopeFrame,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            self.diagnostics.push(Diagnostic::new(
+                self.files.last().cloned().unwrap_or_default(),
+                0,
+                Severity::Warning,
+                "模板/mixin 展开深度超过上限，已停止",
+            ));
+            return;
+        }
+        let mut frame = incoming.clone();
+        frame.fallbacks.push(def.scope.clone());
+        let target = self.sections[sec_pos].name.clone();
+        frame
+            .explicit
+            .entry("TARGET".to_owned())
+            .or_insert_with(|| vec![target]);
+        self.scope_stack.push(frame);
+        let prev_refs = self.current_refs.replace(sec_pos);
+
+        // `@ACTIVE`：为假则整个模板不展开
+        let mut active = true;
+        for e in &def.entries {
+            if e.key.eq_ignore_ascii_case("@ACTIVE") {
+                let values = self.substitute_values(e, &def.name);
+                if is_zero(&values) {
+                    active = false;
+                }
+                break;
+            }
+        }
+        if active {
+            for e in &def.entries {
+                self.apply_template_entry(sec_pos, def, e, within_template, depth);
+            }
+        }
+        self.current_refs = prev_refs;
+        self.scope_stack.pop();
+    }
+
+    fn apply_template_entry(
+        &mut self,
+        sec_pos: usize,
+        def: &TemplateDef,
+        e: &Entry,
+        within_template: bool,
+        depth: usize,
+    ) {
+        let upper = e.key.to_ascii_uppercase();
+
+        // 每次处理条目（包括触发 generator / mixin）前，同步目标节当前键。
+        // 触发器的内联参数优先，但普通模板键必须能看到本条之前刚写入的值：
+        // 例如 mixin 里 `Param = 4` 后的 `@GENERATOR` 要读到 `Param=4`，
+        // 随后的 `Param = 5` 再让下一个 `@GENERATOR` 读到 `Param=5`。
+        let current = section_values(&self.sections[sec_pos].entries);
+        if let Some(frame) = self.scope_stack.last_mut() {
+            frame.section_values = Some(current.clone());
+        }
+
+        if upper.starts_with("@ACTIVE")
+            || upper == "@OUTPUT"
+            || upper == "@GENERATOR_STARTING_INDEX"
+            || upper.starts_with("@GENERATOR:")
+        {
+            return;
+        }
+        if upper == "@GENERATOR" || upper.starts_with("@GENERATOR ") {
+            self.resolve_generator_trigger(e, &def.name, Some((sec_pos, def)), depth + 1);
+            return;
+        }
+        if upper == "@MIXIN" || upper.starts_with("@MIXIN:") || upper == "@" {
+            self.resolve_mixin_trigger(e, &def.name, sec_pos, within_template, depth + 1);
+            return;
+        }
+
+        // 模板内的普通键不能覆盖 section 直接定义或子模板已写入的同名键
+        if within_template
+            && current.contains_key(&e.key)
+            && !self.set_via_template.contains(&(sec_pos, def.name.clone(), e.key.clone()))
+        {
+            return;
+        }
+
+        let values = self.substitute_values(e, &def.name);
+        let key = if e.key.contains('$') {
+            let substituted = self.substitute_one(&e.key);
+            if substituted == e.key {
+                e.key.clone()
+            } else {
+                substituted
+            }
+        } else {
+            e.key.clone()
+        };
+        // 展开期的自动索引扫描目标 section；临时切换 multi_targets 以复用 expand_key
+        let saved_targets = std::mem::take(&mut self.multi_targets);
+        self.multi_targets.push(sec_pos);
+        let expanded = self.expand_key(&key, &def.name, e.line);
+        self.multi_targets = saved_targets;
+
+        self.sections[sec_pos].entries.push(Entry {
+            key: expanded.clone(),
+            values,
+            raw: e.raw.clone(),
+            line: e.line,
+            literal: e.literal,
+            quoted: e.quoted,
+        });
+        self.set_via_template
+            .insert((sec_pos, def.name.clone(), expanded));
+    }
+
+    /// `@MIXIN = Name, Param = 1`：解析内联参数并展开 mixin 定义。
+    fn resolve_mixin_trigger(
+        &mut self,
+        e: &Entry,
+        source: &str,
+        sec_pos: usize,
+        within_template: bool,
+        depth: usize,
+    ) {
+        let trigger = self.substitute_trigger(e, source);
+        let Some((name, inline)) = split_trigger_name(&trigger) else {
+            return;
+        };
+        let mut frame = ScopeFrame {
+            section_values: Some(section_values(&self.sections[sec_pos].entries)),
+            ..ScopeFrame::default()
+        };
+        let target = self.sections[sec_pos].name.clone();
+        frame.explicit.insert("TARGET".to_owned(), vec![target]);
+        set_inline_values(&mut frame.explicit, &inline);
+
+        let (def_source, def_line) = (source.to_owned(), e.line);
+        let defs = self.collect_mixins(&name, &def_source, def_line);
+        for def in defs {
+            self.apply_template(sec_pos, &def, within_template, &frame, depth);
+        }
+    }
+
+    fn collect_mixins(&mut self, name: &str, source: &str, line: usize) -> Vec<TemplateDef> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        self.collect_mixin_one(&name.to_ascii_uppercase(), &mut out, &mut seen, source, line, 0);
+        out
+    }
+
+    fn collect_mixin_one(
+        &mut self,
+        key: &str,
+        out: &mut Vec<TemplateDef>,
+        seen: &mut BTreeSet<String>,
+        source: &str,
+        line: usize,
+        depth: usize,
+    ) {
+        if depth > 16 || !seen.insert(key.to_owned()) {
+            return;
+        }
+        let Some(def) = self.mixins.get(key).cloned() else {
+            self.diagnostics.push(Diagnostic::new(
+                source,
+                line,
+                Severity::Warning,
+                format!("Mixin is missing: {key}"),
+            ));
+            return;
+        };
+        let parents = def.parents.clone();
+        out.push(def);
+        for parent in parents {
+            self.collect_mixin_one(&parent.to_ascii_uppercase(), out, seen, source, line, depth + 1);
+        }
+    }
+
+    /// `@GENERATOR = Template, Key = Value, 3, 2`：
+    /// 解析 inline 参数与多层重复次数，逐层绑定 `$1` / `$2` / ...。
+    fn resolve_generator_trigger(
+        &mut self,
+        e: &Entry,
+        source: &str,
+        caller: Option<(usize, &TemplateDef)>,
+        depth: usize,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        let trigger = self.substitute_trigger(e, source);
+        let Some((raw_name, rest)) = split_trigger_name(&trigger) else {
+            return;
+        };
+        // `section_key:template_name` 形式
+        let (forced_section, template_name) = match raw_name.split_once(':') {
+            Some((sec, tpl)) => (Some(sec.trim().to_owned()), tpl.trim().to_owned()),
+            None => (None, raw_name.clone()),
+        };
+        let key = template_name.to_ascii_uppercase();
+        let Some(tpl) = self.templates.get(&key).cloned() else {
+            self.diagnostics.push(Diagnostic::new(
+                source,
+                e.line,
+                Severity::Warning,
+                format!("Template is missing: {template_name}"),
+            ));
+            return;
+        };
+
+        let mut explicit = BTreeMap::new();
+        let mut repeats = Vec::new();
+        for item in &rest {
+            if let Some((k, v)) = item.split_once('=') {
+                let k = k.trim();
+                let v = self.substitute_one(v.trim());
+                if !k.is_empty() {
+                    explicit.insert(k.to_owned(), split_top_level(&v, ','));
+                }
+            } else if is_plain_identifier(item) {
+                explicit.insert(item.clone(), vec!["true".to_owned()]);
+            } else if let Ok(n) = item.trim().parse::<usize>() {
+                repeats.push(n.min(10000));
+            }
+        }
+
+        // 调用模板内的 `@GENERATOR:Param = Value` 传给生成作用域
+        if let Some((_, caller_def)) = caller {
+            for ce in &caller_def.entries {
+                let ck = ce.key.to_ascii_uppercase();
+                if ck.starts_with("@GENERATOR:")
+                    && let Some(param) = ce.key.split_once(':').map(|(_, p)| p.trim())
+                    && !param.is_empty()
+                {
+                    let vals = self.substitute_values(ce, source);
+                    explicit.insert(param.to_owned(), vals);
+                }
+            }
+        }
+
+        let starting_indices = self.generator_starting_indices(&tpl);
+        let section_values = self
+            .scope_stack
+            .last()
+            .and_then(|f| f.section_values.clone())
+            .or_else(|| {
+                self.current_section
+                    .map(|pos| section_values(&self.sections[pos].entries))
+            });
+        let scope = ScopeFrame {
+            explicit,
+            section_values,
+            ..Default::default()
+        };
+        self.resolve_generator_iteration(
+            &tpl,
+            &scope,
+            forced_section.as_deref(),
+            &repeats,
+            &starting_indices,
+            0,
+            depth + 1,
+        );
+    }
+
+    fn generator_starting_indices(&self, tpl: &TemplateDef) -> Vec<i64> {
+        tpl.entries
+            .iter()
+            .find(|e| e.key.eq_ignore_ascii_case("@GENERATOR_STARTING_INDEX"))
+            .map(|e| {
+                e.values
+                    .iter()
+                    .filter_map(|v| v.trim().parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_generator_iteration(
+        &mut self,
+        tpl: &TemplateDef,
+        scope: &ScopeFrame,
+        forced_section: Option<&str>,
+        repeats: &[usize],
+        starting_indices: &[i64],
+        phase: usize,
+        depth: usize,
+    ) {
+        if phase < repeats.len() {
+            let start = starting_indices.get(phase).copied().unwrap_or(1);
+            for i in 0..repeats[phase] {
+                let mut child = scope.clone();
+                child
+                    .explicit
+                    .insert((phase + 1).to_string(), vec![(i as i64 + start).to_string()]);
+                self.resolve_generator_iteration(
+                    tpl,
+                    &child,
+                    forced_section,
+                    repeats,
+                    starting_indices,
+                    phase + 1,
+                    depth + 1,
+                );
+            }
+            return;
+        }
+        self.resolve_generator_once(tpl, scope, forced_section, depth);
+    }
+
+    fn resolve_generator_once(
+        &mut self,
+        tpl: &TemplateDef,
+        scope: &ScopeFrame,
+        forced_section: Option<&str>,
+        depth: usize,
+    ) {
+        // 找出模板的 `@OUTPUT`（若调用方没有指定 section_key）
+        let output = if forced_section.is_none() {
+            tpl.entries
+                .iter()
+                .find(|e| e.key.eq_ignore_ascii_case("@OUTPUT"))
+                .map(|e| self.substitute_values(e, &tpl.name).join(","))
+        } else {
+            None
+        };
+        let pos = if let Some(sec) = forced_section {
+            let name = self.expand_section_name(sec, &tpl.name, 0);
+            self.get_or_push_section(&name)
+        } else if let Some(raw) = output.filter(|s| !s.is_empty()) {
+            let name = self.expand_section_name(&raw, &tpl.name, 0);
+            self.get_or_push_section(&name)
+        } else if !self.sections.is_empty() {
+            self.sections.len() - 1
+        } else {
+            return;
+        };
+        let mut frame = scope.clone();
+        frame
+            .explicit
+            .insert("TARGET".to_owned(), vec![self.sections[pos].name.clone()]);
+        let defs = self.collect_templates(std::slice::from_ref(&tpl.name), &tpl.name, 0);
+        for def in defs {
+            self.apply_template(pos, &def, true, &frame, depth + 1);
+        }
+    }
+
+    /// `@MIXIN` / `@GENERATOR` 行：变量替换时保留 `Key = Value` 内联参数结构。
+    fn substitute_trigger(&mut self, e: &Entry, source: &str) -> Vec<String> {
+        if e.literal {
+            return e.values.clone();
+        }
+        if e.raw.starts_with("$\"") || e.raw.starts_with("$'") {
+            self.diagnostics.push(Diagnostic::new(
+                source,
+                e.line,
+                Severity::Warning,
+                "INIpp Lua 表达式未执行（项目禁止任意代码执行），保留原值",
+            ));
+            return vec![e.raw.clone()];
+        }
+        e.values
+            .iter()
+            .map(|v| {
+                if let Some((k, val)) = v.split_once('=') {
+                    format!("{}={}", k.trim(), self.substitute_one(val.trim()))
+                } else {
+                    self.substitute_one(v)
+                }
+            })
+            .collect()
+    }
+
     fn finish(mut self) -> Preprocessed {
         // `[@INIPP] @ERASE_REFERENCED = 0`
         if let Some(flag) = self
@@ -952,17 +1576,22 @@ impl Context {
 
         let mut text = String::new();
         let mut sections = 0;
-        for section in &self.sections {
-            if section.name.eq_ignore_ascii_case("@INIPP")
+        for (pos, section) in self.sections.iter().enumerate() {
+            if section.name.is_empty()
+                || section.name.eq_ignore_ascii_case("@INIPP")
                 || section.name.eq_ignore_ascii_case("DEFAULTS")
             {
                 continue;
             }
+            let refs = self.section_refs.get(pos);
             let entries = if self.options.erase_referenced {
                 section
                     .entries
                     .iter()
-                    .filter(|e| !self.referenced.contains(&e.key))
+                    .filter(|e| {
+                        !self.referenced.contains(&e.key)
+                            && !refs.is_some_and(|r| r.contains(&e.key))
+                    })
                     .collect::<Vec<_>>()
             } else {
                 section.entries.iter().collect()
@@ -995,6 +1624,106 @@ impl Context {
             sections,
         }
     }
+}
+
+/// 解析 `[TEMPLATE: X [EXTENDS A, B] [EARLYRESOLVE]]` / `[MIXIN: X ...]`。
+/// 返回 (名称, 父模板列表, early_resolve, is_mixin)。
+fn parse_definition_header(raw: &str) -> Option<(String, Vec<String>, bool, bool)> {
+    let (kind, tail) = raw.split_once(':')?;
+    let is_mixin = match kind.trim().to_ascii_uppercase().as_str() {
+        "TEMPLATE" => false,
+        "MIXIN" => true,
+        _ => return None,
+    };
+    let pieces: Vec<&str> = tail.split_whitespace().collect();
+    let name = pieces.first()?.to_string();
+    let mut idx = 1;
+    let mut early_resolve = false;
+    let mut parents = Vec::new();
+    if pieces.get(idx).is_some_and(|p| p.eq_ignore_ascii_case("EARLYRESOLVE")) {
+        early_resolve = true;
+    } else if pieces.get(idx).is_some_and(|p| p.eq_ignore_ascii_case("EXTENDS")) {
+        idx += 1;
+        while let Some(p) = pieces.get(idx) {
+            let p = p.trim_matches(|c: char| c == ',' || c.is_whitespace());
+            if !p.is_empty() {
+                parents.push(p.to_owned());
+            }
+            idx += 1;
+        }
+    }
+    Some((name, parents, early_resolve, is_mixin))
+}
+
+/// 解析 `[SEC : T1, T2]` 模板实例化头（不含 INCLUDE / TEMPLATE / MIXIN / FUNCTION / USE）。
+fn parse_instantiation_header(raw: &str) -> Option<(String, Vec<String>)> {
+    let (sec, tail) = raw.split_once(':')?;
+    let sec = sec.trim();
+    if sec.is_empty()
+        || matches!(
+            sec.to_ascii_uppercase().as_str(),
+            "INCLUDE" | "FUNCTION" | "USE" | "TEMPLATE" | "MIXIN"
+        )
+    {
+        return None;
+    }
+    let names: Vec<String> = split_top_level(tail, ',');
+    (!names.is_empty()).then_some((sec.to_owned(), names))
+}
+
+/// 把 section 当前键值抽成映射，供模板内的 `$Key` 延迟绑定。
+fn section_values(entries: &[Entry]) -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    for e in entries {
+        map.insert(e.key.clone(), e.values.clone());
+    }
+    map
+}
+
+/// 拆分 `@MIXIN` / `@GENERATOR` 的触发项：`(名称, 后续项)`。
+/// 兼容官方逗号形式 `Name, Key = Value` 与无逗号的 `Name Key = Value`。
+fn split_trigger_name(trigger: &[String]) -> Option<(String, Vec<String>)> {
+    let first = trigger.first()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let mut rest: Vec<String> = trigger.iter().skip(1).cloned().collect();
+    if let Some(eq) = first.find('=') {
+        let before = first[..eq].trim_end();
+        let mut parts: Vec<&str> = before.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let key = parts.pop().unwrap();
+            let name = parts.join(" ");
+            let mut out = vec![name.trim().to_owned(), format!("{}={}", key, first[eq + 1..].trim())];
+            out.append(&mut rest);
+            return Some((out.remove(0), out));
+        }
+    }
+    Some((first.to_owned(), rest))
+}
+
+fn set_inline_values(explicit: &mut BTreeMap<String, Vec<String>>, items: &[String]) {
+    for item in items {
+        let item = item.trim();
+        if let Some((k, v)) = item.split_once('=') {
+            let k = k.trim();
+            if !k.is_empty() {
+                explicit.insert(k.to_owned(), vec![v.trim().to_owned()]);
+            }
+        } else if is_plain_identifier(item) {
+            explicit.insert(item.to_owned(), vec!["true".to_owned()]);
+        }
+    }
+}
+
+/// INIpp `is_identifier(s, false)`：不允许数字开头。
+fn is_plain_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn is_zero(values: &[String]) -> bool {

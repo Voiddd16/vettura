@@ -20,6 +20,9 @@
 //! 放在 `vettura-godot` 是因为依赖节点树与 `ProjectSettings`；`vettura-world`
 //! 保持 headless，供 CLI 与测试复用。
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
 use godot::classes::{INode3D, MeshInstance3D, Node, Node3D};
 use godot::prelude::*;
 use vettura_assets::TrackModule;
@@ -72,6 +75,242 @@ fn report_track_load_timings(timings: &[(&'static str, f64)], failed: bool) {
     );
 }
 
+/// `load_track*` 的准备阶段结果：物理世界、AI 线、发车格全部就绪，但还没挂到
+/// `WorldBody` 上。准备失败时调用方什么都不用回滚——旧赛道仍然完好。
+struct PreparedTrack {
+    track: TrackModule,
+    world: World,
+    lap_timer: Option<LapTimer>,
+    ai_line: Option<AiSpline>,
+    ai: Option<AiDriver>,
+    pit_line: Option<AiSpline>,
+    start_pose: Option<Pose>,
+    grid_poses: Vec<Pose>,
+    timings: Vec<(&'static str, f64)>,
+}
+
+/// 分帧构建中的车辆视觉模型：物理车身已生成、可驾驶；视觉节点逐帧建完后
+/// 立即绑定车轮（`bind_wheels`）并挂到车身下。
+struct VehicleVisualJob {
+    body: Gd<VehicleBody>,
+    build: vettura_godot_kn5::builder::Build,
+}
+
+/// 预热结果：解析 + AI 线/赛车线 + 维修区/发车格（纯数据，不碰 Jolt 与渲染）。
+/// 由大厅选完赛道后调用 `WorldBody.preheat_track` 写入；`prepare_track` 命中后
+/// 直接取走（同一路径 + 布局），避免进赛道时在主线程同步解析。
+struct PreheatedTrack {
+    path: String,
+    layout: String,
+    track: TrackModule,
+    ai_line: Option<AiSpline>,
+    pit_line: Option<AiSpline>,
+    start_pose: Option<Pose>,
+    grid_poses: Vec<Pose>,
+    parse_ms: f64,
+    ai_ms: f64,
+}
+
+std::thread_local! {
+    static TRACK_PREHEAT: RefCell<Option<PreheatedTrack>> = const { RefCell::new(None) };
+}
+
+/// 加载并优化 `fast_lane.ai`（没有该文件或解析失败时返回 `None`，只是没有 AI 线）。
+fn load_ai_line(track: &TrackModule) -> Option<AiSpline> {
+    match track.load_fast_lane() {
+        Ok(line) => line.map(|line| {
+            // 在赛道宽度里重排一次赛车线，但只有简化圈速模型确认更快
+            // 才换：AC 自己的 `fast_lane.ai` 通常已经很贴，贸然替换只会
+            // 让 AI 更慢。几何退化的线原样保留。
+            match optimize_if_faster(
+                &line,
+                &RacingLineConfig::default(),
+                &SpeedModel::default(),
+            ) {
+                Some(optimized) => {
+                    godot_print!(
+                        "WorldBody: adopted optimized racing line ({} pts, {:.0} m)",
+                        optimized.len(),
+                        optimized.lap_length_m()
+                    );
+                    optimized
+                }
+                None => line,
+            }
+        }),
+        Err(err) => {
+            godot_warn!("WorldBody.load_track: AI line unusable: {}", err);
+            None
+        }
+    }
+}
+
+/// 预热一条赛道的纯数据部分并写入 `TRACK_PREHEAT`（覆盖上一次）。成功返回 `true`。
+/// 只做 `TrackModule::load`、AI 线/赛车线、维修区线、发车格——不创建 Jolt 世界，
+/// 不碰任何 Godot 节点；这些留给进赛道时的 `load_track_physics`。
+fn preheat_track_data(path: &str, layout: &str) -> bool {
+    use std::time::Instant;
+    let started = Instant::now();
+    let layout = layout.trim();
+    let stage_start = Instant::now();
+    let track = if layout.is_empty() {
+        TrackModule::load(path)
+    } else {
+        TrackModule::load_layout(path, layout)
+    };
+    let parse_ms = stage_start.elapsed().as_secs_f64() * 1000.0;
+    let track = match track {
+        Ok(track) => track,
+        Err(err) => {
+            godot_warn!(
+                "WorldBody.preheat_track: cannot preheat '{}' ({}): {}",
+                path,
+                layout,
+                err
+            );
+            return false;
+        }
+    };
+    let ai_started = Instant::now();
+    let ai_line = load_ai_line(&track);
+    let ai_ms = ai_started.elapsed().as_secs_f64() * 1000.0;
+    let pit_line = match track.load_pit_lane() {
+        Ok(line) => line,
+        Err(err) => {
+            godot_warn!("WorldBody.preheat_track: pit lane unusable: {}", err);
+            None
+        }
+    };
+    let start_pose = track.start_pose().ok().flatten();
+    let grid_poses = track
+        .spawn_poses(GRID_SLOTS, GRID_SPACING_M)
+        .unwrap_or_default();
+    TRACK_PREHEAT.with(|cell| {
+        *cell.borrow_mut() = Some(PreheatedTrack {
+            path: path.to_string(),
+            layout: layout.to_string(),
+            track,
+            ai_line,
+            pit_line,
+            start_pose,
+            grid_poses,
+            parse_ms,
+            ai_ms,
+        });
+    });
+    godot_print!(
+        "WorldBody.preheat_track: '{}' ({}) parse={:.1}ms ai={:.1}ms total(no world)={:.1}ms",
+        path,
+        layout,
+        parse_ms,
+        ai_ms,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    true
+}
+
+/// 解析赛道 → 建 Jolt 世界 → AI 线与赛车线（含维修区 / 发车格）。
+/// 四段计时的前三段在这里；不触碰任何现有节点/状态，所以失败时旧世界不丢。
+/// 若大厅已通过 `WorldBody.preheat_track` 预热同一路径+布局，解析与 AI 部分
+/// 直接取缓存（计时沿用预热时的实测值），这里只付建 Jolt 世界的开销。
+fn prepare_track(path: &str, layout: &str) -> Option<PreparedTrack> {
+    use std::time::Instant;
+    let layout = layout.trim();
+    let cached = TRACK_PREHEAT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let hit = slot
+            .as_ref()
+            .is_some_and(|entry| entry.path == path && entry.layout == layout);
+        if hit { slot.take() } else { None }
+    });
+
+    let mut timings: Vec<(&'static str, f64)> = Vec::with_capacity(3);
+    let (track, parse_ms, cached_tail) = match cached {
+        Some(entry) => {
+            let tail = Some((
+                entry.ai_line,
+                entry.pit_line,
+                entry.start_pose,
+                entry.grid_poses,
+                entry.ai_ms,
+            ));
+            (entry.track, entry.parse_ms, tail)
+        }
+        None => {
+            let stage_start = Instant::now();
+            let loaded = if layout.is_empty() {
+                TrackModule::load(path)
+            } else {
+                TrackModule::load_layout(path, layout)
+            };
+            let parse_ms = stage_start.elapsed().as_secs_f64() * 1000.0;
+            match loaded {
+                Ok(track) => (track, parse_ms, None),
+                Err(err) => {
+                    timings.push(("parse", parse_ms));
+                    report_track_load_timings(&timings, true);
+                    godot_error!("WorldBody.load_track: {}", err);
+                    return None;
+                }
+            }
+        }
+    };
+    timings.push(("parse", parse_ms));
+    let stage_start = Instant::now();
+
+    let world = match track.create_world() {
+        Ok(world) => world,
+        Err(err) => {
+            report_track_load_timings(&timings, true);
+            godot_error!(
+                "WorldBody.load_track: Jolt world rejected the track: {}",
+                err
+            );
+            return None;
+        }
+    };
+    timings.push(("world", stage_start.elapsed().as_secs_f64() * 1000.0));
+
+    let lap_timer = track.lap_timer().ok().flatten();
+    let (ai_line, pit_line, start_pose, grid_poses, ai_ms) = match cached_tail {
+        Some((ai_line, pit_line, start_pose, grid_poses, ai_ms)) => {
+            (ai_line, pit_line, start_pose, grid_poses, ai_ms)
+        }
+        None => {
+            // AI 线（含赛车线优化）+ 维修区/发车格都归第三段：解析后、视觉前的纯数据准备。
+            let ai_started = Instant::now();
+            let ai_line = load_ai_line(&track);
+            let ai_ms = ai_started.elapsed().as_secs_f64() * 1000.0;
+            let pit_line = match track.load_pit_lane() {
+                Ok(line) => line,
+                Err(err) => {
+                    godot_warn!("WorldBody.load_track: pit lane unusable: {}", err);
+                    None
+                }
+            };
+            let start_pose = track.start_pose().ok().flatten();
+            let grid_poses = track
+                .spawn_poses(GRID_SLOTS, GRID_SPACING_M)
+                .unwrap_or_default();
+            (ai_line, pit_line, start_pose, grid_poses, ai_ms)
+        }
+    };
+    timings.push(("ai", ai_ms));
+    let ai = ai_line.clone().map(AiDriver::new);
+
+    Some(PreparedTrack {
+        track,
+        world,
+        lap_timer,
+        ai_line,
+        ai,
+        pit_line,
+        start_pose,
+        grid_poses,
+        timings,
+    })
+}
+
 /// 发车格长度（米）。`TrackModule` 自己会做坡度、净空、路面检查，这里只是告诉它
 /// 想要几排。
 const GRID_SLOTS: usize = 16;
@@ -102,6 +341,15 @@ pub struct WorldBody {
     /// 赛道真实视觉模型的容器节点（`models.ini` 里的 `*mesh*.kn5`）。
     /// 可视时替代 `track_mesh` 的低模，两者不会同时存在。
     track_models: Option<Gd<Node3D>>,
+    /// 分帧构建中的赛道视觉模型（`load_track_physics` → `start_track_visual` →
+    /// `step_track_visual`）。完成后结果进 `track_models`，或回退 `track_mesh`。
+    track_visual: Option<track_models::TrackModelsBuild>,
+    /// 分帧构建中的车辆视觉模型（`spawn_vehicle_on_grid_staged` 入队，
+    /// `step_vehicle_visuals` 逐帧推进并绑定车轮）。
+    vehicle_visuals: VecDeque<VehicleVisualJob>,
+    /// 已完成的车辆视觉构建数 / 累计入队数（`vehicle_visuals_progress` 用）。
+    vehicle_visual_done: usize,
+    vehicle_visual_total: usize,
     lap_timer: Option<LapTimer>,
     /// 赛车的 AI 线：`fast_lane.ai` 存在时才有。`ai_controls` 每帧从这里求输入。
     ai: Option<AiDriver>,
@@ -216,6 +464,19 @@ impl INode3D for WorldBody {
 
 #[godot_api]
 impl WorldBody {
+    /// 预热一条赛道的纯数据部分：`TrackModule::load` 解析、`fast_lane.ai` 与
+    /// 赛车线优化、维修区线、发车格。**不**创建 Jolt 世界、不建任何节点。
+    ///
+    /// 大厅选完赛道后在空闲帧调用（`WorldBody.preheat_track(path, layout)`）；
+    /// 随后同一路径+布局的 `load_track_physics` 会直接复用结果，省掉进赛道时
+    /// 的同步解析。只缓存最近一条，再调用会覆盖；文件改了要重新选/预热。
+    /// 预热失败返回 `false`（之后进赛道仍会走正常同步加载）。
+    #[func]
+    pub fn preheat_track(path: GString, layout: GString) -> bool {
+        let native = native_path(&path);
+        preheat_track_data(&native, &layout.to_string())
+    }
+
     /// 加载一个 AC 赛道并创建 Jolt 世界。
     ///
     /// - `path` 可以是 `res://`（内部会 `globalize_path`）或文件系统路径；
@@ -231,6 +492,8 @@ impl WorldBody {
     /// 与 [`load_track`](Self::load_track) 相同，但可以选择不创建低模路面网格。
     ///
     /// 主项目自己渲染赛道时传 `false`：物理与计时完全不受影响。
+    /// 这是**同步**版本（一次做完，探针/旧脚本照常用）；需要分帧进度条与可取消
+    /// 请用 `load_track_physics` + `start_track_visual` + `step_track_visual`。
     #[func]
     pub fn load_track_with_options(
         &mut self,
@@ -238,114 +501,169 @@ impl WorldBody {
         layout: GString,
         build_visual_mesh: bool,
     ) -> bool {
-        self.unload();
-
-        // 四段计时：解析 / 建世界与碰撞网 / AI 线与赛车线 / 视觉 KN5 实例化。
-        let mut timings: Vec<(&'static str, f64)> = Vec::with_capacity(4);
-        let mut stage_start = std::time::Instant::now();
-
-        let root = native_path(&path);
-        let layout = layout.to_string();
-        let track = if layout.trim().is_empty() {
-            TrackModule::load(&root)
-        } else {
-            TrackModule::load_layout(&root, &layout)
+        let native = native_path(&path);
+        let Some(prepared) = prepare_track(&native, &layout.to_string()) else {
+            return false;
         };
-        timings.push(("parse", stage_start.elapsed().as_secs_f64() * 1000.0));
-        stage_start = std::time::Instant::now();
-        let track = match track {
-            Ok(track) => track,
-            Err(err) => {
-                report_track_load_timings(&timings, true);
-                godot_error!("WorldBody.load_track: {}", err);
-                return false;
-            }
-        };
-
-        let world = match track.create_world() {
-            Ok(world) => world,
-            Err(err) => {
-                report_track_load_timings(&timings, true);
-                godot_error!(
-                    "WorldBody.load_track: Jolt world rejected the track: {}",
-                    err
-                );
-                return false;
-            }
-        };
-        timings.push(("world", stage_start.elapsed().as_secs_f64() * 1000.0));
-        stage_start = std::time::Instant::now();
-
-        let lap_timer = track.lap_timer().ok().flatten();
-        // AI 线是可选的：赛道没有 `fast_lane.ai` 时只是没有 AI 输入源，
-        // 赛道本身照常可用；解析失败则是数据损坏，必须让人看见。
-        let ai_line = match track.load_fast_lane() {
-            Ok(line) => line.map(|line| {
-                // 在赛道宽度里重排一次赛车线，但只有简化圈速模型确认更快
-                // 才换：AC 自己的 `fast_lane.ai` 通常已经很贴，贸然替换只会
-                // 让 AI 更慢。几何退化的线原样保留。
-                match optimize_if_faster(
-                    &line,
-                    &RacingLineConfig::default(),
-                    &SpeedModel::default(),
-                ) {
-                    Some(optimized) => {
-                        godot_print!(
-                            "WorldBody: adopted optimized racing line ({} pts, {:.0} m)",
-                            optimized.len(),
-                            optimized.lap_length_m()
-                        );
-                        optimized
-                    }
-                    None => line,
-                }
-            }),
-            Err(err) => {
-                godot_warn!("WorldBody.load_track: AI line unusable: {}", err);
-                None
-            }
-        };
-        // AI 线（含赛车线优化）算第三段，发车格/维修区也归这一段——都是解析后、
-        // 视觉前的纯数据准备。
-        timings.push(("ai", stage_start.elapsed().as_secs_f64() * 1000.0));
-        stage_start = std::time::Instant::now();
-        let ai = ai_line.clone().map(AiDriver::new);
-        let pit_line = match track.load_pit_lane() {
-            Ok(line) => line,
-            Err(err) => {
-                godot_warn!("WorldBody.load_track: pit lane unusable: {}", err);
-                None
-            }
-        };
-        let start_pose = track.start_pose().ok().flatten();
-        let grid_poses = track
-            .spawn_poses(GRID_SLOTS, GRID_SPACING_M)
-            .unwrap_or_default();
-
+        let mut timings = self.adopt_prepared(prepared);
         if build_visual_mesh {
-            // 切换赛道前清空跨文件贴图去重表：旧赛道的纹理不再被材质引用，
-            // 缓存里的强引用会阻止它们释放。
-            vettura_godot_kn5::cache::clear_texture_cache();
-            // 先试真实视觉模型（`models.ini` 的 KN5）；一个都没加载成功才退回
-            // 碰撞低模——两条路都有 warning，不会静默。
-            let models = {
-                let mut host = self.base().clone().upcast::<Node>();
-                track_models::visual_models_instance(&track, &mut host)
-            };
-            if let Some(models) = models {
-                self.track_models = Some(models);
-            } else {
-                self.track_mesh = track_mesh::collider_mesh_instance(&track);
-                if self.track_mesh.is_none() {
-                    godot_warn!("WorldBody: track has no collider mesh to draw");
-                }
-            }
-        }
-        if build_visual_mesh {
+            let stage_start = std::time::Instant::now();
+            self.build_track_visual_blocking();
             timings.push(("visual", stage_start.elapsed().as_secs_f64() * 1000.0));
         }
         report_track_load_timings(&timings, false);
+        true
+    }
 
+    /// 分帧加载第一步：只做**物理可用**的部分——解析赛道、建 Jolt 世界、AI 线与
+    /// 赛车线（含维修区 / 发车格），不实例化赛道视觉模型。返回 `true` 后可以
+    /// 马上 `spawn_vehicle*` / `warm_up_vehicle`。
+    ///
+    /// 成功后旧赛道会被替换；**失败时旧赛道与车辆保持原样**（不再先 `unload`）。
+    /// 视觉部分随后由 `start_track_visual` + 逐帧 `step_track_visual` 补齐。
+    #[func]
+    pub fn load_track_physics(&mut self, path: GString, layout: GString) -> bool {
+        let native = native_path(&path);
+        let Some(prepared) = prepare_track(&native, &layout.to_string()) else {
+            return false;
+        };
+        let timings = self.adopt_prepared(prepared);
+        report_track_load_timings(&timings, false);
+        true
+    }
+
+    /// 开始分帧实例化当前赛道的视觉模型（`models.ini` 的 KN5）。要先有
+    /// `load_track_physics` 装好的赛道，否则返回 `false`。没有视觉模型也算
+    /// 成功：`step_track_visual` 结束时自动回退到碰撞低模路面。
+    #[func]
+    pub fn start_track_visual(&mut self) -> bool {
+        self.cancel_track_visual();
+        if self.track.is_none() {
+            return false;
+        }
+        // 同一张赛道上重跑视觉构建时先撤掉上一次的产物，避免两份 `TrackModels`
+        // 或低模网格叠在一起。
+        if let Some(models) = self.track_models.take() {
+            self.base_mut()
+                .remove_child(&models.clone().upcast::<Node>());
+            models.free();
+        }
+        if let Some(mesh) = self.track_mesh.take() {
+            self.base_mut()
+                .remove_child(&mesh.clone().upcast::<Node>());
+            mesh.free();
+        }
+        // 切换赛道前清空跨文件贴图去重表：旧赛道的纹理不再被材质引用，
+        // 缓存里的强引用会阻止它们释放。
+        vettura_godot_kn5::cache::clear_texture_cache();
+        let mut host = self.base().clone().upcast::<Node>();
+        let track = self.track.as_ref().expect("track checked above");
+        let build = track_models::TrackModelsBuild::new(track, &mut host);
+        self.track_visual = Some(build);
+        true
+    }
+
+    /// 推进分帧视觉构建，最多处理 `max_nodes` 个 KN5 节点（`0` = 一次做完）。
+    /// 返回 `true` 表示已全部完成：视觉模型已挂到节点下，或者没有可用模型并
+    /// 已回退到低模路面网格。没有进行中的构建时也返回 `true`。
+    #[func]
+    pub fn step_track_visual(&mut self, max_nodes: i64) -> bool {
+        let Some(build) = self.track_visual.as_mut() else {
+            return true;
+        };
+        let budget = usize::try_from(max_nodes).unwrap_or(0);
+        if !build.step(budget) {
+            return false;
+        }
+        let mut build = self.track_visual.take().expect("builder checked above");
+        let result = build.take_result();
+        if let Some(models) = result {
+            self.track_models = Some(models);
+            godot_print!(
+                "WorldBody.track_visual finished: elapsed={:.1}ms",
+                build.elapsed_ms()
+            );
+            return true;
+        }
+        drop(build);
+        // 没有任何视觉模型：退回碰撞低模路面（与同步 `load_track` 同一策略）。
+        let fallback = self
+            .track
+            .as_ref()
+            .and_then(track_mesh::collider_mesh_instance);
+        if fallback.is_none() {
+            godot_warn!("WorldBody: track has no collider mesh to draw");
+        }
+        if let Some(mesh) = fallback {
+            self.base_mut().add_child(&mesh.clone().upcast::<Node>());
+            self.track_mesh = Some(mesh);
+        }
+        godot_print!("WorldBody.track_visual finished: no visual models, fell back to collider mesh");
+        true
+    }
+
+    /// 分帧视觉构建的估算进度 `0.0..=1.0`（没有进行中的构建时返回 `1.0`）。
+    #[func]
+    pub fn track_visual_progress(&self) -> f32 {
+        self.track_visual
+            .as_ref()
+            .map_or(1.0, track_models::TrackModelsBuild::progress)
+    }
+
+    /// 是否有进行中的分帧视觉构建。
+    #[func]
+    pub fn is_track_visual_building(&self) -> bool {
+        self.track_visual.is_some()
+    }
+
+    /// 放弃进行中的视觉构建（加载页返回 / 退出时调用）：半成品容器会被撤掉，
+    /// 物理世界与车辆不受影响；之后可以重新 `start_track_visual`。
+    #[func]
+    pub fn cancel_track_visual(&mut self) {
+        // `TrackModelsBuild::drop` 负责把容器从节点树撤掉并释放。
+        self.track_visual = None;
+    }
+
+    /// 同步建完整赛道视觉（`load_track_with_options` 内部用）：真实模型优先，
+    /// 一个都没建出来才回退低模路面。与分帧路径共用 `TrackModelsBuild`。
+    fn build_track_visual_blocking(&mut self) {
+        vettura_godot_kn5::cache::clear_texture_cache();
+        let models = {
+            let mut host = self.base().clone().upcast::<Node>();
+            let track = self.track.as_ref().expect("track installed by adopt_prepared");
+            track_models::visual_models_instance(track, &mut host)
+        };
+        if let Some(models) = models {
+            self.track_models = Some(models);
+        } else {
+            let fallback = self
+                .track
+                .as_ref()
+                .and_then(track_mesh::collider_mesh_instance);
+            if fallback.is_none() {
+                godot_warn!("WorldBody: track has no collider mesh to draw");
+            }
+            if let Some(mesh) = fallback {
+                self.base_mut().add_child(&mesh.clone().upcast::<Node>());
+                self.track_mesh = Some(mesh);
+            }
+        }
+    }
+
+    /// 卸载旧状态后接管准备结果（只在 `prepare_track` 成功后调用）。
+    fn adopt_prepared(&mut self, prepared: PreparedTrack) -> Vec<(&'static str, f64)> {
+        self.unload();
+        let PreparedTrack {
+            track,
+            world,
+            lap_timer,
+            ai_line,
+            ai,
+            pit_line,
+            start_pose,
+            grid_poses,
+            timings,
+        } = prepared;
         self.world = Some(world);
         self.track = Some(track);
         self.lap_timer = lap_timer;
@@ -358,12 +676,7 @@ impl WorldBody {
         self.race_impact_cursor = 0;
         self.start_pose = start_pose;
         self.grid_poses = grid_poses;
-
-        if let Some(mesh) = self.track_mesh.clone() {
-            self.base_mut().add_child(&mesh.upcast::<Node>());
-        }
-
-        true
+        timings
     }
 
     /// 当前是否已经加载了赛道与世界。
@@ -465,6 +778,90 @@ impl WorldBody {
     pub fn spawn_vehicle_on_grid(&mut self, car: Gd<AcCar>, index: i64) -> Option<Gd<VehicleBody>> {
         let pose = self.spawn_pose_for(Some(index))?;
         self.spawn_vehicle_at_pose(car, pose)
+    }
+
+    /// 与 `spawn_vehicle_on_grid` 相同，但车模**视觉**延后分帧构建：物理车身立即
+    /// 生成、可 `warm_up_vehicle`；每帧调用 `step_vehicle_visuals` 建完后自动
+    /// `bind_wheels`。加载期间用来避免每台车 ~1 s 的主线程卡顿。
+    #[func]
+    pub fn spawn_vehicle_on_grid_staged(
+        &mut self,
+        car: Gd<AcCar>,
+        index: i64,
+    ) -> Option<Gd<VehicleBody>> {
+        let pose = self.spawn_pose_for(Some(index))?;
+        self.spawn_vehicle_at_pose_impl(car, pose, true)
+    }
+
+    /// 与 `spawn_vehicle` 相同（起点 / 首格发车），但视觉延后分帧构建。
+    #[func]
+    pub fn spawn_vehicle_staged(&mut self, car: Gd<AcCar>) -> Option<Gd<VehicleBody>> {
+        let pose = self.spawn_pose_for(None)?;
+        self.spawn_vehicle_at_pose_impl(car, pose, true)
+    }
+
+    /// 推进分帧车辆视觉构建：最多处理 `max_nodes` 个 KN5 节点（`0` = 一次做完）。
+    /// 车模建完后立即 `bind_wheels`；全部完成返回 `true`。
+    #[func]
+    pub fn step_vehicle_visuals(&mut self, max_nodes: i64) -> bool {
+        let mut budget = usize::try_from(max_nodes).unwrap_or(0);
+        if budget == 0 {
+            budget = usize::MAX;
+        }
+        loop {
+            let Some(job) = self.vehicle_visuals.front_mut() else {
+                return true;
+            };
+            let before = job.build.remaining_tasks();
+            let step_budget = if budget == usize::MAX { 0 } else { budget };
+            let done = job
+                .build
+                .step(step_budget, job.body.clone().upcast::<Node>());
+            let consumed = before.saturating_sub(job.build.remaining_tasks());
+            budget = budget.saturating_sub(consumed);
+            if !done {
+                return false;
+            }
+            let job = self.vehicle_visuals.pop_front().expect("front checked above");
+            let VehicleVisualJob { mut body, build } = job;
+            match build.root() {
+                Some(root) => {
+                    let bound = body.bind_mut().bind_wheels(root);
+                    if bound < 4 {
+                        godot_warn!("WorldBody: only {} / 4 wheel dummies bound", bound);
+                    }
+                }
+                None => godot_error!("WorldBody: car model produced no nodes"),
+            }
+            self.vehicle_visual_done += 1;
+            if self.vehicle_visuals.is_empty() {
+                return true;
+            }
+            if budget == 0 {
+                return false;
+            }
+        }
+    }
+
+    /// 分帧车辆视觉构建的整体进度 `0.0..=1.0`（没有待建车辆时返回 `1.0`）。
+    #[func]
+    pub fn vehicle_visuals_progress(&self) -> f32 {
+        if self.vehicle_visual_total == 0 || self.vehicle_visuals.is_empty() {
+            return 1.0;
+        }
+        let pending: f32 = self
+            .vehicle_visuals
+            .iter()
+            .map(|job| job.build.progress())
+            .sum();
+        ((self.vehicle_visual_done as f32 + pending) / self.vehicle_visual_total as f32)
+            .clamp(0.0, 1.0)
+    }
+
+    /// 是否有尚未建完的车辆视觉模型。
+    #[func]
+    pub fn is_vehicle_visual_building(&self) -> bool {
+        !self.vehicle_visuals.is_empty()
     }
 
     /// 把一台车送回它自己的初始位姿。
@@ -672,14 +1069,45 @@ impl WorldBody {
         else {
             return false;
         };
-        if let Some(setup) = self.car_setups.get_mut(index) {
-            setup.insert(item.key.clone(), item.clamp_value(value));
-            // 校验与范围由 SetupItem 负责。物理应用需要重建 Jolt 车辆，
-            // 而这会让正在使用的 VehicleHandle 失效（发车格、重置、进站都依赖它），
-            // 所以这里只记录数值；真正应用放在换节重建车辆时统一做。
-            true
-        } else {
-            false
+        let Some(setup) = self.car_setups.get_mut(index) else {
+            return false;
+        };
+        setup.insert(item.key.clone(), item.clamp_value(value));
+        // 立刻落到物理上：重建这台车的 Jolt 车辆（handle 不变，节点照常工作），
+        // 玩家在车库拖完滑杆/套用 AI 参考就能直接感受到变化。出库锁定后
+        // 上面的 `setup_locked` 已经把这里挡掉了。
+        self.apply_setup_to_vehicle(index);
+        true
+    }
+
+    /// 把 `car_setups[car_index]` 应用到运行中的那台车：重建 Jolt 车辆与车身，
+    /// `VehicleBody` 节点的 handle 保持不变。互操作细节见
+    /// [`vettura_world::World::apply_vehicle_setup`]。
+    fn apply_setup_to_vehicle(&mut self, car_index: usize) -> bool {
+        let Some(handle) = self
+            .vehicles
+            .get(car_index)
+            .and_then(|vehicle| vehicle.bind().handle())
+        else {
+            return false;
+        };
+        let Some(setup) = self.car_setups.get(car_index).cloned() else {
+            return false;
+        };
+        let enums = self
+            .car_setup_enums
+            .get(car_index)
+            .cloned()
+            .unwrap_or_default();
+        let Some(world) = self.world.as_mut() else {
+            return false;
+        };
+        match world.apply_vehicle_setup(handle, &setup, &enums) {
+            Ok(()) => true,
+            Err(error) => {
+                godot_error!("WorldBody: apply setup failed: {error}");
+                false
+            }
         }
     }
 
@@ -804,6 +1232,10 @@ impl WorldBody {
                     *target = source.clone();
                 }
             }
+        }
+        // 继承/沿用下来的调校要落到物理上（车已生成的情况下）。
+        for index in 0..self.vehicles.len() {
+            self.apply_setup_to_vehicle(index);
         }
         let start_mode = match setup.start_mode {
             vettura_race_weekend::StartMode::Standing => StartMode::Standing,
@@ -1920,7 +2352,19 @@ impl WorldBody {
 
 impl WorldBody {
     /// 生成车辆：装进世界 → 造节点 → 实例化车模 → 绑轮 → 登记。
-    fn spawn_vehicle_at_pose(&mut self, mut car: Gd<AcCar>, pose: Pose) -> Option<Gd<VehicleBody>> {
+    fn spawn_vehicle_at_pose(&mut self, car: Gd<AcCar>, pose: Pose) -> Option<Gd<VehicleBody>> {
+        self.spawn_vehicle_at_pose_impl(car, pose, false)
+    }
+
+    /// `staged_visual = false`：一次性实例化车模（原行为）；`true`：只做物理车身，
+    /// 车模资源在这里取好（命中缓存时几乎零开销），视觉节点入队等
+    /// `step_vehicle_visuals` 逐帧构建，完成后自动 `bind_wheels`。
+    fn spawn_vehicle_at_pose_impl(
+        &mut self,
+        mut car: Gd<AcCar>,
+        pose: Pose,
+        staged_visual: bool,
+    ) -> Option<Gd<VehicleBody>> {
         let car_path = car.bind().car_root();
         let spec = car.bind().vehicle_spec()?;
         let redline_rpm = spec.engine.redline_rpm;
@@ -1972,12 +2416,23 @@ impl WorldBody {
 
         // 车模挂在车身节点下，车身节点只负责物理位姿；这样 `WHEEL_*` dummy 的
         // 静止变换就是作者值，车轮旋转不会污染车模。
-        if let Some(root) = car.bind_mut().instantiate(body.clone().upcast::<Node>()) {
-            let bound = body.bind_mut().bind_wheels(root);
-            if bound < 4 {
-                godot_warn!("WorldBody: only {} / 4 wheel dummies bound", bound);
+        let staged_resources = if staged_visual {
+            let resources = car.bind_mut().acquire_model_resources();
+            if resources.is_none() {
+                godot_error!(
+                    "WorldBody.spawn_vehicle: car model resources unavailable; vehicle has no visual"
+                );
             }
-        }
+            resources
+        } else {
+            if let Some(root) = car.bind_mut().instantiate(body.clone().upcast::<Node>()) {
+                let bound = body.bind_mut().bind_wheels(root);
+                if bound < 4 {
+                    godot_warn!("WorldBody: only {} / 4 wheel dummies bound", bound);
+                }
+            }
+            None
+        };
         {
             let mut bound = body.bind_mut();
             bound.attach_to_world(handle);
@@ -2016,6 +2471,17 @@ impl WorldBody {
         self.inherited_setups.push(None);
         self.inherited_enums.push(None);
         self.vehicles.push(body.clone());
+        if let Some(resources) = staged_resources {
+            let build = vettura_godot_kn5::builder::Build::new(
+                resources,
+                vettura_godot_kn5::scene::SceneOptions { skip_hidden: true },
+            );
+            self.vehicle_visuals.push_back(VehicleVisualJob {
+                body: body.clone(),
+                build,
+            });
+            self.vehicle_visual_total += 1;
+        }
         Some(body)
     }
 
@@ -2036,6 +2502,14 @@ impl WorldBody {
 
     /// 卸掉当前赛道：释放车辆、网格、世界，但保留节点本身（可再次 `load_track`）。
     fn unload(&mut self) {
+        // 进行中的分帧视觉构建先取消：Drop 会把半成品 `TrackModels` 容器从
+        // 节点树撤掉并释放，避免残留到下一张赛道。
+        self.track_visual = None;
+        // 待建的车辆视觉任务持有车身引用：必须在下面 free 车辆之前清空，
+        // 否则任务里会留下悬空节点（之后 `step_vehicle_visuals` 会撞上已释放对象）。
+        self.vehicle_visuals.clear();
+        self.vehicle_visual_done = 0;
+        self.vehicle_visual_total = 0;
         // `Gd::upcast` 会拿走所有权，先把 drain 出来的资源接走，避免和
         // `self.base_mut()` 的借用撞在一起。
         let spawned = std::mem::take(&mut self.vehicles);

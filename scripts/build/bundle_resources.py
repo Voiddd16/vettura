@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from contextlib import contextmanager
@@ -78,6 +80,26 @@ def is_car_dir(path: Path) -> bool:
             or (path / "data" / "car.ini").is_file())
 
 
+def is_track_dir(path: Path) -> bool:
+    """是不是**赛道**模组（有 `models.ini` 或 `models_*.ini`）。
+
+    与 `game/mod_library.gd` 的分类一致：赛道不是展厅，缺省自动挑车库时必须跳过，
+    否则会把未经验证的赛道模组当成默认车库打进包/摆车。
+    """
+    return any(
+        entry.is_file() and entry.name.lower().startswith("models")
+        and entry.name.lower().endswith(".ini")
+        for entry in path.iterdir()
+    )
+
+
+def is_garage_dir(path: Path) -> bool:
+    """缺省展厅候选：不是车、不是赛道，且目录根有 `.kn5`（单模型车库）。"""
+    return (not is_car_dir(path) and not is_track_dir(path)
+            and any(entry.is_file() and entry.name.lower().endswith(".kn5")
+                    for entry in path.iterdir()))
+
+
 def auto_garage() -> str | None:
     """缺省展厅：以 `bundled/default_garage.txt` 为准，没有才去猜。
 
@@ -87,11 +109,10 @@ def auto_garage() -> str | None:
        展厅，也是运行时 `BundledResources` 读的那份。**不按目录排序重挑**，
        否则同一份 checkout 的默认展厅会随机漂。
     2. `bundled/garage/` 下第一个目录。
-    3. `mods/` 下第一个**不是车**的目录（按名字排序，保证可复现）。
+    3. `mods/` 下第一个**车库**目录（按名字排序，保证可复现；跳过车模与赛道）。
 
-    返回能直接塞进 `Selection("garage", ...)` 的值：落在 `bundled/garage/` 下的
-    返回相对 garage 根的路径，其它返回绝对路径。找不到返回 `None`（CI 上既没
-    `bundled/` 也没 `mods/`，此时不打包——这是我们要的行为）。
+    找不到返回 `None`（CI 上既没 `bundled/` 也没 `mods/`，或本地只有车/赛道）——
+    此时不打包默认车库，运行时大厅让车辆浮空展示，而不是拿赛道顶替。
     """
     garage_root = BUNDLE_DIR / "garage"
 
@@ -112,12 +133,12 @@ def auto_garage() -> str | None:
             if candidate.is_dir() and not candidate.name.startswith("."):
                 return candidate.name
 
-    # 3) mods/ 里的（排除车）。
+    # 3) mods/ 里的车库目录（跳过车辆与赛道）。
     mods_root = ROOT / "mods"
     if mods_root.is_dir():
         for candidate in sorted(mods_root.iterdir()):
             if (candidate.is_dir() and not candidate.name.startswith(".")
-                    and not is_car_dir(candidate)):
+                    and is_garage_dir(candidate)):
                 return candidate.relative_to(ROOT).as_posix()
     return None
 
@@ -281,14 +302,98 @@ def wants_compression() -> bool:
     return bool(export_config().get("compress", False))
 
 
+def _build_tool(name: str) -> Path:
+    """定位 Android SDK build-tools 里的 zipalign/apksigner。"""
+    roots = [Path(os.environ[key]) for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT")
+             if os.environ.get(key)]
+    roots += [Path.home() / "Library" / "Android" / "sdk",
+              Path.home() / "Android" / "sdk"]
+    for root in roots:
+        build_tools = root / "build-tools"
+        if not build_tools.is_dir():
+            continue
+        for version in sorted(build_tools.iterdir(), reverse=True):
+            candidate = version / name
+            if candidate.is_file():
+                return candidate
+    found = shutil.which(name)
+    if found:
+        return Path(found)
+    sys.exit(f"找不到 {name}：请安装 Android SDK build-tools")
+
+
+def _debug_keystore() -> tuple[Path, str, str]:
+    """取 Godot 导出调试包使用的 keystore；找不到则回落到 Android 默认 debug key。"""
+    import platform as host
+
+    home = Path.home()
+    system = host.system()
+    directory = {
+        "Darwin": home / "Library" / "Application Support" / "Godot",
+        "Windows": home / "AppData" / "Roaming" / "Godot",
+    }.get(system, home / ".local" / "share" / "godot")
+
+    def version_key(path: Path) -> tuple[int, ...]:
+        stem = path.name.removeprefix("editor_settings-").removesuffix(".tres")
+        try:
+            return tuple(int(part) for part in stem.split("."))
+        except ValueError:
+            return ()
+
+    settings_files = sorted(directory.glob("editor_settings-4.*.tres"), key=version_key)
+    values: dict[str, str] = {}
+    if settings_files and settings_files[-1].is_file():
+        for line in settings_files[-1].read_text(encoding="utf-8").splitlines():
+            match = re.match(
+                r'^(export/android/debug_keystore(?:_user|_pass)?)\s*=\s*"(.*)"$', line)
+            if match:
+                values[match.group(1)] = match.group(2)
+    keystore = Path(values.get("export/android/debug_keystore")
+                    or home / ".android" / "debug.keystore")
+    user = values.get("export/android/debug_keystore_user", "androiddebugkey")
+    password = values.get("export/android/debug_keystore_pass", "android")
+    if not keystore.is_file():
+        sys.exit(f"找不到 debug keystore：{keystore}（用 Godot 导出一次调试包即可生成）")
+    return keystore, user, password
+
+
+def _align_and_sign(apk: Path) -> None:
+    """zipalign（16 KiB 页兼容）+ apksigner 重签（debug keystore）。"""
+    zipalign = _build_tool("zipalign")
+    aligned = apk.with_name(apk.name + ".aligned.tmp")
+    print(f"$ {zipalign} -f -P 16 4 {apk.name}")
+    zipalign_run = subprocess.run(
+        [str(zipalign), "-f", "-P", "16", "4", str(apk), str(aligned)],
+        capture_output=True, text=True,
+    )
+    if zipalign_run.returncode != 0:
+        # build-tools < 35 不识别 -P 16；退回 4 KiB 对齐。
+        subprocess.run([str(zipalign), "-f", "-p", "4", str(apk), str(aligned)], check=True)
+    aligned.replace(apk)
+    keystore, user, password = _debug_keystore()
+    apksigner = _build_tool("apksigner")
+    print(f"$ {apksigner} sign --ks {keystore.name} --ks-key-alias {user}")
+    subprocess.run(
+        [str(apksigner), "sign", "--ks", str(keystore), "--ks-key-alias", user,
+         "--ks-pass", f"pass:{password}", "--key-pass", f"pass:{password}", str(apk)],
+        check=True,
+    )
+    verify = subprocess.run(
+        [str(apksigner), "verify", "--print-certs", str(apk)],
+        capture_output=True, text=True,
+    )
+    if verify.returncode != 0:
+        detail = (verify.stderr or verify.stdout or "").strip()
+        sys.exit(f"重签校验失败：{detail[-800:]}")
+    print("[ok] 签名校验通过（debug keystore）")
+
+
 def store_in_apk(apk: Path) -> int:
     """把 APK 里 `assets/bundled/*` 改成 ZIP_STORED（不压缩模式专用）。
 
     切回 `auto` 后原始目录被插件跳过，这个函数自然没有条目可改。
     """
     import zipfile
-
-    import pack_fmod  # 复用 zipalign / apksigner 与 debug keystore 逻辑
 
     temporary = apk.with_name(apk.name + ".bundled.tmp")
     count = 0
@@ -305,7 +410,7 @@ def store_in_apk(apk: Path) -> int:
             target.writestr(entry, source.read(name))
     temporary.replace(apk)
     if count:
-        pack_fmod.align_and_sign(apk)
+        _align_and_sign(apk)
     return count
 
 

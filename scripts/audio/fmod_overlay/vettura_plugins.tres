@@ -1,0 +1,5 @@
+[gd_resource type="FmodPluginsSettings" format=3]
+
+[resource]
+plugins_base_path = "res://addons/fmod/plugins"
+dynamic_plugin_list = PackedStringArray("fmod_distance_filter")

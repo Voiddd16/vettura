@@ -225,6 +225,9 @@ impl GripState {
         );
     }
 
+    // 热路径：Jolt 轮胎回调在每个物理步、每个车轮都会调用；release 物理步进
+    // profile 中它是本项目自耗时最高的 Rust 函数。优先按执行速度优化。
+    #[optimize(speed)]
     pub(crate) fn friction(&self, input: &TireMaxImpulseInput) -> TireFriction {
         let index = (input.wheel as usize).min(3);
         let surface = self

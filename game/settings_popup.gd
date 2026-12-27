@@ -26,6 +26,12 @@ const BuildInfo := preload("res://game/build_info.gd")
 @onready var _adaptive_label: Label = %AdaptiveLabel
 @onready var _vsync: CheckBox = %VsyncCheck
 @onready var _shadows: CheckBox = %ShadowsCheck
+@onready var _brightness: HSlider = %BrightnessSlider
+@onready var _brightness_value: Label = %BrightnessValue
+@onready var _contrast: HSlider = %ContrastSlider
+@onready var _contrast_value: Label = %ContrastValue
+@onready var _saturation: HSlider = %SaturationSlider
+@onready var _saturation_value: Label = %SaturationValue
 @onready var _scale: HSlider = %ScaleSlider
 @onready var _scale_value: Label = %ScaleValue
 @onready var _upscaler_option: OptionButton = %UpscalerOption
@@ -103,6 +109,9 @@ func _ready() -> void:
 	_adaptive_check.toggled.connect(_on_adaptive_toggled)
 	_vsync.toggled.connect(_on_vsync_toggled)
 	_shadows.toggled.connect(_on_shadows_toggled)
+	_brightness.value_changed.connect(_on_brightness_changed)
+	_contrast.value_changed.connect(_on_contrast_changed)
+	_saturation.value_changed.connect(_on_saturation_changed)
 	_abs_check.toggled.connect(_on_abs_toggled)
 	_tc_check.toggled.connect(_on_tc_toggled)
 	_camera_option.item_selected.connect(_on_camera_selected)
@@ -260,6 +269,9 @@ func _load_values() -> void:
 	_adaptive_check.button_pressed = bool(GameSettings.get_value("video", "fullscreen_adaptive", true))
 	_vsync.button_pressed = bool(GameSettings.get_value("video", "vsync", true))
 	_shadows.button_pressed = bool(GameSettings.get_value("video", "shadows", true))
+	_brightness.value = roundf(float(GameSettings.get_value("video", "brightness", 1.0)) * 100.0)
+	_contrast.value = roundf(float(GameSettings.get_value("video", "contrast", 1.0)) * 100.0)
+	_saturation.value = roundf(float(GameSettings.get_value("video", "saturation", 1.0)) * 100.0)
 	_scale.value = roundf(float(GameSettings.get_value("video", "render_scale", 1.0)) * 100.0)
 	_fill_display_options()
 	_orbit_speed.value = roundf(float(GameSettings.get_value("garage", "orbit_speed", 0.18)) * 100.0)
@@ -535,6 +547,10 @@ func _fill_vrs_option() -> void:
 
 func _fill_target_fps_option() -> void:
 	var requested := int(GameSettings.get_value("video", "dynamic_target_fps", 0))
+	var mobile := RenderTier.is_mobile()
+	if mobile and requested > RenderTier.fps_cap():
+		# 移动端帧率有上限（默认 60）：目标高于上限只会把动态分辨率压到最低。
+		requested = RenderTier.fps_cap()
 	var refresh := DisplayServer.screen_get_refresh_rate()
 	if refresh <= 1.0:
 		refresh = 60.0
@@ -551,15 +567,21 @@ func _fill_target_fps_option() -> void:
 	for index in options.size():
 		var option: Dictionary = options[index]
 		var value := int(option.get("value", 0))
+		if mobile and value > RenderTier.fps_cap():
+			continue
 		_target_fps_option.add_item(String(option.get("label", str(value))))
-		_target_fps_option.set_item_metadata(index, value)
+		var item_index := _target_fps_option.item_count - 1
+		_target_fps_option.set_item_metadata(item_index, value)
 		if value == requested:
-			selected = index
+			selected = item_index
 	_target_fps_option.select(selected)
 
 
 func _refresh_labels() -> void:
 	_master_value.text = "%d%%" % int(_master.value)
+	_brightness_value.text = "%d%%" % int(_brightness.value)
+	_contrast_value.text = "%d%%" % int(_contrast.value)
+	_saturation_value.text = "%d%%" % int(_saturation.value)
 	_scale_value.text = "%d%%" % int(_scale.value)
 	_orbit_speed_value.text = "%.2f rad/s" % (_orbit_speed.value / 100.0)
 	_orbit_radius_value.text = "%.1f m" % _orbit_radius.value
@@ -752,6 +774,27 @@ func _on_scale_changed(value: float) -> void:
 	if _syncing:
 		return
 	GameSettings.set_value("video", "render_scale", value / 100.0)
+	_refresh_labels()
+
+
+func _on_brightness_changed(value: float) -> void:
+	if _syncing:
+		return
+	GameSettings.set_value("video", "brightness", value / 100.0)
+	_refresh_labels()
+
+
+func _on_contrast_changed(value: float) -> void:
+	if _syncing:
+		return
+	GameSettings.set_value("video", "contrast", value / 100.0)
+	_refresh_labels()
+
+
+func _on_saturation_changed(value: float) -> void:
+	if _syncing:
+		return
+	GameSettings.set_value("video", "saturation", value / 100.0)
 	_refresh_labels()
 
 
@@ -976,6 +1019,9 @@ func _gyro_section() -> void:
 			GameInput.set_gyro_mode(GameInput.GYRO_MODES[index])
 			_set_gyro_controls_enabled())
 	_input_box.add_child(_gyro_mode_option)
+	_input_box.add_child(_text_label(
+			"体感自由视角（视角/叠加）与转向联动视角互斥：开启一个会自动关闭另一个。",
+			15, Color(0.60, 0.68, 0.80)))
 
 	# 四项手感参数：响应速度 / 灵敏度 / 死区 / 饱和度；关掉总开关时置灰，
 	# 但值仍然保存，换一台带传感器的手机或接上体感手柄就照旧生效。
@@ -999,7 +1045,8 @@ func _gyro_section() -> void:
 			func(value: float) -> void: GameInput.set_gyro_sensitivity(value / 100.0))
 	# 转向联动视角（看弯心）：只作用于座舱视角——车后视角的机位绕车画圆、镜头
 	# 不自转，再偏航就成了"打方向镜头跟着甩"。与传感器无关，触屏/手柄转向也生效。
-	_gyro_row("steer_view_strength", "转向联动视角", "仅座舱视角：满舵时视线偏向弯心（0=关）。",
+	_gyro_row("steer_view_strength", "转向联动视角",
+			"仅座舱视角：满舵时视线平滑偏向弯心（0=关）。开启后座舱由自动看弯接管，与体感自由视角互斥。",
 			0.0, 100.0, 5.0,
 			float(GameSettings.get_value("input", "steer_view_strength", 0.5)) * 100.0,
 			func(value: float) -> void:
@@ -1275,6 +1322,15 @@ func _on_device_changed(_device: String) -> void:
 
 
 func _on_external_setting_changed(section: String, key: String, value: Variant) -> void:
+	if section == "input":
+		# 视角互斥：改体感模式会把转向联动视角归零，调高转向联动又会把含 look 的
+		# 模式降成只转向；这里把另一个控件同步过去，不能只靠信号改内存值。
+		if key == "gyro_mode" or key == "steer_view_strength":
+			_sync_gyro_rows()
+			if _gyro_mode_option != null and is_instance_valid(_gyro_mode_option):
+				_gyro_mode_option.select(GameInput.GYRO_MODES.find(GameInput.gyro_mode_value()))
+			_set_gyro_controls_enabled()
+		return
 	if section != "video":
 		return
 	if key == "window_mode":
@@ -1291,6 +1347,13 @@ func _on_external_setting_changed(section: String, key: String, value: Variant) 
 		_refresh_adaptive_label()
 	elif key == "render_scale":
 		_refresh_adaptive_label()
+	elif key == "brightness" or key == "contrast" or key == "saturation":
+		_syncing = true
+		_brightness.value = roundf(float(GameSettings.get_value("video", "brightness", 1.0)) * 100.0)
+		_contrast.value = roundf(float(GameSettings.get_value("video", "contrast", 1.0)) * 100.0)
+		_saturation.value = roundf(float(GameSettings.get_value("video", "saturation", 1.0)) * 100.0)
+		_syncing = false
+		_refresh_labels()
 	elif key == "upscaler":
 		_syncing = true
 		_fill_upscaler_option()

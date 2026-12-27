@@ -19,7 +19,7 @@ const WINDOW_BORDERLESS := 2
 const DEFAULTS := {
 	"audio": {
 		"master_volume": 0.8,
-		## 车声三档（线性）：引擎 / 胎噪 / 特效。由 `FmodSystem.set_volume()` 铺到总线组。
+		## 车声三档（线性）：引擎 / 胎噪 / 特效。由 `FmodAudio.set_volume()` 铺到 FMOD 总线组（master 由 Godot Master 总线承担）。
 		"engine_volume": 1.0,
 		"tyres_volume": 1.0,
 		"effects_volume": 1.0,
@@ -31,6 +31,11 @@ const DEFAULTS := {
 		"fullscreen_adaptive": true,
 		"vsync": true,
 		"shadows": true,
+		## 画面色彩（设置 → 画面）：3D 画面亮度/对比度/饱和度倍率，1.0 = 不改。
+		## 只作用于 3D Environment.adjustment_*，不影响 HUD/菜单文字（见 RenderFX）。
+		"brightness": 1.0,
+		"contrast": 1.0,
+		"saturation": 1.0,
 		"render_scale": 1.0,
 		"post_fx": true,
 		## 上采样器：auto/native/fsr1/fsr2/fsr3_1/metalfx_spatial/metalfx_temporal。
@@ -61,8 +66,9 @@ const DEFAULTS := {
 		"gyro_steer_sensitivity": 1.0,
 		"gyro_steer_deadzone": 0.08,
 		"gyro_steer_saturation": 1.0,
-		## 体感模式：off / steer / look / both（默认 both = 老两个 bool 都 true 的手感）。
-		"gyro_mode": "both",
+		## 体感模式：off / steer / look / both。默认「转向」——转向联动视角默认开
+		## （steer_view_strength=0.5），两者互斥，不能再默认叠加。
+		"gyro_mode": "steer",
 		## 转向联动视角强度（0..1，0=关）：满舵时相机偏向弯心，看弯用。
 		"steer_view_strength": 0.5,
 		"vibration": true,
@@ -160,6 +166,30 @@ func set_value(section: String, key: String, value: Variant) -> void:
 	_apply_global(section, key, value)
 	_dirty = true
 	changed.emit(section, key, value)
+	_enforce_look_exclusivity(section, key, value)
+
+
+## 「手动/体感自由视角」与「转向联动视角（自动看弯心）」互斥：不允许同时开启。
+## 座舱内转向联动视角开启时接管相机（`drive.gd` 也会屏蔽手动视角输入）；
+## 配置层同样保证只有一个生效：
+## - 打开体感自由视角（模式含 look）→ 把转向联动视角强度归零；
+## - 调高转向联动视角强度 → 把含 look 的体感模式降为只转向（look→off，both→steer）。
+## 这样从设置页、外部脚本或旧配置迁移进入的状态都不会同时开两套视角。
+func _enforce_look_exclusivity(section: String, key: String, value: Variant) -> void:
+	if section != "input":
+		return
+	if key == "gyro_mode":
+		var mode := String(value)
+		if (mode == "look" or mode == "both") \
+				and float(get_value("input", "steer_view_strength", 0.0)) > 0.0:
+			set_value("input", "steer_view_strength", 0.0)
+	elif key == "steer_view_strength":
+		if float(value) > 0.0:
+			var mode := String(get_value("input", "gyro_mode", "steer"))
+			if mode == "look":
+				set_value("input", "gyro_mode", "off")
+			elif mode == "both":
+				set_value("input", "gyro_mode", "steer")
 
 
 ## 某台车上次选的涂装 id（`skins/<目录名>`）；没有记录返回空字符串。
@@ -247,6 +277,15 @@ func _load() -> void:
 			_values["input"]["gyro_mode"] = "look"
 		else:
 			_values["input"]["gyro_mode"] = "off"
+		_dirty = true
+	# 旧配置可能同时存着体感自由视角（look/both）与转向联动视角（默认 0.5）。
+	# 这与「两者不允许同时开启」冲突：迁移时保留转向联动视角（用户正在用、
+	# 真机反馈的自动看弯心），把体感模式降为只转向/关；玩家想用体感转视角时
+	# 在设置里选「视角/叠加」会自动把转向联动视角归零。
+	var saved_mode := String(_values["input"].get("gyro_mode", "steer"))
+	if (saved_mode == "look" or saved_mode == "both") \
+			and float(_values["input"].get("steer_view_strength", 0.0)) > 0.0:
+		_values["input"]["gyro_mode"] = "off" if saved_mode == "look" else "steer"
 		_dirty = true
 	# 修一下被全屏切换写坏/超大的窗口尺寸：窗口不应接近整块屏幕，
 	# 否则 canvas_items 会按接近全屏的尺寸渲染，帧率会莫名暴跌。

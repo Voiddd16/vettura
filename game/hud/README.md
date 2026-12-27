@@ -178,8 +178,8 @@ events [{ text, tone, at_s, kind, car }]
 - 刹车分配（BB）页没做：`VehicleSpec` 没有可调刹车分配量。
 - 素材已替换为可分发版本（Barlow Semi Condensed / OFL、自绘遮罩、合成音效），
   见 `styles/gt7/assets/README.md` 与 `THIRD_PARTY_NOTICES.md`。
-- GT7 风格**代码**不单独授权，随项目整体许可（仓库当前未声明 LICENSE，
-  默认保留所有权利）；公开构建请用 `--hud telemetry` 或 `--hud classic`。
+- GT7 风格**代码**不单独授权，随项目整体许可（MIT + NO CLAUDE License，
+  MITNC-1.0，见仓库根 `LICENSE`）；公开构建请用 `--hud telemetry` 或 `--hud classic`。
 
 ## 经典风格（`styles/classic/`）
 

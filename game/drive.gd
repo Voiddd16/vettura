@@ -12,13 +12,33 @@ const CAMERA_CHASE := 0
 const CAMERA_COCKPIT := 1
 const CAMERA_HOOD := 2
 
-const LOOK_YAW_LIMIT := 1.15
-const LOOK_PITCH_LIMIT := 0.55
+## 自由视角的安全角度：车后公转半径 ~5.9 m，±0.35 rad（约 ±20°）偏航时横向偏移
+## ≤ ~2.0 m、机位仍在车后；上方 +0.30 rad 最高约 3.5 m（不碰龙门架/看台），
+## 下方最低见 `CHASE_MIN_PITCH`。放宽会直接把机位甩进赛道护栏/其他车（穿模）。
+const LOOK_YAW_LIMIT := 0.35
+const LOOK_PITCH_LIMIT := 0.30
+## 车后自由视角的绕车公转轴心（车局部空间）：车身高约 0.75 m 处，即镜头注视的车中心。
+## 鼠标/右摇杆/陀螺仪的 `_look_offset` 会改变机位绕这个轴的角度，而不是让相机在
+## 车后 5.8 m 的机位原地自转（那样轴心是"车后"，车会甩出画面）。
+const CHASE_PIVOT_LOCAL := Vector3(0.0, 0.75, 0.0)
+## 默认车后机位（车局部空间）：公转半径/基准高度都由它推出；无自由视角时与此完全一致。
+const CHASE_CAMERA_LOCAL := Vector3(0.0, 1.85, 5.8)
+## 车后构图抬角：默认视线从「机位→车中心」再绕相机右轴向上抬 6.76°
+## （atan(1.1/5.8) − atan(1.1/15.8)），保持旧取景——车偏画面下方、前方留路面。
+## 注视方向始终由「当前机位 → 车中心」算，机位滞后或绕车转动时车不会跑出画面。
+const CHASE_LOOK_LIFT := 0.117921
+## 向下俯瞰的最低有效俯仰（弧度）：再低机位会压到车身下方甚至钻进赛道；
+## -0.12 rad 时机位离车原点地面约 1.15 m（默认机位高 1.85 m、轴心 0.75 m）。
+const CHASE_MIN_PITCH := -0.12
 ## 转向联动视角（Phase 14 的"看弯心"）：满舵时相机额外偏这么多弧度（约 22°），
-## 只对车后/驾驶位生效；强度可调，0 = 关。建立慢、回中快，避免打方向瞬间甩镜头。
+## 只对座舱生效；强度可调，0 = 关。开启后座舱内由它接管视角，与手动/体感自由视角
+## 互斥（配置层由 `GameSettings._enforce_look_exclusivity` 保证，这里运行时再兜底）。
+## 防抖：转向输入的 10% 中心死区内不跟踪、外圈 smoothstep 柔化，再经一阶低通；
+## 慢建立、慢回中，避免手机重力传感器的微抖把镜头晃成高频小摆。
 const STEER_VIEW_MAX_YAW := 0.38
-const STEER_VIEW_BUILD_RATE := 3.0
-const STEER_VIEW_RETURN_RATE := 6.0
+const STEER_VIEW_DEADZONE := 0.10
+const STEER_VIEW_BUILD_RATE := 2.0
+const STEER_VIEW_RETURN_RATE := 3.0
 ## 数字输入（键盘、十字键）转向斜坡速率（1/s）。模拟量（摇杆/滑杆/体感）不走此路——
 ## 本身连续，再低通就是玩家说的「转向有延迟」。22 ≈ 45 ms 时间常数，抹平 0/1 跳变又不钝。
 const STEER_DIGITAL_RATE := 22.0
@@ -44,6 +64,18 @@ const COCKPIT_NEAR := 0.03
 ## 驾驶位视角的 FOV。比车外视角窄：广角会把仪表拉变形，读数反而更难认，
 ## 也会把车顶/防滚架一起框进画面。58° 接近真车驾驶视野。
 const COCKPIT_FOV := 58.0
+
+## 分帧加载赛道的每帧时间预算（毫秒）：每帧最多推进这么久视觉模型构建，其余时间
+## 留给输入/绘制/进度条，加载页的「返回大厅」才能立刻响应（移动端进入性能）。
+const TRACK_LOAD_FRAME_BUDGET_MSEC := 8.0
+## 每次调用 Rust `step_track_visual` / `step_vehicle_visuals` 处理多少个 KN5 节点或
+## 合批工作项。取 1：内层循环按 `TRACK_LOAD_FRAME_BUDGET_MSEC` 反复调用直到到预算，
+## 这样超支最多是一个节点，而不是固定 4 个节点一起做（实测 4 节点步进可到 ~37 ms）。
+const TRACK_LOAD_STEP_TASKS := 1
+## 移动端每帧加载预算（毫秒）：手机上 8 ms 只占 ~48% 占空——Baku（4.6M 顶点）真机
+## 实测视觉阶段墙钟 40.8 s，而纯忙时约 19.5 s。放宽到 14 ms 仍每帧让出并推进进度条
+## /响应返回，但把墙钟压到接近纯忙时；桌面保持 8 ms（见 `_load_frame_budget_usec`）。
+const TRACK_LOAD_FRAME_BUDGET_MSEC_MOBILE := 14.0
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _touch_layer: CanvasLayer = $TouchLayer
@@ -115,8 +147,10 @@ var _touch_pedals: Dictionary = {}
 var _pedal_layer: CanvasLayer
 var _pedal_root: Control
 var _started := false
+## 加载页点了「返回大厅」/场景退出：分帧加载循环与后续车辆生成在下一个检查点退出。
+var _load_cancelled := false
 
-var _audio: FmodSystem
+var _audio: FmodAudio
 var _audio_ready := false
 
 ## 设置页的音量键 → FMOD 总线组。
@@ -156,7 +190,9 @@ func _ready() -> void:
 	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
-	_set_touch_visible(true)
+	# 加载期间隐藏触屏控件：踏板层比 HUD/加载遮罩更高（layer 3），不隐藏就能在
+	# 加载画面里误触油门/刹车。`_started` 为真后再打开（见 `_start_session` 末尾）。
+	_set_touch_visible(false)
 	_build_touch_pedals()
 	_build_touch_steering()
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
@@ -166,6 +202,11 @@ func _ready() -> void:
 	_update_hint()
 	_auto_hide_hint()
 	_show_loading(I18n.t("正在准备赛道…"), 0.0)
+	# 加载期间只画加载遮罩：把 3D 渲染关掉，否则每帧都在渲染越建越多的赛道模型
+	# （Baku 4.6M 顶点真机实测：帧时间被 3D 提交占满，14 ms 的加载预算只占 ~30%
+	# 占空，视觉阶段墙钟反而从 ~41 s 涨到 ~43 s）。恢复在末段预热帧（见
+	# `_start_session` 末尾），遮罩撤掉前已渲染过完整一帧。
+	get_viewport().disable_3d = true
 	await _start_session()
 
 
@@ -180,6 +221,7 @@ func _notification(what: int) -> void:
 
 
 func _exit_tree() -> void:
+	_cancel_pending_load()
 	if _audio_ready:
 		_audio.stop_event("horn")
 	GameInput.pop_nav_handler(_handle_nav)
@@ -211,9 +253,18 @@ func _set_touch_visible(visible: bool) -> void:
 		InputHub.clear_touch()
 
 
+## 每帧加载预算（微秒）：移动端用更大的预算换更短墙钟（仍每帧 `await process_frame`）。
+static func _load_frame_budget_usec() -> int:
+	var msec := TRACK_LOAD_FRAME_BUDGET_MSEC_MOBILE if RenderTier.is_mobile() \
+			else TRACK_LOAD_FRAME_BUDGET_MSEC
+	return int(msec * 1000.0)
+
+
 # ---------------------------------------------------------------- 会话加载
 
 func _start_session() -> void:
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	var session_started := Time.get_ticks_usec()
 	await get_tree().process_frame
 	if not ClassDB.class_exists("WorldBody") or not ClassDB.class_exists("AcCar"):
 		_show_error(I18n.t("GDExtension 未注册，无法加载赛道。"))
@@ -229,13 +280,20 @@ func _start_session() -> void:
 		_show_error(I18n.t("没有可用车辆。请先在大厅车辆库选择一辆车。"))
 		return
 
-	_show_loading(I18n.t("加载赛道：%s…", [track.get("name", "")]), 0.05)
+	_show_loading(I18n.t("加载赛道：%s…", [track.get("name", "")]), 0.02)
 	await get_tree().process_frame
+	if _load_cancelled:
+		return
 	_world = WorldBody.new()
 	_world.name = "WorldBody"
 	add_child(_world)
-	if not _world.load_track(_track_path, String(track.get("layout", ""))):
+	var loaded: bool = await _load_track_staged(_track_path, String(track.get("layout", "")))
+	if not loaded:
+		if _load_cancelled:
+			return
 		_show_error(I18n.t("赛道加载失败：%s", [_track_path]))
+		return
+	if _load_cancelled:
 		return
 	_track_name = String(track.get("name", ""))
 	_track_layout = String(track.get("layout", ""))
@@ -243,24 +301,46 @@ func _start_session() -> void:
 
 	_show_loading(I18n.t("生成车辆…"), 0.55)
 	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	var player_car_started := Time.get_ticks_usec()
 	var ac := AcCar.new()
 	if not ac.open(car_path):
 		_show_error(I18n.t("车辆数据打不开：%s", [car_path]))
 		return
+	if _load_cancelled:
+		return
+	var player_open_usec := Time.get_ticks_usec() - player_car_started
 	# 大厅/展厅里选的涂装（按车目录记忆）；没有记录就是原厂外观。
 	ac.set_livery(GameSettings.skin_for_car(car_path))
-	var car := _world.spawn_vehicle_on_grid(ac, PLAYER_GRID_SLOT)
-	if car == null:
-		car = _world.spawn_vehicle(ac)
+	var staged_vehicles := _world_supports_staged_vehicles()
+	var player_spawn_started := Time.get_ticks_usec()
+	var car = null
+	if staged_vehicles:
+		car = _world.spawn_vehicle_on_grid_staged(ac, PLAYER_GRID_SLOT)
+		if car == null:
+			car = _world.spawn_vehicle_staged(ac)
+	else:
+		car = _world.spawn_vehicle_on_grid(ac, PLAYER_GRID_SLOT)
+		if car == null:
+			car = _world.spawn_vehicle(ac)
 	if car == null:
 		_show_error(I18n.t("车辆生成失败：%s", [car_path]))
 		return
+	var player_spawn_usec := Time.get_ticks_usec() - player_spawn_started
 	_car = car
 	_car_name = ac.display_name()
 	if _car_name.is_empty():
 		_car_name = car_path.get_file()
-	_setup_dash()
+	var player_warm_started := Time.get_ticks_usec()
 	_world.warm_up_vehicle(0)
+	if trace:
+		print("[drive] load trace vehicle player: open=%.1fms spawn=%.1fms warm=%.1fms" % [
+				float(player_open_usec) / 1000.0,
+				float(player_spawn_usec) / 1000.0,
+				float(Time.get_ticks_usec() - player_warm_started) / 1000.0])
+	if _load_cancelled:
+		return
 	_set_progress(0.62)
 
 	var metas: Array = [{
@@ -279,17 +359,34 @@ func _start_session() -> void:
 		var slot := 0
 		for i in opponent_count:
 			var ai_path: String = pool[i]
+			var opponent_started := Time.get_ticks_usec()
 			var ai_car := AcCar.new()
 			if not ai_car.open(ai_path):
 				continue
+			var opponent_open_usec := Time.get_ticks_usec() - opponent_started
+			var opponent_spawn_started := Time.get_ticks_usec()
 			var grid := slot if slot < PLAYER_GRID_SLOT else slot + 1
-			var body := _world.spawn_vehicle_on_grid(ai_car, grid)
-			if body == null:
-				body = _world.spawn_vehicle(ai_car)
+			var body = null
+			if staged_vehicles:
+				body = _world.spawn_vehicle_on_grid_staged(ai_car, grid)
+				if body == null:
+					body = _world.spawn_vehicle_staged(ai_car)
+			else:
+				body = _world.spawn_vehicle_on_grid(ai_car, grid)
+				if body == null:
+					body = _world.spawn_vehicle(ai_car)
 			if body == null:
 				continue
+			var opponent_spawn_usec := Time.get_ticks_usec() - opponent_spawn_started
 			_opponents.append(body)
+			var opponent_warm_started := Time.get_ticks_usec()
 			_world.warm_up_vehicle(i + 1)
+			if trace:
+				print("[drive] load trace opponent %d: open=%.1fms spawn=%.1fms warm=%.1fms" % [
+						i,
+						float(opponent_open_usec) / 1000.0,
+						float(opponent_spawn_usec) / 1000.0,
+						float(Time.get_ticks_usec() - opponent_warm_started) / 1000.0])
 			var ai_name := ai_car.display_name()
 			metas.append({
 				"node": body,
@@ -300,22 +397,177 @@ func _start_session() -> void:
 				"is_player": false,
 			})
 			slot += 1
-			_set_progress(0.62 + 0.07 * float(i + 1))
+			_set_progress(0.62 + 0.02 * float(i + 1))
 			await get_tree().process_frame
+			if _load_cancelled:
+				return
+
+	# 车辆视觉分帧补齐（每台车 ~1 s 的 KN5 实例化不再阻塞加载画面）；
+	# 全部建完再 `_setup_dash()`，否则仪表扫描时车模节点还不存在。
+	if staged_vehicles and not _load_cancelled:
+		var pump_started := Time.get_ticks_usec()
+		await _finish_vehicle_visuals()
+		if trace:
+			print("[drive] load trace vehicle visuals: %.1fms" % [
+					float(Time.get_ticks_usec() - pump_started) / 1000.0])
+		if _load_cancelled:
+			return
+	_setup_dash()
 
 	_camera_mode = clampi(int(GameSettings.get_value("race", "camera", CAMERA_CHASE)),
 			CAMERA_CHASE, CAMERA_HOOD)
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_camera_snap = true
-	_setup_audio(car_path)
+	# 加载末段拆成单独两帧：音频初始化（~0.3 s）与 HUD 创建（~0.1 s）不再和车辆
+	# 收尾挤在同一帧里，进度条与提示文字各自推进（首帧不抖，§13）。
+	_show_loading(I18n.t("正在准备音频…"), 0.97)
+	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	var audio_started := Time.get_ticks_usec()
+	_setup_audio(car_path, ac)
+	if trace:
+		print("[drive] load trace audio: %.1fms" % [
+				float(Time.get_ticks_usec() - audio_started) / 1000.0])
+	_show_loading(I18n.t("正在准备界面…"), 0.99)
+	await get_tree().process_frame
+	if _load_cancelled:
+		return
+	_cars_meta = metas
+	var hud_started := Time.get_ticks_usec()
+	_spawn_hud(true)
+	if trace:
+		print("[drive] load trace hud: %.1fms" % [
+				float(Time.get_ticks_usec() - hud_started) / 1000.0])
+	# 预热帧：_started 置真后先让 `_process` / 首帧渲染提交跑一帧（相机、音频、
+	# HUD 第一次更新与着色器/资源提交），再撤掉加载遮罩，避免"进得去"之后第一帧
+	# 才集中卡一下。`warm_up_vehicle` 已在生成车辆时完成，不占这一帧。
 	_started = true
+	_set_touch_visible(true)
+	_set_progress(0.995)
+	# 恢复 3D 并等一帧：这一帧在遮罩后面完成完整画面渲染（含首次资源/着色器提交），
+	# 再撤遮罩，避免“进得去”后第一帧才卡一下。
+	get_viewport().disable_3d = false
+	await get_tree().process_frame
+	if _load_cancelled or not is_inside_tree():
+		return
 	_set_progress(1.0)
 	_loading.visible = false
-	_cars_meta = metas
-	_spawn_hud(true)
+	if trace:
+		print("[drive] load trace end: since_session=%.1fms" % [
+				float(Time.get_ticks_usec() - session_started) / 1000.0])
 	_update_hint()
 	print("[drive] ready car=%s track=%s layout=%s vehicles=%d opponents=%d"
 			% [_car_name, _track_name, _track_layout, _world.vehicle_count(), _opponents.size()])
+
+
+## 当前扩展是否提供分帧车辆视觉 API（旧扩展退回同步 `spawn_vehicle*`）。
+func _world_supports_staged_vehicles() -> bool:
+	return _world != null and _world.has_method("spawn_vehicle_on_grid_staged") \
+			and _world.has_method("spawn_vehicle_staged") \
+			and _world.has_method("step_vehicle_visuals") \
+			and _world.has_method("vehicle_visuals_progress")
+
+
+## 逐帧完成所有车辆（玩家 + 对手）的视觉构建：每帧最多 8 ms 预算、每次 4 个 KN5
+## 节点；进度条从 0.62 推进到 0.97。取消时直接返回（场景即将销毁）。
+func _finish_vehicle_visuals() -> void:
+	var frame_budget_usec := _load_frame_budget_usec()
+	var base := 0.62 + 0.02 * float(_opponents.size())
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	var calls := 0
+	var max_step_usec := 0
+	while true:
+		if _load_cancelled or not is_inside_tree():
+			_load_cancelled = true
+			return
+		var frame_start := Time.get_ticks_usec()
+		var done := false
+		while not done:
+			var step_started := Time.get_ticks_usec()
+			done = _world.step_vehicle_visuals(TRACK_LOAD_STEP_TASKS)
+			var step_usec := Time.get_ticks_usec() - step_started
+			calls += 1
+			if step_usec > max_step_usec:
+				max_step_usec = step_usec
+			if _load_cancelled:
+				break
+			if Time.get_ticks_usec() - frame_start >= frame_budget_usec:
+				break
+		_set_progress(base + (0.97 - base) * float(_world.vehicle_visuals_progress()))
+		if _load_cancelled:
+			return
+		if done:
+			break
+		await get_tree().process_frame
+	if trace:
+		print("[drive] load trace vehicle steps: calls=%d max_step=%.1fms" % [
+				calls, float(max_step_usec) / 1000.0])
+
+
+## 加载赛道：物理与 AI 线先就绪，赛道视觉模型用 Rust 的分帧构建器逐帧补齐。
+## 旧版扩展没有分帧 API 时退回一次性 `load_track`（行为不变）。
+## 返回 `false` 只表示赛道确实加载失败；被取消时同时置 `_load_cancelled`。
+func _load_track_staged(path: String, layout: String) -> bool:
+	var trace := OS.get_environment("VETTURA_LOAD_TRACE") == "1"
+	if not _world.has_method("load_track_physics") \
+			or not _world.has_method("start_track_visual") \
+			or not _world.has_method("step_track_visual"):
+		return _world.load_track(path, layout)
+	# 第一步：解析 / Jolt 世界 / AI 线（仍然同步，但已是"可进入"的最小集）。
+	var physics_start := Time.get_ticks_usec()
+	if not _world.load_track_physics(path, layout):
+		return false
+	var physics_usec := Time.get_ticks_usec() - physics_start
+	if _load_cancelled:
+		return false
+	if not _world.start_track_visual():
+		return true
+	var visual_start := Time.get_ticks_usec()
+	var visual_calls := 0
+	var max_step_usec := 0
+	var frame_budget_usec := _load_frame_budget_usec()
+	while true:
+		if _load_cancelled or not is_inside_tree():
+			_world.cancel_track_visual()
+			_load_cancelled = true
+			return false
+		var frame_start := Time.get_ticks_usec()
+		var done := false
+		# 每帧最多花 TRACK_LOAD_FRAME_BUDGET_MSEC 推进视觉构建，然后让出主线程。
+		while not done:
+			var step_start := Time.get_ticks_usec()
+			done = _world.step_track_visual(TRACK_LOAD_STEP_TASKS)
+			var step_usec := Time.get_ticks_usec() - step_start
+			visual_calls += 1
+			if step_usec > max_step_usec:
+				max_step_usec = step_usec
+			if _load_cancelled:
+				break
+			if Time.get_ticks_usec() - frame_start >= frame_budget_usec:
+				break
+		_set_progress(0.06 + 0.39 * float(_world.track_visual_progress()))
+		if _load_cancelled:
+			_world.cancel_track_visual()
+			return false
+		if done:
+			break
+		await get_tree().process_frame
+	if trace:
+		print("[drive] load trace: physics=%.1fms visual=%.1fms steps=%d max_step=%.1fms" % [
+				float(physics_usec) / 1000.0,
+				float(Time.get_ticks_usec() - visual_start) / 1000.0,
+				visual_calls,
+				float(max_step_usec) / 1000.0])
+	return true
+
+
+## 取消进行中的分帧加载（加载页返回 / 场景退出时）：视觉容器的半成品立即撤掉。
+func _cancel_pending_load() -> void:
+	_load_cancelled = true
+	if _world != null and is_instance_valid(_world) \
+			and _world.has_method("cancel_track_visual"):
+		_world.cancel_track_visual()
 
 
 ## 创建/替换 HUD。`restart_countdown = false` 用于切换风格：不重置比赛节奏。
@@ -560,7 +812,8 @@ func _show_loading(text: String, progress: float) -> void:
 	_loading.visible = true
 	_loading_label.text = text
 	_loading_bar.value = clampf(progress, 0.0, 1.0) * 100.0
-	_loading_back_button.visible = false
+	# 加载中也能点「返回大厅」取消：分帧后主线程每帧都会让出，按钮能收到输入。
+	_loading_back_button.visible = true
 
 
 func _set_progress(value: float) -> void:
@@ -599,6 +852,40 @@ func _physics_process(delta: float) -> void:
 	_update_opponents()
 
 
+func _steer_view_strength() -> float:
+	return clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
+			0.0, 1.0)
+
+
+## 座舱内转向联动视角开启时由它独占相机；车后/前机盖不生效（仍可自由环视）。
+func _auto_apex_active() -> bool:
+	return _camera_mode == CAMERA_COCKPIT and _steer_view_strength() > 0.0
+
+
+## 转向联动视角的目标偏航（弧度）。纯函数，便于冒烟验证防抖曲线：
+## - 舵量中心 10% 死区完全不跟踪（抹掉体感倾斜/手部微抖）；
+## - 死区外用 smoothstep 柔化，小舵量只给很小的偏航，满舵才到最大角度；
+## - 朝弯心的方向沿用驾驶语义（`_steer` 正值 = 左）。
+static func steer_view_target(drive_signal: float, strength: float) -> float:
+	var gain := clampf(strength, 0.0, 1.0)
+	var magnitude := absf(drive_signal)
+	if gain <= 0.0 or magnitude <= STEER_VIEW_DEADZONE:
+		return 0.0
+	var normalized := clampf((magnitude - STEER_VIEW_DEADZONE) / (1.0 - STEER_VIEW_DEADZONE),
+			0.0, 1.0)
+	var shaped := normalized * normalized * (3.0 - 2.0 * normalized)
+	return signf(drive_signal) * shaped * STEER_VIEW_MAX_YAW * gain
+
+
+## 转向联动视角的一阶低通（建立 2/s、回中 3/s；带极小值归零，避免尾数长期漂）。
+static func steer_view_next(current: float, target: float, delta: float) -> float:
+	var rate := STEER_VIEW_BUILD_RATE if absf(target) > absf(current) else STEER_VIEW_RETURN_RATE
+	var next := lerpf(current, target, 1.0 - exp(-rate * maxf(delta, 0.0)))
+	if absf(next) < 0.001:
+		return 0.0
+	return next
+
+
 func _update_input(delta: float) -> void:
 	# 唯一输入出口：这里没有 `Input.*`。轴整形、多设备合并、换挡边沿都在
 	# `InputHub` → `vettura-controls`，场景只消费语义。
@@ -611,18 +898,26 @@ func _update_input(delta: float) -> void:
 	_steer = _steer_target if InputHub.steer_is_analog() \
 			else lerpf(_steer, _steer_target, 1.0 - exp(-STEER_DIGITAL_RATE * delta))
 
+	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
+			0.0, 1.0)
+	# 座舱 + 转向联动开启：由自动看弯心独占视角，手动/右摇杆/陀螺仪自由视角
+	# 一律不接收、旧偏移清空——绝不把两套偏航叠在一起。
+	var auto_apex := not blocked and _camera_mode == CAMERA_COCKPIT and steer_view > 0.0
 	var look_input := false
-	if not blocked:
+	if not blocked and not auto_apex:
 		var look: Vector2 = InputHub.look
 		if look.length() > 0.18:
 			_look_offset += look * delta * 1.8
 			look_input = true
-	if InputHub.look_delta.length_squared() > 1.0e-8:
+	if not auto_apex and InputHub.look_delta.length_squared() > 1.0e-8:
 		_look_offset += InputHub.look_delta
 		look_input = true
 
 	# 自动回中：陀螺仪停了/鼠标松了之后，视角平滑回到正前方。
-	if look_input:
+	if auto_apex:
+		_look_offset = Vector2.ZERO
+		_look_idle = 0.0
+	elif look_input:
 		_look_idle = 0.0
 	else:
 		_look_idle += delta
@@ -632,21 +927,15 @@ func _update_input(delta: float) -> void:
 
 	# 转向联动视角：满舵时看向弯心，只对座舱生效。车后机位绕车画圆，镜头不该自转，
 	# 再叠偏航就成了「一打方向镜头跟着甩」；前机盖/绕车也不加。强度 0 = 关。
-	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
-			0.0, 1.0)
 	var link_active := not blocked and steer_view > 0.0 \
 			and _camera_mode == CAMERA_COCKPIT
 	var target_yaw := 0.0
 	if link_active:
-		# 体感 `tilt` 与触屏/手柄/键盘 `_steer` 取绝对值大者（谁主导跟随谁，避免抵消）。
-		# `_steer` 正值 = 左、`tilt` 正值 = 右倾，体感支要取反才同向，否则「看弯心」会反着甩镜头。
-		var drive := _steer if absf(_steer) >= absf(GameInput.tilt) else -GameInput.tilt
-		target_yaw = clampf(drive, -1.0, 1.0) * STEER_VIEW_MAX_YAW * steer_view
-	var rate := STEER_VIEW_BUILD_RATE if absf(target_yaw) > absf(_steer_view_yaw) \
-			else STEER_VIEW_RETURN_RATE
-	_steer_view_yaw = lerpf(_steer_view_yaw, target_yaw, 1.0 - exp(-rate * delta))
-	if absf(_steer_view_yaw) < 0.0002:
-		_steer_view_yaw = 0.0
+		# 只用最终生效的 `_steer`（InputHub 已合并触屏/手柄/键盘/体感倾角，并过
+		# 了陀螺仪死区、灵敏度与响应速度平滑）。旧实现拿原始 `GameInput.tilt`
+		# 跟 `_steer` 比大小，体感时几乎总是切到未滤波的原始倾角 → 镜头高频抖。
+		target_yaw = steer_view_target(_steer, steer_view)
+	_steer_view_yaw = steer_view_next(_steer_view_yaw, target_yaw, delta)
 	_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 	_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 
@@ -676,24 +965,19 @@ func _update_opponents() -> void:
 		body.set_controls(input[0], input[1], input[2], false, false, abs_on, tc_on)
 
 
-## 引擎声是可选的：没编 `--features fmod`、车模没有 bank 时只警告，驾驶照常。
-func _setup_audio(car_path: String) -> void:
-	if not ClassDB.class_exists("FmodSystem"):
+## 引擎声是可选的：插件没加载、车模没有 bank 时只警告，驾驶照常。
+func _setup_audio(car_path: String, ac_car = null) -> void:
+	if not ClassDB.class_exists("FmodServer"):
 		return
-	_audio = FmodSystem.new()
+	_audio = FmodAudio.new()
 	add_child(_audio)
-	if not _audio.is_linked():
-		# 默认构建不带 FMOD SDK：静默跳过，不把 play 链路刷成错误。
-		_audio.queue_free()
-		_audio = null
-		return
 	if not _audio.start(96):
 		Log.race_warn("[drive] FMOD 未启动：%s" % _audio.last_error())
 		return
 	# 总线/master bank：内置资源在 user://mods/bundled/audio/，开发机上可能没有。
 	if not _audio.use_bundled_master_bank():
 		Log.race_warn("[drive] 没找到内置 common.bank，音频会退回默认落点")
-	if not _audio.load_car_path(car_path):
+	if not _audio.load_car_path(car_path, ac_car):
 		Log.race_warn("[drive] 车模声效加载失败：%s" % _audio.last_error())
 		return
 	# 限转触发要用断油转速（车辆 spec 里的值，不是拍的红线）。
@@ -749,8 +1033,6 @@ func _update_audio() -> void:
 	# 位姿一起给：`Event Cone Angle` / `Distance` 是 FMOD 用朝向算出来的内置参数。
 	_audio.set_spatial(_car.global_transform, _camera.global_transform, near_scale)
 	_audio.set_occlusion(_audio_occlusion())
-	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
-		_audio.step_audio()
 
 
 ## 相机与车之间被赛道/护栏挡住时压低直达声。
@@ -772,24 +1054,38 @@ func _sync_audio_view() -> void:
 	_audio.set_view(_camera_mode == CAMERA_COCKPIT)
 
 
-## 车后视角注视点：从机位指向车、再越过车 10 m（保持原取景：车偏下、前方留路面）。
-## 这条线必须是世界空间的「机位 → 车」而非车头朝向：`t * (0, 0.75, -10)` 取车头正前方，
-## 车一打方向注视点立刻甩过去、镜头瞬转（位置滞后、朝向刚性）。跟机位走则镜头朝向
-## 完全由「绕车画圆」的机位决定，只在「把车保持在画面里」的意义上转。
+## 车后视角的绕车公转机位（车局部→世界）：自由视角只改变机位绕车身的仰角/方位。
+## 先绕车局部右轴俯仰，再绕车局部竖轴偏航；机位到 `CHASE_PIVOT_LOCAL` 的距离恒定。
+static func _chase_orbit_position(t: Transform3D, look: Vector2) -> Vector3:
+	var yaw := -clampf(look.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
+	var pitch := -clampf(look.y, CHASE_MIN_PITCH, LOOK_PITCH_LIMIT)
+	var rotate := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
+	return t * (CHASE_PIVOT_LOCAL + rotate * (CHASE_CAMERA_LOCAL - CHASE_PIVOT_LOCAL))
+
+
+## 车后视角注视点：从**当前机位**指向车中心，再绕视线右轴抬起固定构图角。
+## 不用车头朝向，也不用固定世界点：机位滞后/绕车转时车中心始终落在画面同一位置，
+## 只有观察方向在变——这是「以车本身为轴」而不是「以车后机位为轴」的关键。
 func _chase_look_target(t: Transform3D) -> Vector3:
-	var aim := t * Vector3(0.0, 0.75, 0.0)
+	var aim := t * CHASE_PIVOT_LOCAL
 	var to_car := aim - _camera.global_position
-	to_car.y = 0.0
 	if to_car.length() < 0.5:
 		# 第一帧 / 切视角瞬间机位还没站好：直接看车，别用退化方向算注视点。
 		return aim
-	return aim + to_car.normalized() * 10.0
+	to_car = to_car.normalized()
+	var right := to_car.cross(Vector3.UP)
+	if right.length_squared() < 1.0e-6:
+		right = _camera.global_transform.basis.x
+	else:
+		right = right.normalized()
+	return _camera.global_position + to_car.rotated(right, CHASE_LOOK_LIFT) * 20.0
 
 
 func _update_camera(delta: float) -> void:
 	if _car == null:
 		return
 	var t := _car.global_transform
+	var auto_apex := _auto_apex_active()
 	var target_position := _camera.global_position
 	var look_target := t * Vector3(0.0, 0.8, -12.0)
 
@@ -803,10 +1099,12 @@ func _update_camera(delta: float) -> void:
 			look_target = t * Vector3(0.0, 0.68, -22.0)
 			_camera_snap = true
 		_:
-			# 车后视角：机位永远是车的局部坐标 (0,1.85,5.8)，位置走一阶滞后。
-			# 车的转向因此表现为"机位绕着车画圆"，而不是镜头跟着车头自转。
-			target_position = t * Vector3(0.0, 1.85, 5.8)
-			look_target = _chase_look_target(t)
+			# 车后视角：默认机位在车后 (0,1.85,5.8)，位置走一阶滞后；自由视角
+			# 把机位绕车身轴公转（不是相机原地自转），车仍在同一构图位置。
+			target_position = _chase_orbit_position(t, _look_offset)
+			# 注视点依赖更新后的机位（见下方），否则 snap/滞后时仍按旧机位算，
+			# 车会在画面里偏一下。
+			look_target = target_position
 
 	if _camera_snap:
 		_camera.global_position = target_position
@@ -814,13 +1112,18 @@ func _update_camera(delta: float) -> void:
 	else:
 		_camera.global_position = _camera.global_position.lerp(
 				target_position, 1.0 - exp(-9.0 * delta))
+	if _camera_mode == CAMERA_CHASE:
+		look_target = _chase_look_target(t)
 	_camera.look_at(look_target, Vector3.UP)
-	if _look_offset.length_squared() > 1.0e-6:
+	if _camera_mode != CAMERA_CHASE and not auto_apex \
+			and _look_offset.length_squared() > 1.0e-6:
+		# 座舱/前机盖：镜头本来就在车身里，自由视角是"头在原地转"，
+		# 轴心就是眼位；只有车后视角改成绕车公转（见 `_chase_orbit_position`）。
 		_camera.rotate_object_local(Vector3.UP, -_look_offset.x)
 		_camera.rotate_object_local(Vector3.RIGHT, -_look_offset.y)
 	# "看弯心"只给座舱视角：车后视角必须保持不自转（见 `_chase_look_target`），
 	# 再叠一层偏航就成了玩家说的"一打方向镜头就跟着甩"。
-	if _camera_mode == CAMERA_COCKPIT and absf(_steer_view_yaw) > 1.0e-6:
+	if auto_apex and absf(_steer_view_yaw) > 1.0e-6:
 		_camera.rotate_object_local(Vector3.UP, -_steer_view_yaw)
 
 	var fov := 70.0
@@ -879,9 +1182,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var motion := event as InputEventMouseMotion
 	if motion != null and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+		# 座舱 + 转向联动视角开启：自动看弯心独占视角，拖动不再叠加。
+		if _auto_apex_active():
+			get_viewport().set_input_as_handled()
+			return
 		_look_offset += Vector2(-motion.relative.x, -motion.relative.y) * 0.003
 		_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 		_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
+		# 鼠标拖动也算自由视角输入：不重置空闲计时的话，按住超过 0.4 s 后
+		# 自动回中会和拖动同时发力，表现为"越拖越回弹"。
+		_look_idle = 0.0
 		get_viewport().set_input_as_handled()
 
 
@@ -1011,6 +1321,7 @@ func _close_settings() -> void:
 
 
 func _return_to_lobby() -> void:
+	_cancel_pending_load()
 	if get_tree() != null:
 		get_tree().paused = false
 	get_tree().change_scene_to_file("res://game/lobby.tscn")

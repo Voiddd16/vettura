@@ -86,24 +86,38 @@ impl Default for SpeedModel {
     }
 }
 
-/// 在可用宽度内把线重排成曲率更小的一条。
-///
-/// 数据退化（点太少、宽度列缺失、所有点都没有横移空间、扫完几乎没动）时返回
-/// `None`，调用方保留原线。
-pub fn optimize(line: &AiSpline, config: &RacingLineConfig) -> Option<AiSpline> {
+/// 最小时间迭代的轮数：每轮用当前候选线的速度剖面对曲率权重做一次加权
+/// 最小曲率重解（快的地方更值钱），保留圈速模型下最快的一条。
+const MIN_TIME_PASSES: u32 = 6;
+
+/// 一条线在宽度走廊里的单变量参数化：每个点 `i` 沿水平法向 `left[i]` 偏移
+/// `delta[i]` 米，`lower/upper` 是车身边缘不越界的走廊。
+struct Corridor {
+    count: usize,
+    base: Vec<Vec3>,
+    left: Vec<Vec3>,
+    lower: Vec<f32>,
+    upper: Vec<f32>,
+}
+
+impl Corridor {
+    fn positions(&self, delta: &[f32]) -> Vec<Vec3> {
+        (0..self.count)
+            .map(|index| self.base[index] + self.left[index] * delta[index])
+            .collect()
+    }
+}
+
+fn build_corridor(line: &AiSpline, config: &RacingLineConfig) -> Option<Corridor> {
     let points = line.points();
     let extras = line.extras();
     let count = points.len();
     if count < 8 || extras.len() != count {
         return None;
     }
-
     let half_width = sane(config.car_half_width_m, 0.95, 0.0, 2.0);
     let margin = sane(config.edge_margin_m, 0.45, 0.0, 2.0);
     let inset = half_width + margin;
-    let smoothness = sane(config.smoothness, 0.02, 0.0, 5.0);
-    let pull = sane(config.pull_to_original, 0.0002, 0.0, 1.0);
-    let max_slope = sane(config.max_lateral_slope, 0.15, 0.02, 0.6);
 
     let mut left = Vec::with_capacity(count);
     let mut lower = Vec::with_capacity(count);
@@ -145,23 +159,21 @@ pub fn optimize(line: &AiSpline, config: &RacingLineConfig) -> Option<AiSpline> 
     if upper.iter().all(|room| *room <= 1.0e-4) && lower.iter().all(|room| *room >= -1.0e-4) {
         return None;
     }
-
     let base: Vec<Vec3> = points.iter().map(|point| point.position).collect();
-    let mut delta = vec![0.0f32; count];
-    // 曲率 ≡ 二阶差分 ÷ 段长²，所以权重按 1/ds⁴ 归一：点距差异很大的线
-    // （发夹弯 1 m 一点、直道 8 m 一点）不会被长段稀释。
-    let mut weight = Vec::with_capacity(count);
-    for index in 0..count {
-        let a = base[index];
-        let b = base[(index + 1) % count];
-        let spacing = (b.x - a.x).hypot(b.z - a.z).max(0.05);
-        weight.push(1.0 / spacing.powi(4));
-    }
-    let mean_weight = weight.iter().sum::<f32>() / count as f32;
-    for value in &mut weight {
-        *value /= mean_weight.max(1.0e-12);
-    }
+    Some(Corridor {
+        count,
+        base,
+        left,
+        lower,
+        upper,
+    })
+}
 
+/// 超松弛坐标下降：最小化 `Σ weight_i·|S_i|²`（`S_i` 为二阶差分）。
+fn solve_sweep(corridor: &Corridor, delta: &mut [f32], weight: &[f32], config: &RacingLineConfig) {
+    let count = corridor.count;
+    let smoothness = sane(config.smoothness, 0.02, 0.0, 5.0);
+    let pull = sane(config.pull_to_original, 0.0002, 0.0, 1.0);
     // 超松弛：纯 Gauss-Seidel 在几十点长的波上收敛很慢，1.7 的松弛因子把
     // 低频模态压下去，同时仍逐步满足边界钳制。
     const OVER_RELAXATION: f32 = 1.7;
@@ -173,58 +185,67 @@ pub fn optimize(line: &AiSpline, config: &RacingLineConfig) -> Option<AiSpline> 
             let after2 = (index + 2) % count;
             // 三个受 δ_i 影响的二阶差分：S_{i-1}、S_i、S_{i+1}。旧式只算 S_i，
             // 漏掉了相邻两点的依赖，因此并不真的在最小化曲率。
-            let c_before = base[before2] + left[before2] * delta[before2]
-                - (base[before] + left[before] * delta[before]) * 2.0
-                + base[index];
-            let c_mid = base[before] + left[before] * delta[before] - base[index] * 2.0
-                + base[after]
-                + left[after] * delta[after];
-            let c_after = base[index] - (base[after] + left[after] * delta[after]) * 2.0
-                + base[after2]
-                + left[after2] * delta[after2];
-            let axis = left[index];
+            let c_before = corridor.base[before2] + corridor.left[before2] * delta[before2]
+                - (corridor.base[before] + corridor.left[before] * delta[before]) * 2.0
+                + corridor.base[index];
+            let c_mid = corridor.base[before] + corridor.left[before] * delta[before]
+                - corridor.base[index] * 2.0
+                + corridor.base[after]
+                + corridor.left[after] * delta[after];
+            let c_after = corridor.base[index]
+                - (corridor.base[after] + corridor.left[after] * delta[after]) * 2.0
+                + corridor.base[after2]
+                + corridor.left[after2] * delta[after2];
+            let axis = corridor.left[index];
             let numerator = 2.0 * weight[index] * axis.dot(c_mid)
                 - weight[before] * axis.dot(c_before)
                 - weight[after] * axis.dot(c_after)
                 + smoothness * (delta[before] + delta[after]);
             let denominator =
                 4.0 * weight[index] + weight[before] + weight[after] + 2.0 * smoothness + pull;
-            let target = (numerator / denominator).clamp(lower[index], upper[index]);
+            let target =
+                (numerator / denominator).clamp(corridor.lower[index], corridor.upper[index]);
             delta[index] += OVER_RELAXATION * (target - delta[index]);
-            delta[index] = delta[index].clamp(lower[index], upper[index]);
+            delta[index] = delta[index].clamp(corridor.lower[index], corridor.upper[index]);
         }
     }
+}
 
-    // 逐点钳制会留下横向速度的突变：在 AC 的宽度噪声（尤其纽北那种窄点）
-    // 上，相邻点一个能横移 4 m、一个只能 0.2 m，解出来就是折线。先把斜率
-    // 限制在「车能开出来」的范围内（每米最多横移 `max_lateral_slope` 米），
-    // 再用 [¼,½,¼] 平滑把残差抹平，最后重新落回各自的走廊。
-    let mut positions: Vec<Vec3> = (0..count)
-        .map(|index| base[index] + left[index] * delta[index])
-        .collect();
+/// 扫完之后的收尾：限横向斜率、[¼,½,¼] 平滑、重新落回走廊。返回新位置。
+fn settle(corridor: &Corridor, delta: &mut [f32], max_slope: f32) -> Vec<Vec3> {
+    let positions = corridor.positions(delta);
     let distances = segment_lengths(&positions);
-    clamp_slope(&mut delta, &lower, &upper, &distances, max_slope);
-    smooth_delta(&mut delta, &lower, &upper, 3);
-    for index in 0..count {
-        positions[index] = base[index] + left[index] * delta[index];
-    }
+    clamp_slope(
+        delta,
+        &corridor.lower,
+        &corridor.upper,
+        &distances,
+        max_slope,
+    );
+    smooth_delta(delta, &corridor.lower, &corridor.upper, 3);
+    corridor.positions(delta)
+}
 
-    if delta.iter().all(|shift| shift.abs() < 1.0e-3) {
-        return None;
-    }
-
-    let shifted = positions;
+/// 按 `delta` 重建线（宽度、曲率、里程、速度提示全部重算）。
+fn rebuild(
+    line: &AiSpline,
+    corridor: &Corridor,
+    delta: &[f32],
+    config: &RacingLineConfig,
+) -> Option<AiSpline> {
+    let count = corridor.count;
+    let positions = corridor.positions(delta);
     let left_widths: Vec<f32> = (0..count)
-        .map(|index| (extras[index].side_left_m - delta[index]).max(0.0))
+        .map(|index| (line.extras()[index].side_left_m - delta[index]).max(0.0))
         .collect();
     let right_widths: Vec<f32> = (0..count)
-        .map(|index| (extras[index].side_right_m + delta[index]).max(0.0))
+        .map(|index| (line.extras()[index].side_right_m + delta[index]).max(0.0))
         .collect();
 
     // 先不带速度重建一次，读出新线的曲率，再按横向 g 写速度提示。
     let placeholder = vec![0.0f32; count];
     let provisional = line
-        .with_geometry(&shifted, &left_widths, &right_widths, &placeholder)
+        .with_geometry(&positions, &left_widths, &right_widths, &placeholder)
         .ok()?;
     let lateral_g = sane(config.lateral_g, 1.7, 0.1, 5.0);
     let top_speed = sane(config.top_speed_mps, 90.0, 5.0, 150.0);
@@ -233,8 +254,101 @@ pub fn optimize(line: &AiSpline, config: &RacingLineConfig) -> Option<AiSpline> 
         .iter()
         .map(|curvature| speed_limit(*curvature, lateral_g, top_speed))
         .collect();
-    line.with_geometry(&shifted, &left_widths, &right_widths, &speeds)
+    line.with_geometry(&positions, &left_widths, &right_widths, &speeds)
         .ok()
+}
+
+/// 在可用宽度内把线重排成曲率更小的一条。
+///
+/// 数据退化（点太少、宽度列缺失、所有点都没有横移空间、扫完几乎没动）时返回
+/// `None`，调用方保留原线。
+pub fn optimize(line: &AiSpline, config: &RacingLineConfig) -> Option<AiSpline> {
+    let corridor = build_corridor(line, config)?;
+    let count = corridor.count;
+    let max_slope = sane(config.max_lateral_slope, 0.15, 0.02, 0.6);
+    let mut delta = vec![0.0f32; count];
+    let weight = base_weights(&corridor);
+    solve_sweep(&corridor, &mut delta, &weight, config);
+    let _ = settle(&corridor, &mut delta, max_slope);
+    if delta.iter().all(|shift| shift.abs() < 1.0e-3) {
+        return None;
+    }
+    rebuild(line, &corridor, &delta, config)
+}
+
+/// 曲率权重：`1/ds⁴` 归一（曲率 ≡ 二阶差分 ÷ 段长²），点距差异很大的线
+/// （发夹弯 1 m 一点、直道 8 m 一点）不会被长段稀释。
+fn base_weights(corridor: &Corridor) -> Vec<f32> {
+    let count = corridor.count;
+    let mut weight = Vec::with_capacity(count);
+    for index in 0..count {
+        let a = corridor.base[index];
+        let b = corridor.base[(index + 1) % count];
+        let spacing = (b.x - a.x).hypot(b.z - a.z).max(0.05);
+        weight.push(1.0 / spacing.powi(4));
+    }
+    let mean = weight.iter().sum::<f32>() / count as f32;
+    for value in &mut weight {
+        *value /= mean.max(1.0e-12);
+    }
+    weight
+}
+
+/// 时间权重：`w_i = v_i / ds_i³`（等价于在 `Σ ds·v·κ²` 上最小化曲率）。
+///
+/// 为什么不是均匀权重：圈速 `t = Σ ds/v`，对曲率的敏感度 `∂t/∂κ ∝ ds·v`——
+/// 同一个曲率放在 70 m/s 的高速弯比放在 25 m/s 的回头弯贵得多。按速度加权
+/// 会把曲率从快的地方「搬」到慢的地方（直道更直、弯里多拐一点），这正是
+/// 最小曲率线和最小时间线的主要差别。
+fn time_weights(line: &AiSpline, corridor: &Corridor, model: &SpeedModel) -> Vec<f32> {
+    let Some((distances, speeds)) = speed_profile(line, model) else {
+        return base_weights(corridor);
+    };
+    let count = corridor.count;
+    if distances.len() != count || speeds.len() != count {
+        return base_weights(corridor);
+    }
+    let mut weight: Vec<f32> = (0..count)
+        .map(|index| {
+            let ds = distances[index].max(0.05);
+            speeds[index].max(1.0) / (ds * ds * ds)
+        })
+        .collect();
+    let mean = weight.iter().sum::<f32>() / count as f32;
+    for value in &mut weight {
+        *value /= mean.max(1.0e-12);
+    }
+    weight
+}
+
+/// 最小时间线：从最小曲率解出发，迭代「按当前线速度剖面加权 → 重解最小曲率」。
+///
+/// 每一轮都从上一轮的 `delta` 热启动，只保留简化圈速模型下最快的一条。
+/// 权重只依赖车/线/物理量（速度来自 `SpeedModel`），不看赛道名。
+pub fn optimize_min_time(
+    line: &AiSpline,
+    config: &RacingLineConfig,
+    model: &SpeedModel,
+) -> Option<AiSpline> {
+    let corridor = build_corridor(line, config)?;
+    let count = corridor.count;
+    let max_slope = sane(config.max_lateral_slope, 0.15, 0.02, 0.6);
+    let mut delta = vec![0.0f32; count];
+    let mut weight = base_weights(&corridor);
+    let mut best: Option<(AiSpline, f32)> = None;
+    for _ in 0..MIN_TIME_PASSES {
+        solve_sweep(&corridor, &mut delta, &weight, config);
+        let _ = settle(&corridor, &mut delta, max_slope);
+        let Some(candidate) = rebuild(line, &corridor, &delta, config) else {
+            break;
+        };
+        let lap = estimate_lap_time(&candidate, model);
+        if lap.is_finite() && best.as_ref().is_none_or(|(_, best_lap)| lap < *best_lap) {
+            best = Some((candidate.clone(), lap));
+        }
+        weight = time_weights(&candidate, &corridor, model);
+    }
+    best.map(|(candidate, _)| candidate)
 }
 
 /// 优化这条线，但只有简化模型估计的圈速更快时才返回新线。
@@ -246,28 +360,31 @@ pub fn optimize_if_faster(
     config: &RacingLineConfig,
     model: &SpeedModel,
 ) -> Option<AiSpline> {
-    let optimized = optimize(line, config)?;
     let before = estimate_lap_time(line, model);
+    if !before.is_finite() {
+        return None;
+    }
+    let optimized = optimize_min_time(line, config, model)?;
     let after = estimate_lap_time(&optimized, model);
-    if before.is_finite() && after.is_finite() && after < before * 0.999 {
+    if after.is_finite() && after < before * 0.999 {
         Some(optimized)
     } else {
         None
     }
 }
 
-/// 简化圈速：逐点 `v = √(a_lat/|κ|)`，再做两遍反向刹车传播和两遍正向加速
-/// 传播（环线绕两圈，保证首尾一致）。
-pub fn estimate_lap_time(line: &AiSpline, model: &SpeedModel) -> f32 {
+/// 简化速度剖面：逐点 `v = √(a_lat/|κ|)`，再做两遍反向刹车传播和两遍正向
+/// 加速传播（环线绕两圈，保证首尾一致）。返回（相邻点距离，各点速度）。
+fn speed_profile(line: &AiSpline, model: &SpeedModel) -> Option<(Vec<f32>, Vec<f32>)> {
     let points = line.points();
     let curvature = line.point_curvature();
     let count = points.len();
     if count < 4 || curvature.len() != count {
-        return f32::INFINITY;
+        return None;
     }
     let lap_length = line.lap_length_m();
     if !lap_length.is_finite() || lap_length < 1.0 {
-        return f32::INFINITY;
+        return None;
     }
 
     let mut distances = Vec::with_capacity(count);
@@ -310,7 +427,16 @@ pub fn estimate_lap_time(line: &AiSpline, model: &SpeedModel) -> f32 {
             speed[index] = speed[index].min(allowed);
         }
     }
+    Some((distances, speed))
+}
 
+/// 简化圈速：逐点 `v = √(a_lat/|κ|)`，再做两遍反向刹车传播和两遍正向加速
+/// 传播（环线绕两圈，保证首尾一致）。
+pub fn estimate_lap_time(line: &AiSpline, model: &SpeedModel) -> f32 {
+    let Some((distances, speed)) = speed_profile(line, model) else {
+        return f32::INFINITY;
+    };
+    let count = distances.len();
     let time: f32 = (0..count)
         .map(|index| distances[index] / speed[index].max(0.5))
         .sum();

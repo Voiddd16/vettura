@@ -2,8 +2,8 @@
 name = "vettura-race-control"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.94"
-license = "MIT OR Apache-2.0"
+rust-version = "1.101"
+license-file = "../LICENSE"
 authors = ["Vettura contributors"]
 publish = false
 description = "Portable race control for Vettura: ruleset-driven steward decisions shared by the Godot client and the future server"

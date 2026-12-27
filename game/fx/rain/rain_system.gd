@@ -950,14 +950,14 @@ func _apply_viewport_quality(tier: int) -> void:
 			cap = 0.92 if low_end else 1.0
 
 	if RenderTier.is_mobile():
-		# 中高端 2x MSAA（草的 alpha-to-coverage 边缘只认 MSAA），低端只留
-		# FXAA。MSAA 之后再叠 FXAA 是白花钱，还会把车缝磨糊。
+		# 中高端 2x MSAA + FXAA（草/几何边靠 MSAA，车漆高光与细密护栏的
+		# 采样闪烁靠 FXAA 补）；低端只留 FXAA。
 		if low_end:
 			viewport.msaa_3d = Viewport.MSAA_DISABLED
 			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		else:
 			viewport.msaa_3d = Viewport.MSAA_2X
-			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+			viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		var pipeline := get_node_or_null("/root/DisplayPipeline")
 		if pipeline != null and pipeline.has_method("set_scale_cap"):
 			pipeline.call("set_scale_cap", cap)
@@ -1217,9 +1217,10 @@ func _update_atmosphere() -> void:
 	else:
 		# Mobile / Compatibility 不支持体积雾：显式关掉，避免引擎告警。
 		_environment.volumetric_fog_enabled = false
-	_environment.adjustment_enabled = true
-	_environment.adjustment_contrast = lerpf(1.0, 0.88, rain)
-	_environment.adjustment_saturation = lerpf(1.0, 0.82, rain)
+	# 雨天的基准对比度/饱和度交给 RenderFX 合成用户设置（亮度/对比度/饱和度）。
+	RenderFX.apply_environment_adjustment(
+			_environment, 1.0,
+			lerpf(1.0, 0.88, rain), lerpf(1.0, 0.82, rain))
 
 
 func _update_refraction_overlay() -> void:

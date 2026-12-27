@@ -232,3 +232,26 @@ mods/
 - `scripts/prepare_fmod_addon.py`：从官方 FMOD 2.03.16 SDK 生成并安装桌面三平台的 `addons/fmod`（生成目录不入库）
 
 用法见 [`scripts/README.md`](scripts/README.md)。
+
+## 许可证
+
+除非另有说明，本仓库的代码与文档以 **MIT + NO CLAUDE License（MITNC-1.0）** 发布，
+全文见 [`LICENSE`](LICENSE)：
+
+- 对不属于 **Excluded Party** 的个人与组织，条款等同 MIT：可自由使用、复制、修改、合并、
+  发布、分发、再许可和出售，商用也允许；
+- 对 **Anthropic, PBC 及其关联方**、为其行事的员工/代理，以及由其拥有、运营或控制的
+  爬虫、训练管线、模型与产品服务（明确包括 Claude、Claude Code、ClaudeBot 等），
+  **不授予任何版权、专利或其他许可**，并明确保留所有权利、Opt-out 文本与数据挖掘；
+- **许可传递**：副本或派生作品必须保留版权声明、许可声明和第 2 节（NO CLAUDE
+  EXCLUSION）；不得向 Excluded Party 再许可、转让或出售，这类再许可自始无效。
+
+这是 **source-available（源码可得）许可，不是 OSI 认定的开源许可**——OSI 开源定义
+禁止歧视特定个人或团体，所以 GitHub 会把它标为 `Other`。第三方组件（如
+`addons/godot_mcp`）、Barlow 字体、FMOD 专有组件以及本地 `mods/` / `bundled/`
+资源不在本许可范围内，详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+各 Rust crate 的 `Cargo.toml` 用 `license-file` 指向根 `LICENSE`。除非明确说明，
+你提交的贡献按同一许可授权。许可正文取自
+[`the-shop/mitnc`](https://github.com/the-shop/mitnc) 的 MITNC-1.0（v1.0 冻结文本），
+仅将版权人替换为 `Vettura contributors`。

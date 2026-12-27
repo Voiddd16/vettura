@@ -1,29 +1,30 @@
 extends Node3D
-## `FmodSystem` 的最小冒烟：启动 FMOD Studio，加载 `common.bank` + 真实车模 bank，
-## 确认事件能查到、常驻实例能起播、一次性事件能触发。
+## `FmodAudio`（fmod-gdextension）的最小冒烟：加载 `common.bank` + 真实车模 bank，
+## 确认事件能查到、常驻实例能起播、一次性事件能触发；`peak_db()` 读 Godot Master
+## 总线峰值（FMOD 输出经 Godot Audio Bus + On Demand 进入 Godot 混音）。
 ##
-## 用法（macOS，需先 `cargo build --manifest-path ext/audio/Cargo.toml --features fmod`）：
+## 用法（需先把 `addons/fmod` 的本地库放好，项目里已随仓库提供各平台库）：
 ##
 ##     /Applications/Godot.app/Contents/MacOS/Godot --headless --path .. \
 ##         res://probes/fmod_probe.tscn
 ##
 ## 期望输出：
-##     [fmod] start= true
-##     [fmod] car= ... bank= <.bank 绝对路径>
-##     [fmod] summary= studio: 17 事件（8 常驻）
-##     [fmod] peak= -3.4 dBFS
+##     [fmod] soundbank=<...>.bank
+##     [fmod] loaded car=<car_id>
+##     [fmod] summary= studio: 19 事件（8 常驻）
+##     [fmod] peak= -9.x dBFS
 ##     [fmod] PASS
 ##
-## 没有 SDK 或 bank 不兼容时返回非 0，用来把"环境问题"和"代码问题"分开。
+## 插件库缺失或 bank 不兼容时返回非 0，用来把"环境问题"和"代码问题"分开。
 
 ## 默认用仓库里自带 bank 的保时捷；`FMOD_PROBE_CAR` 可覆盖成任意车模目录。
 const CAR_DIR_DEFAULT := "res://mods/trr_porsche_992_gt3r"
 
-var _audio: FmodSystem
+var _audio: FmodAudio
 var _ok := true
 
 func _ready() -> void:
-	_audio = FmodSystem.new()
+	_audio = FmodAudio.new()
 	add_child(_audio)
 
 	if not _audio.start(96):
@@ -34,6 +35,12 @@ func _ready() -> void:
 		print("[fmod] 没找到内置 common.bank，用默认落点")
 
 	var car_dir := CAR_DIR_DEFAULT
+	if not DirAccess.dir_exists_absolute(car_dir):
+		for candidate in ["res://bundled/cars/trr_porsche_992_gt3r",
+				"user://mods/bundled/cars/trr_porsche_992_gt3r"]:
+			if DirAccess.dir_exists_absolute(candidate):
+				car_dir = candidate
+				break
 	var override := OS.get_environment("FMOD_PROBE_CAR")
 	if not override.is_empty():
 		car_dir = override
@@ -46,7 +53,7 @@ func _ready() -> void:
 	print("[fmod] soundbank=", car.soundbank_path())
 	print("[fmod] has_sound=", car.has_sound())
 
-	if not _audio.load_car_path(car.car_root()):
+	if not _audio.load_car_path(car.car_root(), car):
 		_fail("load_car failed: " + _audio.last_error())
 		_finish()
 		return
