@@ -12,13 +12,33 @@ const CAMERA_CHASE := 0
 const CAMERA_COCKPIT := 1
 const CAMERA_HOOD := 2
 
-const LOOK_YAW_LIMIT := 1.15
-const LOOK_PITCH_LIMIT := 0.55
+## 自由视角的安全角度：车后公转半径 ~5.9 m，±0.35 rad（约 ±20°）偏航时横向偏移
+## ≤ ~2.0 m、机位仍在车后；上方 +0.30 rad 最高约 3.5 m（不碰龙门架/看台），
+## 下方最低见 `CHASE_MIN_PITCH`。放宽会直接把机位甩进赛道护栏/其他车（穿模）。
+const LOOK_YAW_LIMIT := 0.35
+const LOOK_PITCH_LIMIT := 0.30
+## 车后自由视角的绕车公转轴心（车局部空间）：车身高约 0.75 m 处，即镜头注视的车中心。
+## 鼠标/右摇杆/陀螺仪的 `_look_offset` 会改变机位绕这个轴的角度，而不是让相机在
+## 车后 5.8 m 的机位原地自转（那样轴心是"车后"，车会甩出画面）。
+const CHASE_PIVOT_LOCAL := Vector3(0.0, 0.75, 0.0)
+## 默认车后机位（车局部空间）：公转半径/基准高度都由它推出；无自由视角时与此完全一致。
+const CHASE_CAMERA_LOCAL := Vector3(0.0, 1.85, 5.8)
+## 车后构图抬角：默认视线从「机位→车中心」再绕相机右轴向上抬 6.76°
+## （atan(1.1/5.8) − atan(1.1/15.8)），保持旧取景——车偏画面下方、前方留路面。
+## 注视方向始终由「当前机位 → 车中心」算，机位滞后或绕车转动时车不会跑出画面。
+const CHASE_LOOK_LIFT := 0.117921
+## 向下俯瞰的最低有效俯仰（弧度）：再低机位会压到车身下方甚至钻进赛道；
+## -0.12 rad 时机位离车原点地面约 1.15 m（默认机位高 1.85 m、轴心 0.75 m）。
+const CHASE_MIN_PITCH := -0.12
 ## 转向联动视角（Phase 14 的"看弯心"）：满舵时相机额外偏这么多弧度（约 22°），
-## 只对车后/驾驶位生效；强度可调，0 = 关。建立慢、回中快，避免打方向瞬间甩镜头。
+## 只对座舱生效；强度可调，0 = 关。开启后座舱内由它接管视角，与手动/体感自由视角
+## 互斥（配置层由 `GameSettings._enforce_look_exclusivity` 保证，这里运行时再兜底）。
+## 防抖：转向输入的 10% 中心死区内不跟踪、外圈 smoothstep 柔化，再经一阶低通；
+## 慢建立、慢回中，避免手机重力传感器的微抖把镜头晃成高频小摆。
 const STEER_VIEW_MAX_YAW := 0.38
-const STEER_VIEW_BUILD_RATE := 3.0
-const STEER_VIEW_RETURN_RATE := 6.0
+const STEER_VIEW_DEADZONE := 0.10
+const STEER_VIEW_BUILD_RATE := 2.0
+const STEER_VIEW_RETURN_RATE := 3.0
 ## 数字输入（键盘、十字键）转向斜坡速率（1/s）。模拟量（摇杆/滑杆/体感）不走此路——
 ## 本身连续，再低通就是玩家说的「转向有延迟」。22 ≈ 45 ms 时间常数，抹平 0/1 跳变又不钝。
 const STEER_DIGITAL_RATE := 22.0
@@ -832,6 +852,40 @@ func _physics_process(delta: float) -> void:
 	_update_opponents()
 
 
+func _steer_view_strength() -> float:
+	return clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
+			0.0, 1.0)
+
+
+## 座舱内转向联动视角开启时由它独占相机；车后/前机盖不生效（仍可自由环视）。
+func _auto_apex_active() -> bool:
+	return _camera_mode == CAMERA_COCKPIT and _steer_view_strength() > 0.0
+
+
+## 转向联动视角的目标偏航（弧度）。纯函数，便于冒烟验证防抖曲线：
+## - 舵量中心 10% 死区完全不跟踪（抹掉体感倾斜/手部微抖）；
+## - 死区外用 smoothstep 柔化，小舵量只给很小的偏航，满舵才到最大角度；
+## - 朝弯心的方向沿用驾驶语义（`_steer` 正值 = 左）。
+static func steer_view_target(drive_signal: float, strength: float) -> float:
+	var gain := clampf(strength, 0.0, 1.0)
+	var magnitude := absf(drive_signal)
+	if gain <= 0.0 or magnitude <= STEER_VIEW_DEADZONE:
+		return 0.0
+	var normalized := clampf((magnitude - STEER_VIEW_DEADZONE) / (1.0 - STEER_VIEW_DEADZONE),
+			0.0, 1.0)
+	var shaped := normalized * normalized * (3.0 - 2.0 * normalized)
+	return signf(drive_signal) * shaped * STEER_VIEW_MAX_YAW * gain
+
+
+## 转向联动视角的一阶低通（建立 2/s、回中 3/s；带极小值归零，避免尾数长期漂）。
+static func steer_view_next(current: float, target: float, delta: float) -> float:
+	var rate := STEER_VIEW_BUILD_RATE if absf(target) > absf(current) else STEER_VIEW_RETURN_RATE
+	var next := lerpf(current, target, 1.0 - exp(-rate * maxf(delta, 0.0)))
+	if absf(next) < 0.001:
+		return 0.0
+	return next
+
+
 func _update_input(delta: float) -> void:
 	# 唯一输入出口：这里没有 `Input.*`。轴整形、多设备合并、换挡边沿都在
 	# `InputHub` → `vettura-controls`，场景只消费语义。
@@ -844,18 +898,26 @@ func _update_input(delta: float) -> void:
 	_steer = _steer_target if InputHub.steer_is_analog() \
 			else lerpf(_steer, _steer_target, 1.0 - exp(-STEER_DIGITAL_RATE * delta))
 
+	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
+			0.0, 1.0)
+	# 座舱 + 转向联动开启：由自动看弯心独占视角，手动/右摇杆/陀螺仪自由视角
+	# 一律不接收、旧偏移清空——绝不把两套偏航叠在一起。
+	var auto_apex := not blocked and _camera_mode == CAMERA_COCKPIT and steer_view > 0.0
 	var look_input := false
-	if not blocked:
+	if not blocked and not auto_apex:
 		var look: Vector2 = InputHub.look
 		if look.length() > 0.18:
 			_look_offset += look * delta * 1.8
 			look_input = true
-	if InputHub.look_delta.length_squared() > 1.0e-8:
+	if not auto_apex and InputHub.look_delta.length_squared() > 1.0e-8:
 		_look_offset += InputHub.look_delta
 		look_input = true
 
 	# 自动回中：陀螺仪停了/鼠标松了之后，视角平滑回到正前方。
-	if look_input:
+	if auto_apex:
+		_look_offset = Vector2.ZERO
+		_look_idle = 0.0
+	elif look_input:
 		_look_idle = 0.0
 	else:
 		_look_idle += delta
@@ -865,21 +927,15 @@ func _update_input(delta: float) -> void:
 
 	# 转向联动视角：满舵时看向弯心，只对座舱生效。车后机位绕车画圆，镜头不该自转，
 	# 再叠偏航就成了「一打方向镜头跟着甩」；前机盖/绕车也不加。强度 0 = 关。
-	var steer_view := clampf(float(GameSettings.get_value("input", "steer_view_strength", 0.5)),
-			0.0, 1.0)
 	var link_active := not blocked and steer_view > 0.0 \
 			and _camera_mode == CAMERA_COCKPIT
 	var target_yaw := 0.0
 	if link_active:
-		# 体感 `tilt` 与触屏/手柄/键盘 `_steer` 取绝对值大者（谁主导跟随谁，避免抵消）。
-		# `_steer` 正值 = 左、`tilt` 正值 = 右倾，体感支要取反才同向，否则「看弯心」会反着甩镜头。
-		var drive := _steer if absf(_steer) >= absf(GameInput.tilt) else -GameInput.tilt
-		target_yaw = clampf(drive, -1.0, 1.0) * STEER_VIEW_MAX_YAW * steer_view
-	var rate := STEER_VIEW_BUILD_RATE if absf(target_yaw) > absf(_steer_view_yaw) \
-			else STEER_VIEW_RETURN_RATE
-	_steer_view_yaw = lerpf(_steer_view_yaw, target_yaw, 1.0 - exp(-rate * delta))
-	if absf(_steer_view_yaw) < 0.0002:
-		_steer_view_yaw = 0.0
+		# 只用最终生效的 `_steer`（InputHub 已合并触屏/手柄/键盘/体感倾角，并过
+		# 了陀螺仪死区、灵敏度与响应速度平滑）。旧实现拿原始 `GameInput.tilt`
+		# 跟 `_steer` 比大小，体感时几乎总是切到未滤波的原始倾角 → 镜头高频抖。
+		target_yaw = steer_view_target(_steer, steer_view)
+	_steer_view_yaw = steer_view_next(_steer_view_yaw, target_yaw, delta)
 	_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 	_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
 
@@ -1005,24 +1061,38 @@ func _sync_audio_view() -> void:
 	_audio.set_view(_camera_mode == CAMERA_COCKPIT)
 
 
-## 车后视角注视点：从机位指向车、再越过车 10 m（保持原取景：车偏下、前方留路面）。
-## 这条线必须是世界空间的「机位 → 车」而非车头朝向：`t * (0, 0.75, -10)` 取车头正前方，
-## 车一打方向注视点立刻甩过去、镜头瞬转（位置滞后、朝向刚性）。跟机位走则镜头朝向
-## 完全由「绕车画圆」的机位决定，只在「把车保持在画面里」的意义上转。
+## 车后视角的绕车公转机位（车局部→世界）：自由视角只改变机位绕车身的仰角/方位。
+## 先绕车局部右轴俯仰，再绕车局部竖轴偏航；机位到 `CHASE_PIVOT_LOCAL` 的距离恒定。
+static func _chase_orbit_position(t: Transform3D, look: Vector2) -> Vector3:
+	var yaw := -clampf(look.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
+	var pitch := -clampf(look.y, CHASE_MIN_PITCH, LOOK_PITCH_LIMIT)
+	var rotate := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
+	return t * (CHASE_PIVOT_LOCAL + rotate * (CHASE_CAMERA_LOCAL - CHASE_PIVOT_LOCAL))
+
+
+## 车后视角注视点：从**当前机位**指向车中心，再绕视线右轴抬起固定构图角。
+## 不用车头朝向，也不用固定世界点：机位滞后/绕车转时车中心始终落在画面同一位置，
+## 只有观察方向在变——这是「以车本身为轴」而不是「以车后机位为轴」的关键。
 func _chase_look_target(t: Transform3D) -> Vector3:
-	var aim := t * Vector3(0.0, 0.75, 0.0)
+	var aim := t * CHASE_PIVOT_LOCAL
 	var to_car := aim - _camera.global_position
-	to_car.y = 0.0
 	if to_car.length() < 0.5:
 		# 第一帧 / 切视角瞬间机位还没站好：直接看车，别用退化方向算注视点。
 		return aim
-	return aim + to_car.normalized() * 10.0
+	to_car = to_car.normalized()
+	var right := to_car.cross(Vector3.UP)
+	if right.length_squared() < 1.0e-6:
+		right = _camera.global_transform.basis.x
+	else:
+		right = right.normalized()
+	return _camera.global_position + to_car.rotated(right, CHASE_LOOK_LIFT) * 20.0
 
 
 func _update_camera(delta: float) -> void:
 	if _car == null:
 		return
 	var t := _car.global_transform
+	var auto_apex := _auto_apex_active()
 	var target_position := _camera.global_position
 	var look_target := t * Vector3(0.0, 0.8, -12.0)
 
@@ -1036,10 +1106,12 @@ func _update_camera(delta: float) -> void:
 			look_target = t * Vector3(0.0, 0.68, -22.0)
 			_camera_snap = true
 		_:
-			# 车后视角：机位永远是车的局部坐标 (0,1.85,5.8)，位置走一阶滞后。
-			# 车的转向因此表现为"机位绕着车画圆"，而不是镜头跟着车头自转。
-			target_position = t * Vector3(0.0, 1.85, 5.8)
-			look_target = _chase_look_target(t)
+			# 车后视角：默认机位在车后 (0,1.85,5.8)，位置走一阶滞后；自由视角
+			# 把机位绕车身轴公转（不是相机原地自转），车仍在同一构图位置。
+			target_position = _chase_orbit_position(t, _look_offset)
+			# 注视点依赖更新后的机位（见下方），否则 snap/滞后时仍按旧机位算，
+			# 车会在画面里偏一下。
+			look_target = target_position
 
 	if _camera_snap:
 		_camera.global_position = target_position
@@ -1047,13 +1119,18 @@ func _update_camera(delta: float) -> void:
 	else:
 		_camera.global_position = _camera.global_position.lerp(
 				target_position, 1.0 - exp(-9.0 * delta))
+	if _camera_mode == CAMERA_CHASE:
+		look_target = _chase_look_target(t)
 	_camera.look_at(look_target, Vector3.UP)
-	if _look_offset.length_squared() > 1.0e-6:
+	if _camera_mode != CAMERA_CHASE and not auto_apex \
+			and _look_offset.length_squared() > 1.0e-6:
+		# 座舱/前机盖：镜头本来就在车身里，自由视角是"头在原地转"，
+		# 轴心就是眼位；只有车后视角改成绕车公转（见 `_chase_orbit_position`）。
 		_camera.rotate_object_local(Vector3.UP, -_look_offset.x)
 		_camera.rotate_object_local(Vector3.RIGHT, -_look_offset.y)
 	# "看弯心"只给座舱视角：车后视角必须保持不自转（见 `_chase_look_target`），
 	# 再叠一层偏航就成了玩家说的"一打方向镜头就跟着甩"。
-	if _camera_mode == CAMERA_COCKPIT and absf(_steer_view_yaw) > 1.0e-6:
+	if auto_apex and absf(_steer_view_yaw) > 1.0e-6:
 		_camera.rotate_object_local(Vector3.UP, -_steer_view_yaw)
 
 	var fov := 70.0
@@ -1112,9 +1189,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var motion := event as InputEventMouseMotion
 	if motion != null and (motion.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+		# 座舱 + 转向联动视角开启：自动看弯心独占视角，拖动不再叠加。
+		if _auto_apex_active():
+			get_viewport().set_input_as_handled()
+			return
 		_look_offset += Vector2(-motion.relative.x, -motion.relative.y) * 0.003
 		_look_offset.x = clampf(_look_offset.x, -LOOK_YAW_LIMIT, LOOK_YAW_LIMIT)
 		_look_offset.y = clampf(_look_offset.y, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT)
+		# 鼠标拖动也算自由视角输入：不重置空闲计时的话，按住超过 0.4 s 后
+		# 自动回中会和拖动同时发力，表现为"越拖越回弹"。
+		_look_idle = 0.0
 		get_viewport().set_input_as_handled()
 
 
@@ -1244,6 +1328,7 @@ func _close_settings() -> void:
 
 
 func _return_to_lobby() -> void:
+	_cancel_pending_load()
 	if get_tree() != null:
 		get_tree().paused = false
 	get_tree().change_scene_to_file("res://game/lobby.tscn")

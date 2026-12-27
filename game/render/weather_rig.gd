@@ -767,9 +767,10 @@ func _apply_wetness(w: float, force: bool) -> void:
 	environment.glow_hdr_scale = lerpf(2.0, 3.0, w)
 	environment.glow_hdr_luminance_cap = lerpf(8.0, 14.0, w)
 	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
-	environment.adjustment_enabled = true
-	environment.adjustment_contrast = _f("contrast", w)
-	environment.adjustment_saturation = _f("saturation", w)
+	# 天气只提供基准对比度/饱和度，用户在设置里调的亮度/对比度/饱和度由
+	# RenderFX 叠在外层并负责即时刷新。
+	RenderFX.apply_environment_adjustment(
+			environment, 1.0, _f("contrast", w), _f("saturation", w))
 	if _probe != null:
 		_probe.intensity = 1.0 if _forward_plus else lerpf(1.0, 0.18, smoothstep(0.10, 0.80, w))
 	_apply_sky(w)

@@ -60,9 +60,23 @@ var _performance := false
 var _temporal_upscaler := false
 var _upscaler_checked := false
 
+## 画面色彩（设置 → 画面）：用户可调的 3D 画面亮度/对比度/饱和度倍率。
+## 写进 Environment.adjustment_*（引擎内置 tonemap 后色彩校正，Mobile/Forward+ 同样生效），
+## 只影响 3D 场景，不把 HUD/菜单文字一起洗白或调暗。
+const COLOR_KEYS := ["brightness", "contrast", "saturation"]
+const COLOR_BASE_META := "vettura_color_base"
+const COLOR_LIMITS := {
+	"brightness": Vector2(0.5, 2.0),
+	"contrast": Vector2(0.7, 1.5),
+	"saturation": Vector2(0.0, 2.0),
+}
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# 色彩设置在 headless（冒烟）下也要生效；与后处理层/移动端廉价档无关。
+	if not GameSettings.changed.is_connected(_on_color_setting_changed):
+		GameSettings.changed.connect(_on_color_setting_changed)
 	if DisplayServer.get_name() == "headless":
 		return
 	_is_mobile = OS.get_name() == "Android" or OS.get_name() == "iOS" \
@@ -73,6 +87,64 @@ func _ready() -> void:
 	_build()
 	_apply_preset(_preset)
 	set_process(true)
+
+
+func _on_color_setting_changed(section: String, key: String, _value: Variant) -> void:
+	if section == "video" and key in COLOR_KEYS:
+		_refresh_color_adjustments()
+
+
+## 读取一个色彩倍率（已按 UI 范围夹紧）。缺省值 1.0 = 保持原画面。
+func color_setting(key: String) -> float:
+	var limits: Vector2 = COLOR_LIMITS.get(key, Vector2(0.5, 2.0))
+	return clampf(float(GameSettings.get_value("video", key, 1.0)), limits.x, limits.y)
+
+
+## Environment 自身的基准色彩系数（天气/雨/模组 EXTRA_FX 写入，不含用户倍率）。
+func environment_base_adjustment(environment: Environment) -> Vector3:
+	if environment == null or not environment.has_meta(COLOR_BASE_META):
+		return Vector3.ONE
+	return environment.get_meta(COLOR_BASE_META) as Vector3
+
+
+## 把一个 Environment 的基准色彩系数交给 RenderFX 合成用户倍率并写入。
+## 天气/雨/ExtraFX 各自只提供“天气/模组基准”，用户的亮度/对比度/饱和度始终叠在最外层。
+func apply_environment_adjustment(
+		environment: Environment,
+		base_brightness: float = 1.0,
+		base_contrast: float = 1.0,
+		base_saturation: float = 1.0) -> void:
+	if environment == null:
+		return
+	environment.set_meta(COLOR_BASE_META, Vector3(
+			base_brightness, base_contrast, base_saturation))
+	_write_color_adjustment(environment)
+
+
+func _write_color_adjustment(environment: Environment) -> void:
+	var base: Vector3 = environment_base_adjustment(environment)
+	environment.adjustment_enabled = true
+	environment.adjustment_brightness = clampf(
+			base.x * color_setting("brightness"), 0.0, 8.0)
+	environment.adjustment_contrast = clampf(
+			base.y * color_setting("contrast"), 0.1, 8.0)
+	environment.adjustment_saturation = clampf(
+			base.z * color_setting("saturation"), 0.0, 8.0)
+
+
+## 设置变化时立即刷新当前场景的所有 Environment（含 WeatherRig 的克隆）。
+func _refresh_color_adjustments() -> void:
+	var tree := get_tree()
+	if tree == null or tree.root == null:
+		return
+	for node in tree.root.find_children("*", "WorldEnvironment", true, false):
+		var world_env := node as WorldEnvironment
+		if world_env != null and world_env.environment != null \
+				and world_env.environment.has_meta(COLOR_BASE_META):
+			_write_color_adjustment(world_env.environment)
+	var default_env := load("res://game_environment.tres") as Environment
+	if default_env != null and default_env.has_meta(COLOR_BASE_META):
+		_write_color_adjustment(default_env)
 
 
 func _process(_delta: float) -> void:

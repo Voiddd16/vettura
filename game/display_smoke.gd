@@ -131,6 +131,42 @@ func _check_mobile_profile(failures: Array[String]) -> void:
 		failures.append("Engine.max_fps = %d (want %d)" % [
 			Engine.max_fps, RenderTier.fps_cap()])
 
+	# 目标 FPS 不能超过移动端帧率上限：旧实现允许 90 FPS 目标落在 60 上限的手机上，
+	# 动态分辨率永远追不到，3D 一路掉到 60% 下限（双线性放大 => 画面糊/颗粒）。
+	DisplayPipeline.configure({
+		"fullscreen": true,
+		"requested_upscaler": "native",
+		"vrs": "off",
+		"render_scale": 1.0,
+		"dynamic": true,
+		"target_fps": 90.0,
+	})
+	var capped := DisplayPipeline.state()
+	if float(capped.get("target_fps", 0.0)) > float(RenderTier.fps_cap()) + 0.01:
+		failures.append("mobile target_fps %.0f exceeds fps cap %d" % [
+			float(capped.get("target_fps", 0.0)), RenderTier.fps_cap()])
+
+	# 关掉动态分辨率后，固定比例滑杆必须生效，不能被 Rain/草的画质上限 1.0 盖回 100%。
+	DisplayPipeline.configure({
+		"fullscreen": true,
+		"requested_upscaler": "native",
+		"vrs": "off",
+		"render_scale": 0.8,
+		"dynamic": false,
+		"target_fps": 60,
+		"min_scale": RenderTier.min_scale(),
+		"max_scale": RenderTier.MOBILE_MAX_SCALE,
+	})
+	DisplayPipeline.set_scale_cap(1.0)
+	if absf(DisplayPipeline.scale() - 0.8) > 0.001:
+		failures.append("static render_scale 0.8 overwritten by cap (scale=%.2f)" % DisplayPipeline.scale())
+	var expected_target_width := 1600.0 if RenderTier.is_low_end() else 1920.0
+	if absf(RenderTier.target_width() - expected_target_width) > 0.01:
+		failures.append("mobile target_width = %.0f (want %.0f)" % [
+			RenderTier.target_width(), expected_target_width])
+	DisplayPipeline.apply_profile()
+	state = DisplayPipeline.state()
+
 	var dynamic := bool(state.get("dynamic", false))
 	if dynamic:
 		var scale := float(state.get("scale", 0.0))
