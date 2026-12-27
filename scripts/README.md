@@ -292,6 +292,19 @@ FMOD 版本与插件对应关系见 [`../docs/audio/audio-integration.md`](../do
 - 下载/进度/校验/解压由 `scripts/tools/fetch.py` 提供；官方账号认证在 `scripts/audio/fetch_fmod.py`。
 - 生成的插件与官方运行库供 Godot `.gdextension` 导出自动携带；旧 `pack_fmod` 注入/重签已删除。
 - Android AAR 自动准备尚未纳入这套准备脚本。
+### GitHub Secrets 与本地产物
+
+GitHub Secrets 只能写入、不能通过 API 读回；本地不应依赖仓库 Secret 落盘。推荐两种方式：
+
+1. 本机已有官方凭证：设置 `FMOD_USER` / `FMOD_PASS` 或本地 `.fmod.env`，直接运行准备脚本；
+2. 本机不保存 FMOD 密码：把凭证存为仓库 Secrets，等待 `Prepare FMOD addon (desktop)` 成功（也可 `gh workflow run prepare-fmod.yml`），然后只凭 `gh auth login` 下载 Actions 制品：
+
+```bash
+python3 scripts/prepare_fmod_addon.py --from-github --platform macos
+python3 scripts/prepare_fmod_addon.py --status --platform macos  # --check 同样可用
+```
+
+`--from-github` 默认取 `main` 上最近一次成功的准备运行，也可显式指定 `RUN_ID`；下载后会校验 `.ready.json` 的 FMOD 版本、插件提交和平台再安装到 `addons/fmod`。本地不需要读取 FMOD Secrets。
 ## nightly 构建（GitHub Actions）
 
 `.github/workflows/nightly.yml`，每晚 UTC 19:00（北京 03:00）跑一次，也可手动触发。

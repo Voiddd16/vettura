@@ -172,6 +172,7 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
 - **Android 打包**：`export_presets*.cfg` 的 `gradle_build/use_gradle_build=true`；AAR 由
   `addons/fmod/FmodAndroidExportPlugin.gd` 在导出时带入，GODOT 走 Gradle 构建。旧的
   `pack_fmod` 注入/重签脚本已删除；APK 不压缩内置资源的签名逻辑内聚在 `bundle_resources.py`。
+- **本地无 FMOD 凭证**：凭证只需放 GitHub Secrets 供 `prepare-fmod.yml` 使用；本地用 `python3 scripts/prepare_fmod_addon.py --from-github --platform <平台>` 下载并校验 Actions 生成的 addon 制品（仅需 `gh auth login`，GitHub Secret 不可回读）。
 - **仍需真机验证**：小米 13 / Android 17 上插件 AAR 的启动、权限、音频焦点与延迟；此前
   记录的 error 28 属于旧 Rust 注入路径，迁移后尚未复测。桌面已通过 `fmod_probe` 与短录。
 - **已知限制**：FMOD→Godot 输出固定 stereo（3D 定位仍在 FMOD 内部完成，但不支持 7.1 环绕）；

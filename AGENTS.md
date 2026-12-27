@@ -155,7 +155,7 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 3. **Android 链接**：`.cargo/config.toml` 里三个 android target 的
    `-C link-arg=-lc++_shared` 不能删——否则 dlopen 报 `__cxa_pure_virtual`，
    整个 GDExtension 加载失败。
-4. **FMOD 与 APK（生成目录，不入库）**：`addons/fmod` 由 `python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK 与固定插件提交 `9ed6926` 生成；归档 SHA-256 锁在 `scripts/audio/fmod.lock.json`，凭证放 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，二者都不入库。桌面构建脚本只调用 `prepare_fmod_addon.py --check`，`VETTURA_AUTO_PREPARE=1` 才自动准备。旧 `pack_fmod` 注入链路已删除。Android AAR 自动准备是当前非目标；旧 `fetch_fmod` 官方 2.04/2.02 缓存仅历史遗留。
+4. **FMOD 与 APK（生成目录，不入库）**：`addons/fmod` 由 `python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK 与固定插件提交 `9ed6926` 生成；归档 SHA-256 锁在 `scripts/audio/fmod.lock.json`，凭证放 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，二者都不入库。桌面构建脚本只调用 `prepare_fmod_addon.py --check`，`VETTURA_AUTO_PREPARE=1` 才自动准备。本地不想保存 FMOD 密码时，可让 Actions 用仓库 Secrets 生成制品，再用 `prepare_fmod_addon.py --from-github [RUN_ID]` 下载（只需本地 `gh auth login`；GitHub Secrets 本身不可读回）。旧 `pack_fmod` 注入链路已删除。Android AAR 自动准备是当前非目标；旧 `fetch_fmod` 官方 2.04/2.02 缓存仅历史遗留。
 5. **`--quit-after N` 是帧数**，不是秒；headless 编辑器会加载 EditorPlugin，
    插件日志走 `log_message` 信号不进 stdout。
 6. **物理引擎**：`project.godot` 用 Jolt（`3d/physics_engine="Jolt Physics"`），
