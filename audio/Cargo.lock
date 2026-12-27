@@ -3,21 +3,6 @@
 version = 4
 
 [[package]]
-name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
-
-[[package]]
-name = "libfmod"
-version = "2.222.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75defbe5991c324e74ac5021dece895eabe5cb5b8976bb33c7e9a13c478826ad"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -73,17 +58,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "vettura-acdata"
-version = "0.0.1"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
 name = "vettura-audio"
 version = "0.0.1"
 dependencies = [
- "libfmod",
  "thiserror",
- "vettura-acdata",
 ]

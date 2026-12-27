@@ -8,6 +8,14 @@
 
 config_version=5
 
+[Fmod]
+
+Mixer/output/routing=1
+Mixer/output/godot_audio_bus="Master"
+Mixer/output/godot_bus_mixing=1
+Mixer/output/sync_to_godot_mix_rate=true
+Plugins/configuration="res://addons/fmod/vettura_plugins.tres"
+
 [application]
 
 config/name="Vettura"
@@ -47,7 +55,7 @@ window/size/enable_toggle_fullscreen_shortcut=false
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg", "res://addons/vettura_bundle/plugin.cfg")
+enabled=PackedStringArray("res://addons/godot_mcp/plugin.cfg", "res://addons/vettura_bundle/plugin.cfg", "res://addons/fmod/plugin.cfg")
 
 [filesystem]
 
@@ -77,7 +85,7 @@ renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="mobile"
 textures/vram_compression/import_etc2_astc=true
 ; 各向异性过滤：黑白格终点线/路面标线这类高频贴图在移动时会出现
-; 摩尔纹闪烁，mipmap 各向异性采样能显著改善（见 docs/godot.md）。
+; 摩尔纹闪烁，mipmap 各向异性采样能显著改善（见 docs/godot/godot-integration.md）。
 ; 枚举是 0=关 / 1=2× / 2=4× / 3=8× / 4=16×（旧值写的 8 会被钳到 16×，
 ; 等于全平台都在跑最贵的一档）。
 textures/default_filters/anisotropic_filtering_level=3
@@ -119,7 +127,7 @@ limits/cluster_builder/max_clustered_elements.mobile=128
 ; 网格 LOD 切换阈值（像素）。注意：这个值只有在网格**真的有 LOD 数据**时
 ; 才生效 —— 运行时从 KN5 建的 `ArrayMesh` 默认只有 LOD0，现在由
 ; `godot/kn5` 在移动端用 `ImporterMesh::generate_lods()` 生成（见
-; docs/rendering.md 3.7）。
+; docs/rendering/rendering-pipeline-overview.md 3.7）。
 ;
 ; 保持引擎默认 1.0：实测比赛场景（含 AI 车 + 纽北）每帧图元 1045 万 → 209 万、
 ; 帧率 39 → 58（M1 / 1600 px），而玩家车在近距离仍是 LOD0。调到 2.0 时

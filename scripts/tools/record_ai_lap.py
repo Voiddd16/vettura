@@ -4,11 +4,14 @@
 用法::
 
     python3 scripts/record_ai_lap.py                      # 完整一圈，默认赛道/车
+    python3 scripts/record_ai_lap.py --laps 3 --best-lap  # 连跑三圈并剪出最快一圈
     python3 scripts/record_ai_lap.py --max-s 60           # 只录前 60 秒
     python3 scripts/record_ai_lap.py --view cockpit       # 驾驶位视角
     python3 scripts/record_ai_lap.py --view drone         # 无人机追踪
     python3 scripts/record_ai_lap.py --view tcam          # 赛道边定点机位追踪
     python3 scripts/record_ai_lap.py --car res://mods/trr_porsche_992_gt3r
+    python3 scripts/record_ai_lap.py --car res://mods/bmw_m4_gt3_acc --livery 1_2022_st_racing_28
+    python3 scripts/record_ai_lap.py --car res://mods/bmw_m4_gt3_acc --livery stock
     python3 scripts/record_ai_lap.py --resolution 2560x1440 --crf 18 --preset slow
     python3 scripts/record_ai_lap.py --keep-avi           # 保留中间 AVI
 
@@ -17,17 +20,19 @@ MovieWriter 一边跑一边把每个渲染帧写进**同一个 AVI**（MJPEG 视
 不存在「逐帧截图再拼接」；跑完只得到一个连续视频文件。脚本最后用 ffmpeg 把它
 转成 H.264/AAC 的 mp4。
 
-声音：FMOD 走独立 CoreAudio 输出，不经过 Godot 混音总线，MovieWriter 录到的
-音轨是静音。所以音轨由 FMOD 直接写 WAV（`VETTURA_AUDIO_WAV`，每个物理帧
-`step_audio()`，长度 ≈ 圈速），再按视频时长用 atempo 微调后混流。
+声音：FMOD 通过 fmod-gdextension 的 Godot Audio Bus（On Demand）输出，直接进入
+Godot 混音总线；MovieWriter 写出的 AVI 的 PCM 音轨就是 FMOD 的实时混音，按录制
+帧采样对齐，转码时原样带入 mp4，不再需要单独录 WAV / atempo 对齐 / 二次混流。
 
 分辨率：Movie Maker 按**根视口**尺寸录制。工程 `stretch/mode=canvas_items`
 把根视口固定在 1280×720，所以脚本在录制期间临时写 `override.cfg`（viewport =
 --resolution、`stretch/mode=disabled`），结束后删除/还原。
 
 环境变量由本脚本转给 Godot：`AI_LAP_TRACK` / `AI_LAP_LAYOUT` / `AI_LAP_CAR` /
-`AI_LAP_SKILL`（AI 难度 0..=110）/ `AI_LAP_LIVERY`（涂装目录名）/ `AI_LAP_VIEW`（chase / cockpit / hood /
-bumper / wheel / drone / tcam / orbit）/ `VETTURA_AUDIO_WAV`。
+`AI_LAP_SKILL`（AI 难度 0..=110）/ `AI_LAP_LIVERY`（涂装目录名；不传则探针沿用
+`GameSettings` 里玩家给该车选的涂装，`--livery stock` 强制原厂外观）/
+`AI_LAP_VIEW`（chase / cockpit / hood /
+bumper / wheel / drone / tcam / orbit）。
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -66,8 +72,8 @@ def default_godot() -> str:
     return "godot"
 
 
-# 默认难度档位：AC 的 AI level，100 = 职业。见 docs/architecture.md 的难度表。
-DEFAULT_SKILL = 100
+# 默认难度档位：AC 的 AI level，110 = 巅峰（与探针 ai_lap.gd 一致）。见 docs/architecture/architecture-overview.md 的难度表。
+DEFAULT_SKILL = 110
 
 
 def find_tool(name: str, override: str | None = None) -> str:
@@ -94,9 +100,9 @@ def media_duration(path: Path, ffprobe: str) -> float:
 def audio_levels(path: Path, ffmpeg: str) -> tuple[float | None, float | None]:
     """返回 (mean_volume, max_volume)，单位 dB；读不到时返回 (None, None)。
 
-    MovieWriter 只录 Godot 混音，FMOD 的声音是脚本混进去的 —— 混淆了
-    `-map` 顺序或 WAV 没写出来时，成片会静音但文件照样“成功”。这里做一次
-    电平检查，静音直接报错，不让废片交付。
+    FMOD 走 Godot Audio Bus 后音轨由 MovieWriter 直接写进 AVI；若插件没加载、
+    路由仍停在独立设备或 `-map` 漏掉音轨，成片会静音但文件照样“成功”。
+    这里做一次电平检查，静音直接报错，不让废片交付。
     """
     out = subprocess.run(
         [ffmpeg, "-hide_banner", "-nostats", "-i", str(path),
@@ -120,17 +126,29 @@ def _db_value(line: str) -> float | None:
         return None
 
 
-def atempo_chain(factor: float) -> str:
-    """把任意 atempo 比例拆成若干 0.5..2.0 的段（兼容旧 ffmpeg）。"""
-    parts: list[float] = []
-    while factor > 2.0:
-        parts.append(2.0)
-        factor /= 2.0
-    while factor < 0.5:
-        parts.append(0.5)
-        factor /= 0.5
-    parts.append(factor)
-    return ",".join(f"atempo={p:.6f}" for p in parts)
+def parse_laps(text: str) -> list[dict[str, object]]:
+    """从探针输出里解析每圈完成时刻。
+
+    行格式：
+    `[ai-lap] LAP 2 done: last=117.56 s best=117.56 s sectors=[...] valid(last)=true t=242.345`
+    `t` 是该次越线时的仿真器累计秒数，与 MovieWriter 的录制时间轴同起点。
+    """
+    pattern = re.compile(
+        r"\[ai-lap\] LAP (\d+) done: last=([\d.]+) s best=([\d.]+) s "
+        r".*?valid\(last\)=(\w+) t=([\d.]+)"
+    )
+    laps: list[dict[str, object]] = []
+    for match in pattern.finditer(text):
+        laps.append(
+            {
+                "lap": int(match.group(1)),
+                "time_s": float(match.group(2)),
+                "best_s": float(match.group(3)),
+                "valid": match.group(4).lower() == "true",
+                "end_s": float(match.group(5)),
+            }
+        )
+    return laps
 
 
 class movie_override:
@@ -200,7 +218,13 @@ def main() -> int:
                         help="AI 外部配速倍率（110 档自带约 1.65）")
     parser.add_argument("--track", default=os.environ.get("AI_LAP_TRACK", "daytona_2017"))
     parser.add_argument("--layout", default=os.environ.get("AI_LAP_LAYOUT", "roadcourse"))
-    parser.add_argument("--car", default=os.environ.get("AI_LAP_CAR", ""))
+    parser.add_argument(
+        "--car",
+        default=os.environ.get("AI_LAP_CAR", "res://mods/trr_porsche_992_gt3r"),
+    )
+    parser.add_argument("--livery", default=None,
+                        help="涂装目录名（如 1_2022_st_racing_28）；不传则沿用玩家"
+                             "存档里给这台车选的涂装，传 stock 强制原厂外观")
     parser.add_argument("--view", choices=("chase", "cockpit", "hood", "bumper",
                                           "wheel", "drone", "tcam", "orbit"),
                         default="chase",
@@ -210,9 +234,10 @@ def main() -> int:
     parser.add_argument("--resolution", default="1920x1080",
                         help="录制分辨率（MovieWriter 按根视口录制）")
     parser.add_argument("--upscaler", default="native",
-                        choices=["auto", "native", "fsr1", "fsr2",
+                        choices=["off", "auto", "native", "fsr1", "fsr2",
                                  "metalfx_spatial", "metalfx_temporal"],
-                        help="上采样器（最高画质用 native）")
+                        help="上采样器（off = 不改显示管线、关闭 MSAA，录制更快；"
+                             "最高画质用 native）")
     parser.add_argument("--upscaler-scale", type=float, default=1.0,
                         help="3D 渲染比例（1.0 = 原生分辨率）")
     parser.add_argument("--crf", type=int, default=20, help="x264 CRF（越小画质越高）")
@@ -221,10 +246,18 @@ def main() -> int:
                                  "fast", "medium", "slow", "slower", "veryslow"],
                         help="x264 编码预设")
     parser.add_argument("--out", type=Path, default=None, help="输出 mp4 路径")
-    parser.add_argument("--keep-avi", action="store_true", help="保留中间 AVI/WAV")
+    parser.add_argument("--best-lap", action="store_true",
+                        help="从多圈录制里剪出最快的一圈（配合 --laps N；含音轨时同步裁切）")
+    parser.add_argument("--lap-pad-before", type=float, default=0.25,
+                        help="--best-lap 在起跑线前多留的秒数（默认 0.25）")
+    parser.add_argument("--lap-pad-after", type=float, default=0.25,
+                        help="--best-lap 在终点线后多留的秒数（默认 0.25）")
+    parser.add_argument("--keep-avi", action="store_true", help="保留中间 AVI")
     parser.add_argument("--no-audio", dest="audio", action="store_false", default=True,
-                        help="只录视频，不采集/混流音频")
+                        help="只录视频，不编码音频")
     parser.add_argument("--no-run", action="store_true", help="只转码已有 AVI，不跑 Godot")
+    parser.add_argument("--lap-log", type=Path, default=None,
+                        help="配合 --no-run --best-lap：从保存的 Godot 日志/标准输出里解析圈时")
     args = parser.parse_args()
 
     ffmpeg = find_tool("ffmpeg", args.ffmpeg)
@@ -243,8 +276,18 @@ def main() -> int:
     out = args.out or ROOT / f"build/ai_lap_{track_tag}_{args.layout}_{car_tag}_{args.view}_{stamp}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
     avi = out.with_suffix(".avi")
-    wav = out.with_name(out.stem + "_audio.wav")
 
+    if args.best_lap and args.no_run and args.lap_log is None:
+        print("[record] --best-lap 需要圈时日志：要么本次运行 Godot，"
+              "要么用 --no-run --lap-log <日志文件>")
+        return 1
+    if args.best_lap and args.out is None:
+        out = out.with_name(out.stem + "_best.mp4")
+        avi = out.with_suffix(".avi")
+
+    chosen: dict[str, object] | None = None
+    clip_start = 0.0
+    clip_end = 0.0
     if not args.no_run:
         env = dict(os.environ)
         env.update(
@@ -259,14 +302,16 @@ def main() -> int:
                 "AI_LAP_VIEW": args.view,
                 "AI_LAP_WINDOW": args.resolution,
                 "AI_LAP_1TO1": "1",
-                "AI_LAP_UPSCALER": args.upscaler,
+                "AI_LAP_UPSCALER": "" if args.upscaler == "off" else args.upscaler,
                 "AI_LAP_UPSCALER_SCALE": str(args.upscaler_scale),
             }
         )
         if args.car:
             env["AI_LAP_CAR"] = args.car
-        if args.audio:
-            env["VETTURA_AUDIO_WAV"] = str(wav)
+        if args.livery is not None:
+            livery = args.livery.strip()
+            env["AI_LAP_LIVERY"] = "__stock__" if livery.lower() in (
+                "stock", "off", "none", "原厂", "原厂外观") else livery
         print(f"[record] MovieWriter 直录 {args.resolution} @ {args.fps}fps -> {avi}")
         print(f"[record] 难度 skill={args.skill} pace={args.ai_pace}  "
               f"目标 {args.laps} 圈  上限 {args.max_s:.0f}s")
@@ -292,6 +337,22 @@ def main() -> int:
         if not avi.exists():
             print("[record] 没生成 AVI，检查 --write-movie 与 MovieWriter 支持")
             return 1
+    if args.best_lap:
+        lap_text = proc.stdout if not args.no_run else args.lap_log.read_text(
+            encoding="utf-8", errors="ignore")
+        laps = parse_laps(lap_text)
+        for lap in laps:
+            print("[record] LAP %d  %8.2f s  valid=%s  (line t=%.3f s)"
+                  % (lap["lap"], lap["time_s"], lap["valid"], lap["end_s"]))
+        valid = [lap for lap in laps if lap["valid"]]
+        if not valid:
+            print("[record] 没有有效的完整圈，无法剪出最快圈")
+            return 1
+        chosen = min(valid, key=lambda lap: lap["time_s"])
+        print("[record] 最快圈：LAP %d，%.2f s（候选 %d 圈）"
+              % (chosen["lap"], chosen["time_s"], len(valid)))
+        clip_start = max(0.0, chosen["end_s"] - chosen["time_s"] - args.lap_pad_before)
+        clip_end = chosen["end_s"] + args.lap_pad_after
 
     if not avi.exists():
         print(f"[record] 找不到 AVI：{avi}")
@@ -299,25 +360,33 @@ def main() -> int:
 
     duration = media_duration(avi, ffprobe)
     print(f"[record] AVI {avi.name}  {duration:.1f}s  {avi.stat().st_size / 1e6:.1f} MB")
-    # 所有输入先声明，再统一写 -map：`-map` 是输出选项，夹在 `-i` 之间会被
-    # ffmpeg 当成输入选项，音轨会被静默丢弃。
+    # 音频与视频都在同一个 AVI 里：全部输入先声明，再统一写 -map。音轨已由
+    # MovieWriter 按录制帧采样对齐，不再做 atempo/二次混流。
     command = [ffmpeg, "-y", "-i", str(avi)]
-    audio_s = 0.0
-    if args.audio and wav.exists():
-        audio_s = media_duration(wav, ffprobe)
-        tempo = audio_s / duration if duration > 0 else 1.0
-        command += ["-i", str(wav)]
-        print(f"[record] 音轨 {audio_s:.2f}s vs 视频 {duration:.2f}s → atempo {tempo:.4f}")
-        command += ["-map", "0:v:0", "-map", "1:a:0",
-                    "-filter:a", atempo_chain(tempo)]
+    if args.best_lap:
+        clip_end = min(clip_end, duration)
+        if clip_start >= clip_end:
+            print(f"[record] 剪辑区间非法：{clip_start:.3f}..{clip_end:.3f}")
+            return 1
+        print("[record] 剪辑区间 %.3f s – %.3f s（%.2f s）"
+              % (clip_start, clip_end, clip_end - clip_start))
+        vf = f"[0:v:0]trim=start={clip_start:.3f}:end={clip_end:.3f},setpts=PTS-STARTPTS[v]"
+        if args.audio:
+            af = f"[0:a:0]atrim=start={clip_start:.3f}:end={clip_end:.3f},asetpts=PTS-STARTPTS[a]"
+            command += ["-filter_complex", f"{vf};{af}", "-map", "[v]", "-map", "[a]"]
+        else:
+            command += ["-filter_complex", vf, "-map", "[v]"]
     else:
         command += ["-map", "0:v:0"]
+        if args.audio:
+            command += ["-map", "0:a:0"]
     command += [
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-crf", str(args.crf), "-preset", args.preset,
-        "-c:a", "aac", "-b:a", "256k", "-shortest",
-        "-movflags", "+faststart", str(out),
     ]
+    if args.audio:
+        command += ["-c:a", "aac", "-b:a", "256k"]
+    command += ["-shortest", "-movflags", "+faststart", str(out)]
     encoded = subprocess.run(command, capture_output=True, text=True)
     if encoded.returncode != 0:
         print(encoded.stderr[-2000:])
@@ -332,14 +401,13 @@ def main() -> int:
         else:
             print(f"[record] 音轨电平 mean={mean:.1f} dB  peak={peak:.1f} dB")
             if peak < -50.0:
-                print("[record] 错误：音轨是静音。检查 FMOD 是否加载了 bank、"
-                      "VETTURA_AUDIO_WAV 是否写出、ffmpeg -map 是否漏掉 1:a:0")
+                print("[record] 错误：音轨是静音。检查 FMOD GDExtension 是否加载、"
+                      "项目设置 Fmod/Mixer/output/routing 是否走 Godot Audio Bus，"
+                      "以及 MovieWriter AVI 是否带 PCM 音轨")
                 return 1
     if not args.keep_avi:
         avi.unlink(missing_ok=True)
-        if args.audio:
-            wav.unlink(missing_ok=True)
-        print("[record] 已清理中间 AVI/WAV（--keep-avi 可保留）")
+        print("[record] 已清理中间 AVI（--keep-avi 可保留）")
     return 0
 
 

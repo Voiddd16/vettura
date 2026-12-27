@@ -83,6 +83,19 @@ impl AcCar {
             .is_some_and(|car| car.data().get(&name.to_string()).is_some())
     }
 
+    /// 读取某个数据文件的文本内容（`data/` 或 `data.acd` 里的都算），例如 `sounds.ini`。
+    ///
+    /// 按 lossy UTF-8 返回：不少 AC 车模的 INI 注释是 GBK，硬解码会整份失败；
+    /// 文件不存在或尚未打开时返回空字符串。
+    #[func]
+    pub fn read_data_text(&self, name: GString) -> GString {
+        self.car
+            .as_ref()
+            .and_then(|car| car.data().get(&name.to_string()))
+            .map(|bytes| GString::from(String::from_utf8_lossy(bytes).as_ref()))
+            .unwrap_or_default()
+    }
+
     /// 发现车模声音：读 `sfx/GUIDs.txt` + 定位 `<car_id>.bank`。
     ///
     /// 每次调用都重新解析；音频运行时不会每帧调，按需解析比在 `open()` 里
