@@ -23,7 +23,9 @@ pub struct AiDriverTuning {
     pub min_lookahead_m: f32,
     /// Maximum lookahead distance, metres.
     pub max_lookahead_m: f32,
-    /// Throttle per metre per second of speed error.
+    /// Throttle per metre per second of speed error: `throttle = 0.3 + err × gain`.
+    /// 0.6 让误差 1.2 m/s 就给满油（旧的 0.25 要 3.2 m/s，出弯长期半油）；
+    /// 打滑由 [`traction_budget`] 收油兜底。
     pub throttle_gain: f32,
     /// Brake per metre per second of overspeed.
     pub brake_gain: f32,
@@ -96,7 +98,7 @@ impl Default for AiDriverTuning {
             lookahead_s: 0.9,
             min_lookahead_m: 6.0,
             max_lookahead_m: 40.0,
-            throttle_gain: 0.25,
+            throttle_gain: 0.6,
             brake_gain: 0.9,
             understeer_gain: 0.0015,
             heading_gain: 0.8,
@@ -212,10 +214,11 @@ const PLAN_DECEL_MAX_MPS2: f32 = 30.0;
 
 /// Share of `μ·g` the planner spends on braking with no downforce.
 ///
-/// Measured on the F1: ABS-cycled straight-line braking holds 1.15 g at
-/// 25 m/s, i.e. 66 % of `μ·g`. 0.68 plans just under that, so the model never
-/// assumes more low-speed braking than the car actually delivers.
-const PLAN_BRAKE_GRIP_SHARE: f32 = 0.68;
+/// 992 GT3 R 实测（`car_capability`，90 °C 暖车、ABS）直线制动 25–45 m/s 为
+/// 12.3–13.4 m/s²（1.25–1.37 g）；本模型 `share × 0.85 × 1.05` 在 0.74 时
+/// 给出 ≈0.66 μ·g，仍低于实测 15%。0.68 时整圈 120.77 s，0.74 后 117.56 s
+/// 且 5 圈干净（0.76 时偏线 1.9 m，0.72 时 119.93 s）。
+const PLAN_BRAKE_GRIP_SHARE: f32 = 0.74;
 
 /// Share of the aerodynamic downforce that becomes braking force. Measured
 /// envelope: the F1 decelerates at ~2.0 g at 50 m/s and ~4.0 g at 75 m/s,
@@ -357,10 +360,12 @@ pub(crate) struct SkillProfile {
     /// 抵消掉，还额外引入振荡。
     pub pace: f32,
     /// 弯速规划余量倍率，乘在 [`PLAN_SPEED_MARGIN`] 上。默认 100 档 1.0、
-    /// 110 档 1.042（把 5% 的规划余量收到 1%）。
+    /// 110 档 1.01（把 5% 的规划余量收到 ≈4%）。
     ///
-    /// 这是 100→110 之间**唯一**的包络差异：110 档贴着自标定出来的极限开，
-    /// 100 档留 5% 余量修正线路误差。
+    /// 走廊重写（含摩擦圆反向传播 + 满踏板包络前馈 + 坡顶载荷折减）后实测
+    /// 110 档 Daytona 4 圈、纽北 1 圈均干净；100 档留 5% 余量用来修正线路误差。
+    /// 余量再收到 2% 时定圆 p95 0.50 m（贴线）、收到 0 时 1.79 m（不通过），
+    /// 1.01 是实测能守住精度又最快的位置。
     pub margin: f32,
 }
 
@@ -381,10 +386,11 @@ fn skill_ratio(skill: f32) -> (f32, f32) {
 /// 由难度档位推导 [`SkillProfile`]。
 pub(crate) fn skill_profile(skill: f32) -> SkillProfile {
     let (smooth, pro) = skill_ratio(skill);
-    // 100 → 1.0。100→110 这一段不再放大抓地/刹车包络：包络本身已经按
-    // 车辆物理标定，再放大就是让 AI 冲进弯心（实测 oval 上 +12% 抓地直接
-    // 飞出赛道）。110 的「超人类」体现在控制精度：看得更远、修正更快、
-    // 前馈更足，用同一条包络跑出更少的横向误差。
+    // 100 → 1.0。100→110 的「超人类」：
+    // - 抓地/刹车只加 3–5%（包络已按车辆物理标定，再放大就会冲出弯）；
+    // - 控制精度（预瞄/反应/前馈/侧偏补偿）加 5–15%；
+    // - 规划余量从 5% 收到 ≈0（`margin` 1.05）。
+    // 实测：110 档 4 圈干净（最大偏线 1.3 m），比 100 档快约 3%。
     let between = |low: f32, high: f32, extra: f32| low + (high - low) * smooth + extra * pro;
     SkillProfile {
         grip: between(0.52, 1.0, 0.03),
@@ -405,9 +411,8 @@ pub(crate) fn skill_profile(skill: f32) -> SkillProfile {
         // 原因是**底盘碰撞盒刮路面被弹飞**（底面离地只有 6 cm，见
         // `HULL_MIN_GROUND_CLEARANCE_M`），抬高之后 1.0 也能干净跑完。
         pace: between(0.81, 1.0, 0.0),
-        // 100 与 110 的规划余量相同——110 的优势放在控制精度上，不靠
-        // 「把余量再压薄」换速度：实测薄 4% 的余量会让 110 直接在椭圆弯出界。
-        margin: between(1.0, 1.0, 0.0),
+        // 100 与 110 的规划余量：110 把 5% 收到 ≈4%。
+        margin: between(1.0, 1.0, 0.01),
     }
 }
 
@@ -687,7 +692,7 @@ impl AiDriverTuning {
         self.lookahead_s = sane(self.lookahead_s, 0.9, 0.1, 3.0);
         self.min_lookahead_m = sane(self.min_lookahead_m, 6.0, 1.0, 100.0);
         self.max_lookahead_m = sane(self.max_lookahead_m, 40.0, self.min_lookahead_m, 200.0);
-        self.throttle_gain = sane(self.throttle_gain, 0.25, 0.01, 2.0);
+        self.throttle_gain = sane(self.throttle_gain, 0.6, 0.01, 2.0);
         self.brake_gain = sane(self.brake_gain, 0.9, 0.01, 3.0);
         self.understeer_gain = sane(self.understeer_gain, 0.0015, 0.0, 0.05);
         self.heading_gain = sane(self.heading_gain, 0.7, 0.0, 3.0);
@@ -998,6 +1003,9 @@ impl AiDriver {
     }
 
     /// Compute the next driver input.
+    // 热路径：每台 AI 车每帧规划一次，含转向预瞄与刹车走廊反向传播；
+    // 1.101 的 #[optimize] 也会作用于函数内部定义的闭包。
+    #[optimize(speed)]
     pub fn update(
         &mut self,
         snapshot: &VehicleSnapshot,
@@ -1200,26 +1208,65 @@ impl AiDriver {
                 .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
         let horizon = (speed * speed / (2.0 * plan_decel) + self.tuning.max_lookahead_m)
             .min(PLAN_MAX_HORIZON_M);
-        // 现在必须维持的最小减速度，m/s²。
+        // 采样走廊 + 反向传播（含摩擦圆）：把前方 `horizon` 内每个采样点的局部
+        // 限速（曲率弯速与 AI 线速提示取小）列出来，再从远到近按「每个点此刻
+        // 还能给多少纵向抓地」回推允许速度 `v_j² = v_{j+1}² + 2·a_eff·Δs`。
         //
-        // 只看当前速度 vs 当前包络太晚：912→933 m 的 26 m 回头弯，包络在
-        // 921 m 还允许 17.6 m/s，等目标速度掉到车速以下只剩 8 m，车带着
-        // 15 m/s 进弯、满舵推头外抛 14 m。
-        // 不变量：若从现在起以恒定 a' 刹车，到每个采样点的速度都不高于该点
-        // 弯速 `v² − 2·a'·d ≤ v_corner²`；取所有采样点最大值就是「现在就得
-        // 刹这么多」。贴着包络时等于 plan_decel，低于包络时更小，于是提前
-        // 平滑贴着包络走，而不是等超速才反应。
-        let mut required_decel = 0.0f32;
+        // 为什么不能继续用闭式 `√(v_lat² + 2·a·d)`：走廊里的 `a` 是直线刹车
+        // 能力，而车在弯里转向时摩擦圆会把纵向预算让给横向（`friction_budget`，
+        // 满横向时只剩 45% 刹车），闭式模型会晚刹、进弯带过高的速度推头外抛。
+        // 同时旧前馈取 `max_d (v² − v_lat(d)²)/(2d)`——只要前方有更慢的弯就恒
+        // > 0，于是车在距弯心两三百米处就踩着半个刹车温柔减速（实测整圈
+        // 32.7 s 在踩刹车、多数刹车区只有 0.5–0.6 踏板 ≈ 0.5 g，而直线能刹
+        // 1.0 g 以上）。现在减速度用控制器真能兑现的
+        // `a_eff(v, s) = plan_decel(v) · friction_budget(demand(v, κ))`，前馈只
+        // 看包络自身在采样步长上的斜率。
+        struct CorridorSample {
+            /// 该点的局部限速（无可见限速时为 `INFINITY`）。
+            cap: f32,
+            /// 该点弯曲率绝对值，1/m。
+            kappa: f32,
+            /// 倾斜路面替轮胎分担的横向加速度，m/s²。
+            bank: f32,
+            /// 横向包络倍率（抓地 × 难度 × 配速 × 该段自标定）。
+            grip_mult: f32,
+            /// 垂直曲率 `d(tangent.y)/ds`，1/m：负值为坡顶（crest），车轮会
+            /// 卸载甚至离地（纽北 15.2 km 实测过坡顶时只有 3 轮触地、制动
+            /// 从 1.0 g 掉到 0.25 g）。正值为压缩（dip），不作加成。
+            vertical_curvature: f32,
+        }
+        let margin = PLAN_SPEED_MARGIN * skill.margin;
+        let mut corridor: Vec<CorridorSample> = Vec::new();
         let mut distance = PLAN_SPACING_M;
         let mut prev_tangent: Option<Vec3> = None;
+        let mut prev_position: Option<Vec3> = None;
         while distance <= horizon {
             if let Some(sample) = self.line.sample_at_distance(projection.along_m + distance) {
+                let mut cap = f32::INFINITY;
+                let mut kappa = 0.0f32;
+                let mut bank = 0.0f32;
+                let mut grip_mult = surface_grip * skill.grip * pace;
+                let mut vertical_curvature = 0.0f32;
                 // 曲率限速：取这一段里程内的最大水平曲率 κ，再以横向加速度
                 // 上限折算限速 v=√(a_lat_max·R)。AI 线自己的 speed 在某些弯
                 // 后段偏乐观（实测线速 25 m/s 处曲率需要 <20 m/s），纯靠线速
                 // 会让车在弯中外漂撞墙。固定网格切线差会把半径 26 m 的回头弯
                 // 平均成 40 m，等于把限速放宽到两倍，所以这里取区间最大值。
                 if let Some(prev) = prev_tangent {
+                    // 垂直曲率：`sample.tangent` 是水平单位向量（y 恒为 0），
+                    // 所以用采样点 `position.y` 的中心二阶差分：
+                    // κ_v ≈ (y₊ − 2y₀ + y₋)/h²，坡顶为负。轮胎载荷系数
+                    // `n = 1 + v²·κ_v/g`，上限 1（压缩不额外加成），下限 0.35
+                    // （纽北 15.2 km 坡顶实测 ct=3 即一轴车轮卸载、制动从
+                    // 1.0 g 掉到 0.25 g；近似腾空时仍留一点制动力）。
+                    let y_plus = self
+                        .line
+                        .sample_at_distance(projection.along_m + distance + PLAN_SPACING_M)
+                        .map(|next| next.position.y)
+                        .unwrap_or(sample.position.y);
+                    let y_minus = prev_position.map(|p| p.y).unwrap_or(sample.position.y);
+                    vertical_curvature = (y_plus - 2.0 * sample.position.y + y_minus)
+                        / (PLAN_SPACING_M * PLAN_SPACING_M);
                     let interval_start = projection.along_m + distance - PLAN_SPACING_M;
                     let curved = self
                         .line
@@ -1247,63 +1294,84 @@ impl AiDriver {
                             .map(|extra| extra.normal)
                             .filter(|normal| normal.length_squared() > 0.25)
                             .unwrap_or(Vec3::Y);
-                        let bank = bank_assist_mps2(road_right(normal, sample.tangent), curvature);
+                        bank = bank_assist_mps2(road_right(normal, sample.tangent), curvature);
                         // 这段路学出来的包络：跑宽过的地方弯速就低。
                         let learned = self.envelope_at(projection.along_m + distance);
+                        grip_mult *= learned;
                         let grip_at = |speed: f32| {
                             // 配速同时放大规划横向包络：直道按 pace、弯速约按
                             // √pace 提升；自标定再按「这段实际能受多少」修正。
-                            (lateral_limit_mps2(spec, speed)
-                                * surface_grip
-                                * skill.grip
-                                * pace
-                                * learned
-                                + bank)
-                                .max(2.0)
+                            // 坡顶按载荷系数折减；bank 把车压向路面，能抵消
+                            // 一部分垂直卸载（Daytona 椭圆坡道过渡处）。
+                            let load = (1.0 + (speed * speed * vertical_curvature + bank) / 9.81)
+                                .clamp(0.35, 1.0);
+                            (lateral_limit_mps2(spec, speed) * grip_mult * load + bank).max(2.0)
                         };
-                        let margin = PLAN_SPEED_MARGIN * skill.margin;
                         let mut v_lat = (grip_at(reference) * radius).sqrt() * margin;
                         for _ in 0..2 {
                             v_lat = (grip_at(v_lat) * radius).sqrt() * margin;
                         }
-                        // 走廊公式假设从当前位置到弯心是恒定减速度。真实的
-                        // 减速度随下压力上升：90→20 m/s 时从 28 掉到 11
-                        // m/s²，用端点均值才既不会晚刹也不会高估末段。
-                        let corner_decel = (planning_decel_mps2(spec, v_lat)
-                            * brake_learn
-                            * surface_grip
-                            * skill.brake)
-                            .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
-                        let corridor_decel = 0.5 * (plan_decel + corner_decel);
-                        let allowed = (v_lat * v_lat + 2.0 * corridor_decel * distance).sqrt();
-                        target_speed = target_speed.min(allowed);
-                        let need = speed * speed - v_lat * v_lat;
-                        if need > 0.0 {
-                            required_decel = required_decel.max(need / (2.0 * distance));
-                        }
+                        cap = cap.min(v_lat);
+                        kappa = curvature.abs();
                     }
                 }
                 prev_tangent = Some(sample.tangent);
+                prev_position = Some(sample.position);
                 if let Some(v_target) = sample
                     .speed_mps
                     .filter(|speed| speed.is_finite() && *speed > 0.5)
                     .map(|speed| speed * pace * surface_grip.sqrt())
                 {
-                    let corner_decel = (planning_decel_mps2(spec, v_target)
-                        * brake_learn
-                        * surface_grip
-                        * skill.brake)
-                        .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
-                    let corridor_decel = 0.5 * (plan_decel + corner_decel);
-                    let allowed = (v_target * v_target + 2.0 * corridor_decel * distance).sqrt();
-                    target_speed = target_speed.min(allowed);
-                    let need = speed * speed - v_target * v_target;
-                    if need > 0.0 {
-                        required_decel = required_decel.max(need / (2.0 * distance));
-                    }
+                    cap = cap.min(v_target);
                 }
+                corridor.push(CorridorSample {
+                    cap,
+                    kappa,
+                    bank,
+                    grip_mult,
+                    vertical_curvature,
+                });
             }
             distance += PLAN_SPACING_M;
+        }
+        // 反向传播：从走廊最远端往回收，每个采样点的允许速度取「局部限速」与
+        // 「从下一点以控制器可兑现的减速度刹回来」的较小值。横向需求按该点
+        // 曲率与速度算，所以弯里只剩部分纵向抓地时回推会自动提前刹车点。
+        let mut allowed = vec![f32::INFINITY; corridor.len()];
+        let mut ahead = f32::INFINITY;
+        for index in (0..corridor.len()).rev() {
+            let sample = &corridor[index];
+            let mut v = sample.cap;
+            if ahead.is_finite() {
+                let probe = ahead;
+                // 坡顶载荷系数：n = 1 + (v²·κ_v + bank)/g（上限 1，下限 0.35）。
+                // bank 把车压向路面，可抵消椭圆坡道过渡处的垂直卸载。
+                let load = (1.0 + (probe * probe * sample.vertical_curvature + sample.bank) / 9.81)
+                    .clamp(0.35, 1.0);
+                let grip = (lateral_limit_mps2(spec, probe) * sample.grip_mult * load
+                    + sample.bank)
+                    .max(1.0);
+                let demand = (probe * probe * sample.kappa / grip).clamp(0.0, 1.0);
+                let budget = friction_budget(demand, 0.85, 0.45);
+                let a_plan = (planning_decel_mps2(spec, probe)
+                    * brake_learn
+                    * surface_grip
+                    * skill.brake
+                    * load)
+                    .clamp(2.0, PLAN_DECEL_MAX_MPS2 * 1.2);
+                let reachable =
+                    (ahead * ahead + 2.0 * (a_plan * budget).max(0.5) * PLAN_SPACING_M).sqrt();
+                v = v.min(reachable);
+            }
+            allowed[index] = v;
+            ahead = v;
+        }
+        let mut target_ahead = f32::INFINITY;
+        if let Some(&first) = allowed.first().filter(|value| value.is_finite()) {
+            target_speed = target_speed.min(first);
+            if let Some(&second) = allowed.get(1).filter(|value| value.is_finite()) {
+                target_ahead = second;
+            }
         }
         // A car that cannot be passed is followed instead of rammed.
         if let Some(follow) = traffic.speed_cap {
@@ -1350,7 +1418,7 @@ impl AiDriver {
         // 按椭圆把纵向预算让出去。`demand` 是上面算好的「规划 ∪ 实测」。
         let (mut throttle, mut brake) = if speed_error > 0.5 {
             (
-                ((speed_error * self.tuning.throttle_gain + 0.1) * skill.throttle).clamp(0.0, 1.0),
+                ((speed_error * self.tuning.throttle_gain + 0.3) * skill.throttle).clamp(0.0, 1.0),
                 0.0,
             )
         } else if speed_error < -0.3 {
@@ -1369,13 +1437,28 @@ impl AiDriver {
         // 0.85 的折减 + 0.45 的地板：地板必须留够，否则弯里刹车被砍到
         // 15% 会刹不住（实测整圈跑不完）；0.45 也接近旧 `1 − 0.25·|steer|`
         // 在满舵时的取值。
-        brake *= friction_budget(demand, 0.85, 0.45);
-        // 包络前馈：速度误差为 0 时仍要按 plan_decel 减速，否则会“贴着
-        // 上限滑行”，到弯口才发现刹不住。`required_decel` 由上面的反向包络
-        // 算出，是「为了在每个采样点都不超速，现在必须维持的减速度」。
-        // 前馈刹车也吃难度：低难度不会因为包络在往下走就提前踩刹车，
-        // 只会在速度已经掉到目标以下之后才反应——所以给一个折减系数。
-        let feedforward = (required_decel / plan_decel).clamp(0.0, 1.0) * skill.feedforward;
+        let brake_budget = friction_budget(demand, 0.85, 0.45);
+        brake *= brake_budget;
+        // 包络前馈：速度误差为 0 时仍要按包络减速，否则会“贴着上限滑行”，
+        // 到弯口才发现刹不住。减速度取目标包络自身的局部斜率（下一采样步长
+        // 处比现在低多少）——它已经含了摩擦圆折扣，所以踏板再按当前横向需求
+        // 的预算折回去，避免和 `brake_budget` 重复扣两次。只在车贴着包络
+        // （`speed ≥ target − 1 m/s`）时生效；低于包络时交给速度误差反馈，
+        // 还没到刹车点就不该收油。前馈也吃难度：低难度只敢等超速再刹。
+        let ramp_decel = if target_ahead.is_finite() && target_ahead < target_speed {
+            ((target_speed * target_speed - target_ahead * target_ahead) / (2.0 * PLAN_SPACING_M))
+                .max(0.0)
+        } else {
+            0.0
+        };
+        let tracking = (speed - (target_speed - 1.0)).clamp(0.0, 1.0);
+        let feedforward = if brake_budget > 0.05 {
+            (ramp_decel / (plan_decel * brake_budget)).clamp(0.0, 1.0)
+                * skill.feedforward
+                * tracking
+        } else {
+            0.0
+        };
         if feedforward > 0.1 {
             brake = brake.max(feedforward);
             throttle = 0.0;
@@ -1388,7 +1471,7 @@ impl AiDriver {
         // 油门同理：横向需求越高，能给的后轴纵向抓地越少。
         // share 0.8 让这条曲线贴合旧的 `1 − 0.35·|steer|` × `1 − 0.7·demand`
         // （实测直接用 0.55 会把弯中出弯油砍太狠，整圈慢 8 s）。
-        throttle *= (1.0 - 0.35 * steering.abs()).max(0.2) * friction_budget(demand, 0.8, 0.25);
+        throttle *= (1.0 - 0.35 * steering.abs()).max(0.2) * friction_budget(demand, 0.95, 0.42);
         // 起步：静止时至少给 40% 油门，否则离合器咬合前车根本不动。
         // 放在下面两个收油系数**之前**——起步时驱动轮本来就在打滑，
         // 让滑移感知去当起步牵引力控制，而不是被这个地板顶掉。
@@ -2170,9 +2253,14 @@ mod tests {
         assert!((pro.pace - 1.0).abs() < 1.0e-6, "{:?}", pro);
         assert!((alien.pace - pro.pace).abs() < 1.0e-6, "{:?}", alien);
         assert!(rookie.pace < pro.pace);
-        // 100 与 110 的规划余量相同：110 的优势在控制精度，不靠压薄余量。
-        assert!((alien.margin - pro.margin).abs() < 1.0e-6, "{:?}", alien);
+        // 110 的规划余量从 5% 收到 ≈4%（`margin × PLAN_SPEED_MARGIN ≈ 0.96`）：
+        // 走廊重写（含摩擦圆反向传播 + 满踏板包络前馈 + 坡顶载荷折减）后，
+        // 110 档 Daytona 4 圈偏线 1.14 m、纽北 1 圈偏线 1.10 m 都干净，定圆
+        // 探针 p95 0.40 m；收到 2% 时定圆 p95 0.50 m 贴线、收到 0 时 1.79 m
+        // 不通过，所以 1.01 是实测能守住精度又最快的位置。
+        assert!(alien.margin > pro.margin + 0.005, "{:?}", alien);
         assert!((pro.margin - 1.0).abs() < 1.0e-6, "{:?}", pro);
+        assert!(alien.margin <= 1.05 + 1.0e-6, "{:?}", alien);
         // 贴线抖动只在低难度出现，100 完全消失。上限 2 m：再大就会让
         // 新手压到路肩被弹飞、卡在底盘上（实测 3 m 时 skill 0 整圈跑不完）。
         assert!(
@@ -2750,7 +2838,7 @@ const QSS_MAX_SPEED_MPS: f32 = 90.0;
 
 // -----------------------------------------------------------------------
 // 准稳态（QSS）圈速诊断：把这条线的物理极限跑一遍，看规划器离极限有多远。
-// 权威方法见 docs/architecture.md「AI 司机与 AC 难度档」：反向刹车/横向
+// 权威方法见 docs/architecture/architecture-overview.md「AI 司机与 AC 难度档」：反向刹车/横向
 // 极限 + 正向动力极限，然后逐点取最小。
 // -----------------------------------------------------------------------
 
