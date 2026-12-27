@@ -3,9 +3,10 @@ extends Node3D
 ##
 ## 相比 baseline 的「推着走 20 秒」，这里用 `WorldBody.ai_controls()`（fast_lane.ai
 ## 纯追踪控制器）遥控真车跑完整一圈；遥测（`user://telemetry.cfg`, UDP）与日志
-## （`user://logs/`）全程开着。声效走 `FmodSystem`，按视角循环播放 engine_ext /
-## engine_int，每帧喂给 FMOD rpm / 油门 / 车速与 3D 听者；无 `--features fmod`、
-## 无 bank 或声效缺失只警告，不影响圈速验证。
+## （`user://logs/`）全程开着。声效走 `FmodAudio`（fmod-gdextension，Godot Audio
+## Bus + On Demand），按视角循环播放 engine_ext / engine_int，每帧喂给 FMOD
+## rpm / 油门 / 车速与 3D 听者；插件未加载、无 bank 或声效缺失只警告，不影响
+## 圈速验证。
 ##
 ## 用法（macOS；Godot 4.7）：
 ##
@@ -32,19 +33,22 @@ extends Node3D
 ##     --resolution 1920x1080 --fps 30 --view chase
 ## ```
 ##
-## 不直接用 `--write-movie` 交付：MovieWriter 只录 Godot 总线，FMOD 走独立输出，
-## AVI 的 PCM 轨必然静音。脚本用 `VETTURA_AUDIO_WAV` 让 FMOD 写 WAV（每物理帧
-## `step_audio()`，长度≈圈速），按圈速对齐混进 mp4 并做电平检查。
+## MovieWriter 录制的是 Godot 混音总线；FMOD 经插件走 Godot Audio Bus（On Demand），
+## 所以 `--write-movie` 生成的 AVI 自带与录制帧对齐的 PCM 音轨，脚本直接转码 mp4
+## 并做电平检查，不再需要单独录 WAV 或 atempo 对齐。
 ##
 ## Movie Maker 按根视口尺寸录制：`stretch/mode=canvas_items` 时根视口固定
 ## 1280×720，且 MovieWriter 在首帧前就初始化。脚本临时写 `override.cfg` 设置
 ## 目标分辨率并关拉伸（跑完删除），场景内改 content_scale_size 已来不及。
 ##
-## 环境变量：AI_LAP_MAX_S（圈时上限/最长跑动秒数）、AI_LAP_LAPS（目标圈数）、
+## 环境变量：AI_LAP_MAX_S（圈时上限/最长跑动秒数）、AI_LAP_LAPS（目标圈数；设 3 连跑三圈，
+## 每圈结束行带 `t=<仿真秒>`，录制脚本据此剪出最快一圈）、
 ## AI_LAP_CAM=1（窗口模式下加相机+日光）、AI_LAP_REQUIRE_LAP=0（短跑录视频
 ## 时不要求完成整圈）、AI_LAP_VIEW（视角，见下）、
 ## AI_LAP_CAR/AI_LAP_TRACK/AI_LAP_LAYOUT（车与赛道，支持裸模组名或 res:// 路径）、
-## AI_LAP_LIVERY（涂装目录名，如 `#80 Rexy`；留空 = 原厂外观）、
+## AI_LAP_LIVERY（涂装目录名，如 `1_2022_st_racing_28`；留空 = 沿用
+## `GameSettings.skin_for_car()` 里玩家已选的涂装，没有记录则原厂外观；
+## 显式写 `__stock__` 强制原厂外观）、
 ## AI_LAP_SKILL（0..=110）、AI_LAP_PACE（配速倍率，默认 1.0）、
 ## AI_LAP_SPAWN_GRID（发车格序号，0=起跑线，默认 1）、
 ## AI_LAP_EYE_X/Y/Z（驾驶位相机偏移）、
@@ -71,7 +75,7 @@ extends Node3D
 ## AI_LAP_DRONE_DISTANCE/_HEIGHT/_FOV、AI_LAP_TCAM_DISTANCE/_SIDE/_HEIGHT/
 ## _RANGE/_FOV、AI_LAP_ORBIT_RADIUS/_HEIGHT/_SPEED/_FOV。
 
-const CAR_DIR := "res://mods/F1 2008 by Cimmerian_Iter/assettocorsa/content/cars/cim_2008_ferrari"
+const CAR_DIR := "res://mods/trr_porsche_992_gt3r"
 const TRACK_DIR := "res://mods/daytona_2017"
 const TRACK_LAYOUT := "roadcourse"
 
@@ -109,7 +113,7 @@ const RIGID_VIEWS := ["cockpit", "hood", "bumper", "wheel"]
 const TEMPORAL_UPSCALERS := ["fsr2", "fsr3_1", "metalfx_temporal"]
 
 ## 圈时上限（秒）。Daytona roadcourse ≈ 5.7 km，AI 目标速度受 fast_lane.ai
-## 调速；正常 F1 圈时 100–150 s。超过这个值判定 AI 没能完成圈。
+## 调速；正常 992 GT3 R 飞行圈约 100–130 s（110 档目标 104.382 s）。超过这个值判定 AI 没能完成圈。
 ## 可用环境变量 AI_LAP_MAX_S 覆盖，缩短诊断迭代。
 const MAX_LAP_S_DEFAULT := 300.0
 
@@ -117,8 +121,8 @@ const MAX_LAP_S_DEFAULT := 300.0
 const TARGET_LAPS_DEFAULT := 1
 const TARGET_LAPS := 1
 
-## AI 难度：AC 的 AI level，0..=110（100 = 职业，默认）。
-const DEFAULT_AI_SKILL := 100
+## AI 难度：AC 的 AI level，0..=110（100 = 职业，110 = 巅峰/维斯塔潘级，默认 110）。
+const DEFAULT_AI_SKILL := 110
 
 ## FMOD 声效事件：AC 车模通用命名，驾驶位用车内声，其余视角用车外声。
 
@@ -144,10 +148,11 @@ var _max_speed_kmh := 0.0
 var _last_input := [0.0, 0.0, 0.0]
 
 ## FMOD 声效：start() + load_car_path() 都成功才真正播放。
-var _audio: FmodSystem
+var _audio: FmodAudio
 var _audio_ready := false
+var _audio_ac_car = null
 
-## 最长连续 0 轮接触时长（秒）。F1 高速过 crest 会短暂腾空（实测 150 km/h
+## 最长连续 0 轮接触时长（秒）。高速过 crest 会短暂腾空（实测 150 km/h
 ## 腾空 ~2–3 s 属正常），所以不能用「瞬时 min contacts」判丢赛道；真丢赛道
 ## （掉出碰撞网、卡进地形）会连续 0 接触很久，用连续时长判更准。
 const MAX_AIRBORNE_S := 4.0
@@ -242,6 +247,10 @@ func _ready() -> void:
 	_require_lap = _env_float("AI_LAP_REQUIRE_LAP", 1.0) > 0.5
 	_car_dir = _res_path(_env_text("AI_LAP_CAR", CAR_DIR))
 	_livery = _env_text("AI_LAP_LIVERY", "")
+	if _livery.is_empty():
+		_livery = _saved_livery(_car_dir)
+	elif _livery == "__stock__":
+		_livery = ""
 	_track_dir = _res_path(_env_text("AI_LAP_TRACK", TRACK_DIR))
 	_track_layout = _env_text("AI_LAP_LAYOUT", TRACK_LAYOUT)
 	_upscaler = _env_text("AI_LAP_UPSCALER", "")
@@ -309,6 +318,7 @@ func _ready() -> void:
 	if grid_index >= 0:
 		var ac_car := AcCar.new()
 		if ac_car.open(_car_dir):
+			_audio_ac_car = ac_car
 			# 涂装必须在 spawn 前设置：车模实例化时一次性决定贴图覆盖。
 			if not _livery.is_empty() and not ac_car.set_livery(_livery):
 				push_warning("[ai-lap] livery '%s' not found; using stock" % _livery)
@@ -337,13 +347,6 @@ func _ready() -> void:
 
 	if _env_float("AI_LAP_CAM", 0.0) > 0.5 and DisplayServer.get_name() != "headless":
 		_setup_visual()
-
-	# MovieWriter 录的是 Godot 混音总线，而 FMOD 走独立输出：直接
-	# `--write-movie` 得到的视频必然静音。这里提前说清楚，避免录完才发现。
-	if not Engine.get_write_movie_path().is_empty() \
-			and OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
-		push_warning("[ai-lap] MovieWriter 不含 FMOD 音频：用 scripts/record_ai_lap.py 录，"
-				+ "或设 VETTURA_AUDIO_WAV 后再用 ffmpeg 混流")
 
 	if not _upscaler.is_empty():
 		if DisplayServer.get_name() == "headless":
@@ -506,22 +509,22 @@ func _setup_visual() -> void:
 
 ## FMOD 声效：加载当前车的 bank 并起引擎循环声。
 ##
-## 这一层是"有声音更好"而不是探针的通过条件：没编 `--features fmod`、没 SDK、
-## 车没 sfx/ 或 bank 不兼容时都只打 warning，圈速 / 遥测链路照常验证。
+## 这一层是"有声音更好"而不是探针的通过条件：插件没加载、车没 sfx/ 或 bank
+## 不兼容时都只打 warning，圈速 / 遥测链路照常验证。
 func _setup_audio() -> void:
 	if _env_float("AI_LAP_AUDIO", 1.0) < 0.5:
 		return
-	if not ClassDB.class_exists("FmodSystem"):
-		push_warning("[ai-lap] FmodSystem 未注册，本圈无声")
+	if not ClassDB.class_exists("FmodServer"):
+		push_warning("[ai-lap] FmodServer 未注册，本圈无声")
 		return
 
-	_audio = FmodSystem.new()
+	_audio = FmodAudio.new()
 	add_child(_audio)
 	if not _audio.start(64):
 		push_warning("[ai-lap] FMOD 未启动（%s），本圈无声" % _audio.last_error())
 		return
 	_audio.use_bundled_master_bank()
-	if not _audio.load_car_path(_car_dir):
+	if not _audio.load_car_path(_car_dir, _audio_ac_car):
 		push_warning("[ai-lap] 声效 bank 加载失败（%s），本圈无声" % _audio.last_error())
 		return
 	_audio.set_view(_view == "cockpit")
@@ -554,9 +557,6 @@ func _update_audio(_delta: float) -> void:
 	if _cam != null:
 		var near_scale := 1.0 if _view == "cockpit" else 2.0
 		_audio.set_spatial(_car.global_transform, _cam.global_transform, near_scale)
-	# WAV 录制：每个物理帧推进一步混音，让音轨时长与仿真/视频时间轴一致。
-	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
-		_audio.step_audio()
 
 ## 每帧按视角更新相机。刚性视角（座舱/机盖/保险杠/轮胎）挂在车身下，
 ## 已经随车体移动，这里不需要重算；其余视角各自求世界位姿。
@@ -811,9 +811,9 @@ func _physics_process(delta: float) -> void:
 	# 完成圈时打印圈速详情（遥测里另有 JSON 帧）。
 	if _world.laps() > _reported_laps:
 		_reported_laps = _world.laps()
-		print("[ai-lap] LAP %d done: last=%.2f s best=%.2f s sectors=%s valid(last)=%s"
+		print("[ai-lap] LAP %d done: last=%.2f s best=%.2f s sectors=%s valid(last)=%s t=%.3f"
 				% [_world.laps(), _world.last_lap_s(), _world.best_lap_s(),
-					str(_world.last_sector_times_s()), str(_world.last_lap_valid())])
+					str(_world.last_sector_times_s()), str(_world.last_lap_valid()), _elapsed])
 
 	# 驾驶位/机盖/保险杠/轮胎相机是车身子对象，局部变换固定；其余视角每帧求位姿。
 	_update_camera(delta)
@@ -872,6 +872,15 @@ func _parse_size(text: String) -> Vector2i:
 	return Vector2i(width, height)
 
 ## 允许 --car/--track 传 `res://mods/...`、`mods/...` 或裸模组名 `daytona_2017`。
+## 玩家在车辆库里给这台车选的涂装（`garage/skins`）；探针不经过大厅时
+## 也从同一份存档取，避免录像/探针默认退回原厂外观。
+func _saved_livery(car_dir: String) -> String:
+	var settings := get_node_or_null("/root/GameSettings")
+	if settings == null or not settings.has_method("skin_for_car"):
+		return ""
+	return String(settings.call("skin_for_car", car_dir))
+
+
 func _res_path(path: String) -> String:
 	if path.begins_with("res://"):
 		return path

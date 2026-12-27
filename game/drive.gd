@@ -150,7 +150,7 @@ var _started := false
 ## 加载页点了「返回大厅」/场景退出：分帧加载循环与后续车辆生成在下一个检查点退出。
 var _load_cancelled := false
 
-var _audio: FmodSystem
+var _audio: FmodAudio
 var _audio_ready := false
 
 ## 设置页的音量键 → FMOD 总线组。
@@ -425,7 +425,7 @@ func _start_session() -> void:
 	if _load_cancelled:
 		return
 	var audio_started := Time.get_ticks_usec()
-	_setup_audio(car_path)
+	_setup_audio(car_path, ac)
 	if trace:
 		print("[drive] load trace audio: %.1fms" % [
 				float(Time.get_ticks_usec() - audio_started) / 1000.0])
@@ -965,24 +965,19 @@ func _update_opponents() -> void:
 		body.set_controls(input[0], input[1], input[2], false, false, abs_on, tc_on)
 
 
-## 引擎声是可选的：没编 `--features fmod`、车模没有 bank 时只警告，驾驶照常。
-func _setup_audio(car_path: String) -> void:
-	if not ClassDB.class_exists("FmodSystem"):
+## 引擎声是可选的：插件没加载、车模没有 bank 时只警告，驾驶照常。
+func _setup_audio(car_path: String, ac_car = null) -> void:
+	if not ClassDB.class_exists("FmodServer"):
 		return
-	_audio = FmodSystem.new()
+	_audio = FmodAudio.new()
 	add_child(_audio)
-	if not _audio.is_linked():
-		# 默认构建不带 FMOD SDK：静默跳过，不把 play 链路刷成错误。
-		_audio.queue_free()
-		_audio = null
-		return
 	if not _audio.start(96):
 		Log.race_warn("[drive] FMOD 未启动：%s" % _audio.last_error())
 		return
 	# 总线/master bank：内置资源在 user://mods/bundled/audio/，开发机上可能没有。
 	if not _audio.use_bundled_master_bank():
 		Log.race_warn("[drive] 没找到内置 common.bank，音频会退回默认落点")
-	if not _audio.load_car_path(car_path):
+	if not _audio.load_car_path(car_path, ac_car):
 		Log.race_warn("[drive] 车模声效加载失败：%s" % _audio.last_error())
 		return
 	# 限转触发要用断油转速（车辆 spec 里的值，不是拍的红线）。
@@ -1038,8 +1033,6 @@ func _update_audio() -> void:
 	# 位姿一起给：`Event Cone Angle` / `Distance` 是 FMOD 用朝向算出来的内置参数。
 	_audio.set_spatial(_car.global_transform, _camera.global_transform, near_scale)
 	_audio.set_occlusion(_audio_occlusion())
-	if not OS.get_environment("VETTURA_AUDIO_WAV").is_empty():
-		_audio.step_audio()
 
 
 ## 相机与车之间被赛道/护栏挡住时压低直达声。

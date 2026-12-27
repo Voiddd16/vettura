@@ -60,7 +60,7 @@ const AUDIO_GROUPS := {
 @onready var _touch_overlay: Control = $CanvasLayer/TouchOverlay
 
 ## 展厅也放引擎怠速：浮空展示没有声音会像静音预览。
-var _audio: FmodSystem
+var _audio: FmodAudio
 var _audio_ready := false
 var _audio_car_path := ""
 @onready var _sun: DirectionalLight3D = $Sun
@@ -245,16 +245,12 @@ func _update_showroom_audio() -> void:
 
 
 ## 启动 / 换车时的音频加载。同一辆车不重复加载 bank（44 MB，换涂装会走 `_load_car`）。
-func _setup_audio(path: String) -> void:
-	if not ClassDB.class_exists("FmodSystem"):
+func _setup_audio(path: String, ac_car = null) -> void:
+	if not ClassDB.class_exists("FmodServer"):
 		return
 	if _audio == null:
-		_audio = FmodSystem.new()
+		_audio = FmodAudio.new()
 		add_child(_audio)
-		if not _audio.is_linked():
-			_audio.queue_free()
-			_audio = null
-			return
 		if not _audio.start(32):
 			Log.ui_warn("[showroom] FMOD 未启动：%s" % _audio.last_error())
 			_audio.queue_free()
@@ -264,7 +260,7 @@ func _setup_audio(path: String) -> void:
 		return
 	if not _audio.use_bundled_master_bank():
 		Log.ui_warn("[showroom] 没找到内置 common.bank，音频可能静音")
-	if not _audio.load_car_path(path):
+	if not _audio.load_car_path(path, ac_car):
 		Log.ui_warn("[showroom] 车模声效加载失败：%s" % _audio.last_error())
 		_audio_ready = false
 		return
@@ -319,7 +315,7 @@ func _load_car(path: String) -> bool:
 	InputHub.set_touch_steer(0.0)
 	_look_offset = Vector2.ZERO
 
-	_setup_audio(path)
+	_setup_audio(path, car)
 
 	# KN5 的 `WHEEL_*` dummy 在 `AcCar.instantiate()` 后仍按原名保留。
 	var wheel_names := ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"]
