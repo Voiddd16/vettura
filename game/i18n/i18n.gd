@@ -164,6 +164,11 @@ const EN := {
 			"Using qualifying garage-exit setup; locked in parc fermé",
 	"调整后立刻生效；出库锁定后不能再改":
 			"Changes apply immediately; locked once the car leaves the garage",
+	"套用 AI 参考调校": "Apply AI Reference Setup",
+	"AI 参考调校可用（标有 AI 建议值的项），可一键套用后再手动微调":
+			"AI reference setup available for items marked AI; apply it with one click, then fine-tune manually",
+	"AI 110 档飞行圈：原厂 119.73 s → 119.61 s":
+			"AI level 110 flying lap: stock 119.73 s → 119.61 s",
 	"分段 %d/%d    ": "Sector %d/%d    ",
 	"%s上一圈 %s    最佳 %s": "%sLast %s    Best %s",
 	"ABS · TC · 自动挡": "ABS · TC · Auto",

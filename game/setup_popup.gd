@@ -15,6 +15,7 @@ extends Control
 signal closed
 
 const SafeArea := preload("res://game/safe_area.gd")
+const AiSetupReference := preload("res://game/ai_setup_reference.gd")
 
 var _world: Object
 var _car_index := 0
@@ -22,6 +23,9 @@ var _rows: Dictionary = {}  # key -> {slider, value, item}
 var _scroll: ScrollContainer
 var _box: VBoxContainer
 var _hint: Label
+## AI 参考调校（来自 `game/ai_setup_reference.gd`）：`items` 为 key → 建议值。
+var _reference: Dictionary = {}
+var _ai_button: Button
 
 ## 载入/同步时禁止滑杆把初始化误当成用户修改。
 var _syncing := false
@@ -83,6 +87,14 @@ func _ready() -> void:
 	close.pressed.connect(_on_close)
 	body.add_child(close)
 
+	# AI 参考：没有匹配条目时隐藏；有则一键把参考值写进当前调校（随后仍可手调）。
+	_ai_button = Button.new()
+	_ai_button.text = I18n.t("套用 AI 参考调校")
+	_ai_button.custom_minimum_size = Vector2(200, 44)
+	_ai_button.visible = false
+	_ai_button.pressed.connect(_apply_ai_reference)
+	body.add_child(_ai_button)
+
 	_refresh()
 
 
@@ -101,6 +113,14 @@ func _build() -> void:
 		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_box.add_child(empty)
 		return
+
+	# AI 参考（按赛道 + 可调项匹配；没有就什么都不显示）。
+	_reference = AiSetupReference.match_items(
+		str(_world.track_root()), str(_world.track_layout()), items)
+	if _ai_button != null:
+		_ai_button.visible = not _reference.is_empty()
+		if not _reference.is_empty():
+			_ai_button.tooltip_text = I18n.t(String(_reference.get("note", "")))
 
 	# 按 TAB 分组，保持模组里出现的顺序（setup.ini 的节顺序）。
 	var groups: Dictionary = {}
@@ -156,6 +176,16 @@ func _add_row(item: Dictionary) -> void:
 	_rows[key] = {"slider": slider, "value": value, "item": item}
 	slider.value_changed.connect(func(new_value: float) -> void: _on_slider(key, new_value))
 
+	# AI 建议值：只在有参考的项后面显示一个小标签（手动滑杆照常可调）。
+	var reference_items: Dictionary = _reference.get("items", {})
+	if reference_items.has(key):
+		var ai_value := Label.new()
+		ai_value.text = "AI %s" % _format_value(
+			float(reference_items[key]), float(item.get("step", 0.0)))
+		ai_value.tooltip_text = I18n.t(String(_reference.get("note", "")))
+		ai_value.modulate = Color(0.55, 0.85, 1.0)
+		row.add_child(ai_value)
+
 
 func _refresh() -> void:
 	if _world == null:
@@ -177,6 +207,8 @@ func _refresh() -> void:
 		_hint.text = I18n.t("已沿用排位赛出库设置，围场封闭后不能修改")
 	else:
 		_hint.text = I18n.t("调整后立刻生效；出库锁定后不能再改")
+		if not _reference.is_empty():
+			_hint.text += "\n" + I18n.t("AI 参考调校可用（标有 AI 建议值的项），可一键套用后再手动微调")
 
 
 func _on_slider(key: String, value: float) -> void:
@@ -195,6 +227,15 @@ func _format_value(value: float, step: float) -> String:
 	if step >= 1.0:
 		return "%d" % int(round(value))
 	return "%.2f" % value
+
+
+func _apply_ai_reference() -> void:
+	if _world == null or _reference.is_empty():
+		return
+	var items: Dictionary = _reference.get("items", {})
+	for key in items.keys():
+		_world.set_setup(_car_index, String(key), float(items[key]))
+	_refresh()
 
 
 func _on_close() -> void:
