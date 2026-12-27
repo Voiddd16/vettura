@@ -46,7 +46,7 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
   `Master.strings → Master` 顺序加载。
 - **Distance Filter**：通过 `addons/fmod/vettura_plugins.tres`（`FmodPluginsSettings`，
   `plugins_base_path="res://addons/fmod/plugins"`、`dynamic_plugin_list=["fmod_distance_filter"]`）
-  在 FMOD 初始化时自动加载；插件文件已随仓库提供 macOS / Windows / Linux / Android 各架构。
+  在 FMOD 初始化时由生成的 `addons/fmod/plugins` 加载；插件与官方运行库不随仓库提交。
 - **Studio update**：由插件自带的 `FmodRuntime` 每帧调用 `FmodServer.update()`；GDScript
   `FmodAudio` 只负责推参数/3D/音量，不再手动调用 `Studio::update()`。**WavWriterNRT 与
   `step_audio()` 已删除。**
@@ -162,16 +162,16 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
 | 项目 | 当前 |
 | --- | --- |
 | 插件 | `utopia-rise/fmod-gdextension`（master `9c58e89` 基线）+ 我们的 `feat/event-velocity` 提交 `9ed6926`（PR #472） |
-| 随仓库库 | `addons/fmod/libs/{macos,windows,linux,android}`；macOS 由本机从上述分支 + FMOD **2.04.00** 编译，Windows/Linux/Android 用 PR #472 的 CI 产物 |
-| Android 插件 | `addons/fmod/libs/android/fmod-{debug,release}.aar`（含 `fmod.jar`、`libGodotFmod`、FMOD `.so`） |
-| FMOD Distance Filter | `addons/fmod/plugins/<os>/<arch>/…`（macOS 为 2.04.00 源码编译的 universal dylib；Linux/Windows 为 zig 交叉编译；Android 为 NDK 编译） |
+| 生成与运行库 | `addons/fmod` **不入库**；`python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK（SHA-256 锁在 `scripts/audio/fmod.lock.json`）编译固定插件提交 `9ed6926`，macOS 已实测 `fmod_probe` 通过；Windows/Linux 走原生 CI 准备矩阵 |
+| Android 插件 | 需手动/另行准备 AAR；当前 `prepare_fmod_addon.py` 的自动范围是桌面三平台 |
+| FMOD Distance Filter | `addons/fmod/plugins/<os>/<arch>/…`，由准备脚本从官方 2.03.16 源码随宿主原生工具链编译 |
 | 旧 Rust SDK | FMOD 2.02.22 + `libfmod ~2.222` 已随 `ext/audio` / `audio` 的 FMOD 模块删除 |
 
 - **支持目标**：macOS arm64、Windows x86_64/arm64、Linux x86_64/arm64、Android arm64/x86_64。
   `fmod.gdextension` 中 iOS/Web 条目已移除（本项目暂无这些导出目标；Web 的 Godot Bus 也不可用）。
 - **Android 打包**：`export_presets*.cfg` 的 `gradle_build/use_gradle_build=true`；AAR 由
   `addons/fmod/FmodAndroidExportPlugin.gd` 在导出时带入，GODOT 走 Gradle 构建。旧的
-  `pack_fmod.py` 注入 / 对齐 / 重签链路不再执行（脚本保留为历史文件，`android.py` 已不调用）。
+  `pack_fmod` 注入/重签脚本已删除；APK 不压缩内置资源的签名逻辑内聚在 `bundle_resources.py`。
 - **仍需真机验证**：小米 13 / Android 17 上插件 AAR 的启动、权限、音频焦点与延迟；此前
   记录的 error 28 属于旧 Rust 注入路径，迁移后尚未复测。桌面已通过 `fmod_probe` 与短录。
 - **已知限制**：FMOD→Godot 输出固定 stereo（3D 定位仍在 FMOD 内部完成，但不支持 7.1 环绕）；

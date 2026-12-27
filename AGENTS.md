@@ -37,11 +37,11 @@ GDScript 只做 UI/流程。加载时直读 AC 原格式，不做资产转换。
 | `stylized/` | 风格化渲染子项目：玻璃/HUD/颜色/形状/光照/滤镜 shader 框架（纯 shader+GDScript，见其 README） | 不放游戏逻辑/物理/Rust |
 | `tools/` | `kn5-inspect` / `acd-inspect` / `render-inspect` CLI（格式逆向排查用，各自独立工程） | — |
 | `engine/` | **魔改引擎落点**：Godot 补丁序列（`patches/`）、显示能力契约（`display_contract.json`）、扩展 manifest（`mods/`） | 不是 crate；不放引擎源码/二进制 |
-| `scripts/` | Python 标准库构建脚本：`build.py`（host/android/apk/check/test）、`android.py`、`extensions.py`（扩展清单）、`clean.py`、`fetch_fmod.py`、`fetch_godot.py`（给 CI 下 Godot）、`load_probe.py`、`check_platform_refs.py` + `check_platform_excludes.py`（平台目录裁剪的两条检查） | 不是游戏代码 |
+| `scripts/` | Python 标准库脚本：`build.py`、`android.py`、`clean.py`、`fetch.py`/`tools/fetch.py`（通用拉取）、`audio/fetch_fmod.py` + `prepare_fmod_addon.py`（官方 SDK 与生成插件）、`fetch_godot.py`、`load_probe.py`、平台裁剪检查等 | 不是游戏代码 |
 | `.github/workflows/` | `nightly.yml`：每晚全平台构建（check+test / macOS+Linux 导出 / Android APK）；`dev-build.yml`：推 `dev` 分支即出 Windows/Linux/Android 的 dev 包（产物名带构建时间、保留 1 天、失败静默重试 3 次；macOS 只在本地出）。**都不带任何 mod 内容**（`--no-bundle`），靠 `export_presets.example.cfg` 补预设，见 `docs/build/build-guide.md` §5.5–5.6 | 不是可执行代码 |
 | `docs/` | 分类设计文档 + `README.md`（总入口）+ `mobile/`（移动端总览）+ `plans/`（方案文档，如主项目方案评审稿） | — |
 | `mods/` | **游戏 mod 根目录**（车模/赛道/车库，递归扫描自动分类；数 GB，gitignore + `.gdignore`） | **不是测试代码！** |
-| `addons/` | `fmod`（魔改 fmod-gdextension：Godot Audio Bus + On Demand；源码/各平台库/Distance Filter 插件都随仓库）+ `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子，见 `docs/bundled-resources/bundled-resources.md`） | `godot_mcp`/`vettura_bundle` 导出时排除；`fmod` **必须随包导出**（预设 exclude_filter 只点名排除前两者）；`godot_mcp` 的 autoload 会被临时摘除 |
+| `addons/` | `fmod`（**生成目录，不入库**：由 `scripts/prepare_fmod_addon.py` 用官方 FMOD 2.03.16 SDK + 固定插件提交产出）+ `godot_mcp`（AI 操作 Godot 的 MCP 服务）+ `vettura_bundle`（内置资源导出钩子） | `godot_mcp`/`vettura_bundle` 导出时排除；`fmod` 生成后随包导出；`godot_mcp` 的 autoload 会被临时摘除 |
 | `platform/` | **平台专用文件**：`<tag>/`（android/ios/macos/windows/linux/desktop）+ `common/`，导出时按预设的 `exclude_filter` 裁掉别的平台（见 `docs/build/build-guide.md` §5.7） | 不是第二个 `game/`：只放差异，且**禁止** `.tscn`/`preload()` 静态引用 |
 | `third_party/` | Chrono C++ 源码（按需拉取，gitignore，只跟踪 README） | — |
 | `android/` `build/` `target/` `.godot/` `.cache/` | 构建产物 / 缓存 | 全部 gitignore，别提交 |
@@ -79,7 +79,9 @@ python3 scripts/build.py test                        # cargo test（逐 crate）
 cargo check --manifest-path kn5/Cargo.toml
 cargo test  --manifest-path world/Cargo.toml
 
-# 构建 4 个 Rust 扩展（debug）；FMOD 插件库已随 addons/fmod 提供，无需 fetch SDK
+# 首次/更新后准备生成插件（官方 SDK 缓存在 .cache/fmod）；构建前会自动 --check
+python3 scripts/prepare_fmod_addon.py
+# 构建 4 个 Rust 扩展（debug）
 python3 scripts/build.py host
 for d in ext/kn5 ext/sim ext/render ext/controls; do cargo build --manifest-path $d/Cargo.toml; done
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . res://probes/fmod_probe.tscn   # 音频冒烟
@@ -91,7 +93,7 @@ python3 scripts/build.py -p macos+arm64 --flavor release --export               
 python3 scripts/build.py --platform all --dry-run     # 只打印计划
 python3 scripts/build.py check|test|host|android|apk|all   # 固定动作（老用法，详见 scripts/README.md）
 python3 scripts/build.py apk --hud classic                 # HUD 构建选项：auto|gt7|classic|all
-python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk（Gradle 构建；FMOD 随 addons/fmod 的 AAR 进包，无需 fetch/pack_fmod）
+python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk（Gradle 构建；Android AAR 自动化不属于当前准备脚本范围）
 
 # 冒烟（--quit-after N 是帧数不是秒！）
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit-after 1500 res://game/garage_smoke.tscn
@@ -153,14 +155,7 @@ cargo test --manifest-path assets/Cargo.toml --test real_car     -- --ignored   
 3. **Android 链接**：`.cargo/config.toml` 里三个 android target 的
    `-C link-arg=-lc++_shared` 不能删——否则 dlopen 报 `__cxa_pure_virtual`，
    整个 GDExtension 加载失败。
-4. **FMOD 与 APK（已迁移）**：音频改由 `addons/fmod`（fmod-gdextension，Godot Audio Bus +
-   On Demand）提供，旧 Rust `ext/audio`、`audio` 的 FMOD runtime、WavWriterNRT、`pack_fmod.py`
-   注入/重签路径已移除；插件库（macOS/Windows/Linux/Android AAR）与 Distance Filter 插件
-   都在 `addons/fmod/` 下。Android 预设必须 `gradle_build/use_gradle_build=true`，AAR 由
-   `FmodAndroidExportPlugin.gd` 带入；各预设的 `exclude_filter` 只排除 `addons/godot_mcp/*`
-   与 `addons/vettura_bundle/*`，**不要**恢复 `addons/*`。旧 SDK 凭证缓存/`pack_fmod.py` 仅
-   作为历史文件保留，构建不再调用。真机（小米 13 / Android 17）迁移后复测仍遇到
-   `Studio::create` error 28 无声；FMOD 2.02.22 原生库也仍是 4 KiB 对齐，待升级 SDK 后复测。
+4. **FMOD 与 APK（生成目录，不入库）**：`addons/fmod` 由 `python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK 与固定插件提交 `9ed6926` 生成；归档 SHA-256 锁在 `scripts/audio/fmod.lock.json`，凭证放 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，二者都不入库。桌面构建脚本只调用 `prepare_fmod_addon.py --check`，`VETTURA_AUTO_PREPARE=1` 才自动准备。旧 `pack_fmod` 注入链路已删除。Android AAR 自动准备是当前非目标；旧 `fetch_fmod` 官方 2.04/2.02 缓存仅历史遗留。
 5. **`--quit-after N` 是帧数**，不是秒；headless 编辑器会加载 EditorPlugin，
    插件日志走 `log_message` 信号不进 stdout。
 6. **物理引擎**：`project.godot` 用 Jolt（`3d/physics_engine="Jolt Physics"`），

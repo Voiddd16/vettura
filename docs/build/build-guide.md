@@ -131,7 +131,7 @@ target/debug/libvettura_ext_controls.dylib
 
 4 份 Rust 扩展描述文件：`ext/kn5/vettura_kn5.gdextension`、`ext/sim/vettura_sim.gdextension`、
 `ext/render/vettura_render.gdextension`、`ext/controls/vettura_controls.gdextension`；
-音频另由 `addons/fmod/fmod.gdextension` 提供（库与 FMOD 运行期依赖都在 `addons/fmod/libs`）。
+音频另由生成的 `addons/fmod/fmod.gdextension` 提供（先运行 `python3 scripts/prepare_fmod_addon.py`）。
 `ext/*/vettura_*.gdextension` 已把 `macos.debug` 指向这些路径，例如：
 
 ```ini
@@ -308,8 +308,7 @@ Actions 页面手动触发。目的只有一个——**每天都有一次「从�
 3. **Windows 有导出预设**（`export_presets.example.cfg` 的 `Windows Desktop`，
    导出到 `build/windows/Vettura.exe`），但 nightly 只编库——Windows 的导出验证
    放在 dev-build，nightly 保持「最快给出能不能编」的定位。
-4. **FMOD 已随 `addons/fmod` 插件入库**：音频不再需要下载 SDK 或靠 secrets 注入；
-   `addons/fmod/libs/{macos,windows,linux,android}` 与 `addons/fmod/plugins/*` 随仓库提供。
+4. **FMOD 插件生成、不入库**：`scripts/prepare_fmod_addon.py` 用官方 2.03.16 SDK 准备桌面三平台的 `addons/fmod`；归档哈希在 `scripts/audio/fmod.lock.json`，凭证走 `.fmod.env` 或 Secrets。
    两个 workflow 已移除 FMOD SDK 拉取步骤，`--fmod`/`--no-fmod` 只是兼容旧命令的空参数。
    Android 导出改为 Gradle 构建（预设 `gradle_build/use_gradle_build=true`），AAR 由
    `FmodAndroidExportPlugin.gd` 带入，不再导出后注入运行期 `.so` 或重签。
@@ -673,8 +672,8 @@ DYLD_LIBRARY_PATH="$BUILD/lib" /tmp/vettura-probe /tmp/vettura-probe-json
 ## 9. 按场景组合命令
 
 FMOD 音频现在由 `addons/fmod`（fmod-gdextension，Godot Audio Bus + On Demand）与
-GDScript `FmodAudio` 提供，随仓库自带各平台库与 Distance Filter 插件；不需要
-`fetch_fmod.py` / `--features fmod` / `pack_fmod.py`，`--fmod` 与 `--no-fmod` 都只是
+GDScript `FmodAudio` 提供；插件由 `prepare_fmod_addon.py` 从官方 2.03.16 SDK 生成，不入库。
+不需要 `--features fmod` / `pack_fmod.py`，`--fmod` 与 `--no-fmod` 都只是
 兼容旧命令的空参数。`fmod_probe` / `ai_lap` 直接可跑（车模库由 `bundled/` 或 mods 提供）。
 
 ```bash
@@ -776,7 +775,7 @@ godot --headless --path . res://probes/fmod_probe.tscn   # 插件 + bank + 两�
 
 ### 发行打包
 
-`addons/fmod/libs/{macos,windows,linux,android}` 自带插件库与 FMOD 运行期依赖，
+生成的 `addons/fmod/libs` 自带 GDExtension 与官方 FMOD 2.03.16 运行期依赖，
 `.gdextension` 的 `[dependencies]` 由 Godot 导出自动搬运；Distance Filter 插件由
 `addons/fmod/vettura_plugins.tres`（`FmodPluginsSettings`）在初始化时加载并由插件导出逻辑
 随包拷贝。macOS/Windows/Linux 的导出预设已不再排除 `addons/*`（只排除

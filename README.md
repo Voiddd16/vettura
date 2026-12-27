@@ -76,7 +76,7 @@ AI 助手的仓库导航见根目录 [`AGENTS.md`](AGENTS.md)。
 | 传动/环境补全：`power.lut` 全扭矩曲线、涡轮增压滞后、`COAST_REF` 收油制动、软限速器、换挡断油、海拔功率与空气密度 | 可用 |
 | KN5 → Godot 场景（节点树 / ArrayMesh / 贴图 / 材质） | 可用 |
 | Godot 扩展类（`Kn5File` / `Kn5SceneBuilder` / `AcCar` / `VehicleBody` / `WorldBody` / `AcVisualCompat` / `VetturaLogger` / `ControlHub`） | 可用，见 `probes/baseline.tscn`；分属 4 个独立 Rust 扩展 |
-| AC 车模声浪 | 由 `addons/fmod`（fmod-gdextension）与 GDScript `FmodAudio` 播放；`audio/` 只保留 GUID 事件表与 bank 定位。Android 17 真机启动问题待升级 FMOD SDK 后复测 |
+| AC 车模声浪 | 由生成的 `addons/fmod`（fmod-gdextension，官方 FMOD 2.03.16）与 GDScript `FmodAudio` 播放；`audio/` 只保留 GUID 事件表与 bank 定位。macOS 2.03.16 已通过 `fmod_probe`，Android 真机待复测 |
 
 ```bash
 python3 scripts/build.py check                     # cargo check + clippy（逐 crate）
@@ -228,7 +228,7 @@ mods/
 
 工程脚本放在 `scripts/`，只用 Python 标准库（`python3` 直接跑，无需 uv/venv）；目前提供：
 
-- `scripts/fetch_fmod.py`：拉取 FMOD Engine SDK 2.02.22 并编译 mod bank 所需 DSP 插件
-- `scripts/pack_fmod.py`：把 FMOD 运行期动态库拷进 Godot 导出目录（发行包必需）
+- `scripts/fetch.py`：通用下载/校验/缓存/解压工具，带终端日志与进度条
+- `scripts/prepare_fmod_addon.py`：从官方 FMOD 2.03.16 SDK 生成并安装桌面三平台的 `addons/fmod`（生成目录不入库）
 
 用法见 [`scripts/README.md`](scripts/README.md)。

@@ -11,7 +11,7 @@
 scripts/
 ├── build.py  android.py  clean.py  bundle_resources.py      ← 入口（转发 build/）
 ├── android_device_test.py                                  ← 入口（转发 tools/）
-├── fetch_fmod.py  pack_fmod.py                             ← 入口（转发 audio/）
+├── fetch.py  fetch_fmod.py  prepare_fmod_addon.py          ← 入口（转发 tools/、audio/）
 ├── fetch_godot.py                                          ← 下载 Godot 给 CI / 无 Godot 的机器
 ├── check_platform_excludes.py  check_platform_refs.py      ← 平台目录裁剪的两条检查
 ├── load_probe.py  capture_telemetry.py  record_ai_lap.py
@@ -26,9 +26,11 @@ scripts/
 │   ├── extensions.py        扩展清单（唯一事实来源，跨簇共用）
 │   ├── hud_build.py         HUD 风格构建选项
 │   └── tui.py               纯标准库终端 UI
-├── audio/     FMOD SDK 与运行期
-│   ├── fetch_fmod.py        拉 SDK / 编译 DSP 插件
-│   └── pack_fmod.py         拷运行期库 / 注入 APK / 重签
+├── audio/     FMOD 官方 SDK 与生成插件
+│   ├── fetch_fmod.py        官方 2.03.16 下载/校验/解压
+│   ├── fmod.lock.json       官方归档 SHA-256 锁
+│   ├── prepare_fmod_addon.py 编译插件并安装到生成的 addons/fmod
+│   └── fmod_overlay/        fmod.gdextension 与项目特化配置
 └── tools/     验证 · 探针 · 录制 · 杂项
     ├── load_probe.py        合成车模加载性能探针
     ├── capture_telemetry.py UDP 遥测抓取
@@ -50,11 +52,11 @@ scripts/
 
 命令仍从仓库根执行，**不需要带簇名**：
 
-> **FMOD 构建已迁移**：音频由 `addons/fmod`（fmod-gdextension，Godot Audio Bus +
-> On Demand）与 GDScript `FmodAudio` 提供；插件库（macOS/Windows/Linux/Android AAR）与
-> Distance Filter 插件随仓库放在 `addons/fmod/`，构建/导出不再调用
-> `scripts/fetch_fmod.py` 或 `scripts/audio/pack_fmod.py`（这两个脚本仅作为历史工具保留，
-> 用于重新下载 SDK / 研究）。`build.py --fmod/--no-fmod` 与 `android.py --fmod` 均被忽略。
+> **FMOD 构建**：`addons/fmod` 是生成目录，不入库；先运行
+> `python3 scripts/prepare_fmod_addon.py`（官方 2.03.16 SDK + 固定插件提交）。
+> 通用下载/进度/校验在 `scripts/tools/fetch.py`；官方账号拉取在 `audio/fetch_fmod.py`。
+> 桌面构建前会自动 `--check`，缺失时给出准备命令；`VETTURA_AUTO_PREPARE=1` 才自动调用准备。
+> 旧 `pack_fmod.py` 已删除；Android AAR 自动准备不属于当前范围。
 
 ## Android（Gradle 构建 + 插件 AAR）
 
@@ -255,10 +257,10 @@ python3 scripts/clean.py quick --run         # 只清增量缓存/探针产物�
 python3 scripts/clean.py all --run           # 全清（下次编译全量重编，记得重编 android 库）
 ```
 
-FMOD 版本与插件的对应关系见
-[`../docs/audio/audio-integration.md`](../docs/audio/audio-integration.md)。旧
-`scripts/fetch_fmod.py` 仍从 `.fmod.env` / `FMOD_USER` / `FMOD_PASS` 取凭证，但**正常构建
-与导出已经不需要它**；SDK 二进制不入库，插件运行期库由 `addons/fmod/libs` 随仓库提供。
+FMOD 版本与插件对应关系见 [`../docs/audio/audio-integration.md`](../docs/audio/audio-integration.md)。
+首次在干净环境构建桌面版前运行 `python3 scripts/prepare_fmod_addon.py`；凭证从 `.fmod.env` 或
+`FMOD_USER`/`FMOD_PASS` 读取，官方归档哈希锁定在 `scripts/audio/fmod.lock.json`。
+生成的 `addons/fmod` 与 `.cache/fmod` 都不入库。
 
 ## 平台 × 架构：产物落在哪
 
@@ -283,14 +285,13 @@ FMOD 版本与插件的对应关系见
 - 导出路径不写死：`--export` 时从 `export_presets.cfg` 读 `export_path`，
   同一个预设只导出一次（macOS 不会按架构各导一遍）。
 
-## 打包 FMOD 运行期（已内置在插件里）
+## 准备 FMOD 插件（生成目录，不入库）
 
-`addons/fmod/libs/{macos,windows,linux,android}` 已随仓库提供 FMOD 运行期库与 GDExtension；
-Godot 导出时由 `.gdextension` 的 `[dependencies]`/导出插件自动搬运，Distance Filter 插件由
-`FmodPluginsSettings` 的导出逻辑搬运，不再需要运行 `scripts/audio/pack_fmod.py`。旧的
-`fetch_fmod.py` / `pack_fmod.py` 仅作为历史工具保留，不在构建链路中。
-
-
+- 准备：`python3 scripts/prepare_fmod_addon.py [--platform macos|linux|windows]`；当前宿主原生构建，CI 三平台矩阵见 `.github/workflows/prepare-fmod.yml`。
+- 检查：`python3 scripts/prepare_fmod_addon.py --check --platform <平台>`，只读 `addons/fmod/.ready.json`。
+- 下载/进度/校验/解压由 `scripts/tools/fetch.py` 提供；官方账号认证在 `scripts/audio/fetch_fmod.py`。
+- 生成的插件与官方运行库供 Godot `.gdextension` 导出自动携带；旧 `pack_fmod` 注入/重签已删除。
+- Android AAR 自动准备尚未纳入这套准备脚本。
 ## nightly 构建（GitHub Actions）
 
 `.github/workflows/nightly.yml`，每晚 UTC 19:00（北京 03:00）跑一次，也可手动触发。
@@ -345,14 +346,14 @@ python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() �
 | 外部程序 | 用到的脚本 | 说明 |
 | --- | --- | --- |
 | Python ≥ 3.10 | 全部 | 唯一必需项，无需 venv / uv / pip |
-| adb（platform-tools） | `android_device_test.py` / `pack_fmod.py` | 实机测试需设备开启「USB 调试」并解锁屏幕 |
+| adb（platform-tools） | `android_device_test.py` | 实机测试需设备开启「USB 调试」并解锁屏幕 |
 | Godot 4.8 | `android.py` / `load_probe.py` / `run_ai_lap_test.py` / `record_ai_lap.py` | 可用 `--godot` 或 `$GODOT` 指定路径；没有时 `fetch_godot.py` 可下一份 |
 | cargo / rustup | `build.py` / `android.py` / `run_ai_lap_test.py` | 编译扩展与跑测试 |
 | ffmpeg + ffprobe | `run_ai_lap_test.py` / `record_ai_lap.py` | 仅录像流程；自动探测 PATH，`run_ai_lap_test.py` 可用 `--ffmpeg` / `--ffprobe` 指定 |
-| 7z（p7zip） | `fetch_fmod.py` | 仅在解 Windows 安装包时需要 |
-| Android NDK | `fetch_fmod.py` / `android.py` | 仅在编 Android 扩展与 FMOD Distance Filter 插件时需要 |
-| Android build-tools | `pack_fmod.py` | 仅在把 FMOD 注入 APK 时需要（`zipalign` / `apksigner`） |
-| fmod.com 账号 | `fetch_fmod.py` / `pack_fmod.py` | 写在仓库根 `.fmod.env` 或环境变量 |
+| 7z（p7zip）/ MSVC | `fetch_fmod.py` / `prepare_fmod_addon.py` | 仅 Windows 宿主原生准备时需要 |
+| Android NDK | `android.py` | 编 Android 扩展时需要；FMOD AAR 自动准备不在当前范围 |
+| Android build-tools | `bundle_resources.py`（不压缩内置资源时） | `zipalign` / `apksigner` 由内聚逻辑调用 |
+| fmod.com 账号 | `fetch_fmod.py` | 写在仓库根 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，不入库 |
 
 不需要录音/APK 时，只要 Python 标准库 + Godot 即可跑大部分脚本。
 未来若确实需要第三方包，**先评估能否用标准库替代**；无法替代时再在

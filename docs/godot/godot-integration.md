@@ -186,7 +186,7 @@ if car.open("res://cars/my_car"):
 
 ### `FmodAudio`（GDScript 节点，`addons/fmod` 插件）
 
-FMOD 不再是 Rust `ext/*` 扩展类。`addons/fmod` 提供 `FmodServer` / `FmodEvent` 原生插件，
+FMOD 不再是 Rust `ext/*` 扩展类。生成的 `addons/fmod`（由 `scripts/prepare_fmod_addon.py` 从官方 2.03.16 SDK 构建）提供 `FmodServer` / `FmodEvent` 原生插件，
 `game/audio/fmod_audio.gd` 的 `FmodAudio` 负责加载 bank、事件实例生命周期、车辆参数、
 3D/遮挡与音量；`game/audio/sound_config.gd` 解析车模 `sounds.ini` / `engine*.ini`。
 

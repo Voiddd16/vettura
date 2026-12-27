@@ -61,7 +61,7 @@ world 装进 Jolt。坐标系与单位约定（原 `vettura-core`）已并入
 | `ext/sim/` | `vettura-ext-sim` | 扩展：`AcCar`、`VehicleBody`、`WorldBody`、`VetturaLogger` |
 | `ext/render/` | `vettura-ext-render` | 扩展：`AcVisualCompat` |
 | `ext/controls/` | `vettura-ext-controls` | 扩展：`ControlHub` |
-| `addons/fmod/` | fmod-gdextension 插件 | GDScript `FmodAudio` / `FmodSoundConfig` 使用的 FMOD 运行时与平台库 |
+| `addons/fmod/`（生成） | fmod-gdextension 插件 | 由 `prepare_fmod_addon.py` 从官方 2.03.16 SDK 与固定插件提交生成，不入库 |
 | `tools/` | `kn5-inspect` / `acd-inspect` / `vettura-render-inspect` | 命令行检查工具（各自独立工程） |
 
 **Godot 场景分工**（约定，不要混放）：
