@@ -61,51 +61,51 @@ windows.release.arm64 = {
 }
 linux.editor.x86_64 = {
 "libs/linux/x86_64/libfmodL.so": "",
-"libs/linux/x86_64/libfmodL.so.15": "",
-"libs/linux/x86_64/libfmodL.so.15.0": "",
+"libs/linux/x86_64/libfmodL.so.14": "",
+"libs/linux/x86_64/libfmodL.so.14.16": "",
 "libs/linux/x86_64/libfmodstudioL.so": "",
-"libs/linux/x86_64/libfmodstudioL.so.15": "",
-"libs/linux/x86_64/libfmodstudioL.so.15.0": ""
+"libs/linux/x86_64/libfmodstudioL.so.14": "",
+"libs/linux/x86_64/libfmodstudioL.so.14.16": ""
 }
 linux.editor.arm64 = {
 "libs/linux/arm64/libfmodL.so": "",
-"libs/linux/arm64/libfmodL.so.15": "",
-"libs/linux/arm64/libfmodL.so.15.0": "",
+"libs/linux/arm64/libfmodL.so.14": "",
+"libs/linux/arm64/libfmodL.so.14.16": "",
 "libs/linux/arm64/libfmodstudioL.so": "",
-"libs/linux/arm64/libfmodstudioL.so.15": "",
-"libs/linux/arm64/libfmodstudioL.so.15.0": ""
+"libs/linux/arm64/libfmodstudioL.so.14": "",
+"libs/linux/arm64/libfmodstudioL.so.14.16": ""
 }
 linux.debug.x86_64 = {
 "libs/linux/x86_64/libfmodL.so": "",
-"libs/linux/x86_64/libfmodL.so.15": "",
-"libs/linux/x86_64/libfmodL.so.15.0": "",
+"libs/linux/x86_64/libfmodL.so.14": "",
+"libs/linux/x86_64/libfmodL.so.14.16": "",
 "libs/linux/x86_64/libfmodstudioL.so": "",
-"libs/linux/x86_64/libfmodstudioL.so.15": "",
-"libs/linux/x86_64/libfmodstudioL.so.15.0": ""
+"libs/linux/x86_64/libfmodstudioL.so.14": "",
+"libs/linux/x86_64/libfmodstudioL.so.14.16": ""
 }
 linux.debug.arm64 = {
 "libs/linux/arm64/libfmodL.so": "",
-"libs/linux/arm64/libfmodL.so.15": "",
-"libs/linux/arm64/libfmodL.so.15.0": "",
+"libs/linux/arm64/libfmodL.so.14": "",
+"libs/linux/arm64/libfmodL.so.14.16": "",
 "libs/linux/arm64/libfmodstudioL.so": "",
-"libs/linux/arm64/libfmodstudioL.so.15": "",
-"libs/linux/arm64/libfmodstudioL.so.15.0": ""
+"libs/linux/arm64/libfmodstudioL.so.14": "",
+"libs/linux/arm64/libfmodstudioL.so.14.16": ""
 }
 linux.release.x86_64 = {
 "libs/linux/x86_64/libfmod.so": "",
-"libs/linux/x86_64/libfmod.so.15": "",
-"libs/linux/x86_64/libfmod.so.15.0": "",
+"libs/linux/x86_64/libfmod.so.14": "",
+"libs/linux/x86_64/libfmod.so.14.16": "",
 "libs/linux/x86_64/libfmodstudio.so": "",
-"libs/linux/x86_64/libfmodstudio.so.15": "",
-"libs/linux/x86_64/libfmodstudio.so.15.0": ""
+"libs/linux/x86_64/libfmodstudio.so.14": "",
+"libs/linux/x86_64/libfmodstudio.so.14.16": ""
 }
 linux.release.arm64 = {
 "libs/linux/arm64/libfmod.so": "",
-"libs/linux/arm64/libfmod.so.15": "",
-"libs/linux/arm64/libfmod.so.15.0": "",
+"libs/linux/arm64/libfmod.so.14": "",
+"libs/linux/arm64/libfmod.so.14.16": "",
 "libs/linux/arm64/libfmodstudio.so": "",
-"libs/linux/arm64/libfmodstudio.so.15": "",
-"libs/linux/arm64/libfmodstudio.so.15.0": ""
+"libs/linux/arm64/libfmodstudio.so.14": "",
+"libs/linux/arm64/libfmodstudio.so.14.16": ""
 }
 macos.editor  = {
 "libs/macos/libfmodL.dylib": "",
