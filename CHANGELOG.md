@@ -29,6 +29,34 @@
   `mod_library_smoke` 新增嵌套 Suzuka 包装目录断言；`drive_smoke` 新增控制菜单
   自动暂停/恢复、按钮尺寸与暴雨写入断言；`i18n_smoke` 补新文案。
 
+### 修复：移动端控制菜单、开赛配置、赛道分类与车库占位方块
+
+- **移动端暂停菜单**（`drive.tscn` / `drive.gd`）：右上角控制按钮放大到 60×60，
+  下拉项统一 56 px 高并按安全区避让刘海；展开菜单自动暂停整棵树与 FMOD，
+  清零踏板/方向盘残余输入，点「继续游戏」恢复。「设置 / 视角 / 重置 / 大厅」
+  都在同一菜单内，`Esc`/Start 也走该菜单。
+- **开始游戏菜单**（新增 `race_setup.tscn` / `race_setup.gd`）：大厅「开始游戏」
+  先进入配置页，集中选择车辆、涂装、赛道与布局、天气（晴天/小雨/暴雨）、
+  AI 对手数量（0 = 自由驾驶）和模式（正赛/排位/练习/冲刺，以及周末清单），确认后统一写入
+  `GameSettings` 再进驾驶页。`[race] weather` 新增并落盘；进赛道后写入
+  `WorldBody.set_weather`，物理抓地与 WeatherFX/RainSystem 视觉一起生效。
+- **赛道分类**（`mod_library.gd` / `bundle_resources.py`）：外层包装目录即使只
+  放了一张预览/备用 `.kn5`，只要子树里还有 `models*.ini`（如 Suzuka 的
+  `assettocorsa/content/tracks/...`）就不再抢先判成车库并停止递归；同时
+  `models.ini` 大小写识别与布局枚举保持一致；打包脚本先做根目录 `.kn5` 快速
+  判断再递归，并对不可读子目录降级跳过（新增 `test_bundle_resources.py`）。
+- **车库占位方块**（`godot/kn5/src/builder.rs`）：默认仍只跳过与主 LOD 包围盒
+  重合的重复低模；车库/展厅加载通过 `Kn5SceneBuilder.start_with_options(..., true)`
+  额外隐藏次级低模占位盒，车辆和赛道不受影响；没有主 LOD 的模型仍保留其唯一网格。
+  新增三条 Rust 单测。
+- **Android APK 首次启动卡 Godot logo**（`scripts/build/android.py` /
+  `bundle_resources.py`）：auto 模式把 APK 内的 `assets/bundled_payload.zip`
+  改为 `ZIP_STORED` 并清掉漏进包的原始 bundled 文件，避免 Android 首次解压
+  700 MB 级嵌套 zip 时卡死（新增 `test_bundle_resources.py` 覆盖）。
+- **测试**：`race_setup_smoke` 新增（六项选择、48 px 触控高度、设置落盘）；
+  `mod_library_smoke` 新增嵌套 Suzuka 包装目录断言；`drive_smoke` 新增控制菜单
+  自动暂停/恢复、按钮尺寸与暴雨写入断言；`i18n_smoke` 补新文案。
+
 ### 文档：根许可证采用 MIT + NO CLAUDE License（MITNC-1.0）
 
 - 根目录新增 `LICENSE`（取自 `the-shop/mitnc` 的 v1.0 冻结文本，版权人改为

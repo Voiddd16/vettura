@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -59,6 +60,53 @@ class GarageClassificationTests(unittest.TestCase):
 
         with mock.patch.object(bundled, "is_track_dir", side_effect=flaky_track):
             self.assertFalse(bundled._has_nested_drivable_mod(root))
+
+
+class ApkBundledEntryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_apk(self) -> tuple[Path, bytes]:
+        apk = self.root / "test.apk"
+        payload = b"PK-fake-payload-" * 100
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr(zipfile.ZipInfo("assets/bundled_payload.zip"),
+                             payload, compress_type=zipfile.ZIP_DEFLATED)
+            archive.writestr("assets/bundled/audio/raw.bank", b"raw",
+                             compress_type=zipfile.ZIP_DEFLATED)
+            archive.writestr("assets/other.txt", b"keep")
+        return apk, payload
+
+    def test_auto_mode_stores_payload_and_drops_raw_bundled(self) -> None:
+        apk, payload = self._make_apk()
+        with mock.patch.object(bundled, "_align_and_sign") as sign:
+            changed = bundled.store_in_apk(apk, compressed=True)
+        self.assertGreater(changed, 0)
+        sign.assert_called_once_with(apk)
+        with zipfile.ZipFile(apk) as archive:
+            infos = {info.filename: info for info in archive.infolist()}
+            self.assertNotIn("assets/bundled/audio/raw.bank", infos)
+            self.assertEqual(infos["assets/bundled_payload.zip"].compress_type,
+                             zipfile.ZIP_STORED)
+            self.assertEqual(archive.read("assets/bundled_payload.zip"), payload)
+            self.assertEqual(archive.read("assets/other.txt"), b"keep")
+
+    def test_none_mode_stores_raw_bundled(self) -> None:
+        apk = self.root / "test_none.apk"
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr("assets/bundled/audio/raw.bank", b"raw",
+                             compress_type=zipfile.ZIP_DEFLATED)
+        with mock.patch.object(bundled, "_align_and_sign") as sign:
+            changed = bundled.store_in_apk(apk, compressed=False)
+        self.assertEqual(changed, 1)
+        sign.assert_called_once_with(apk)
+        with zipfile.ZipFile(apk) as archive:
+            info = archive.getinfo("assets/bundled/audio/raw.bank")
+            self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
 
 
 if __name__ == "__main__":

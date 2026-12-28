@@ -431,25 +431,40 @@ def _align_and_sign(apk: Path) -> None:
     print("[ok] 签名校验通过（debug keystore）")
 
 
-def store_in_apk(apk: Path) -> int:
-    """把 APK 里 `assets/bundled/*` 改成 ZIP_STORED（不压缩模式专用）。
+def store_in_apk(apk: Path, compressed: bool | None = None) -> int:
+    """整理 APK 里的内置资源条目，必要时重签 APK。
 
-    切回 `auto` 后原始目录被插件跳过，这个函数自然没有条目可改。
+    - `compressed=True`（auto 模式）：把 `assets/bundled_payload.zip` 改成
+      `ZIP_STORED`。Android 上 Godot 的 `ZIPReader` 打开 APK 内 deflate 压缩的
+      700 MB 级嵌套 zip 会卡在首次启动解压（真机实测 100% CPU 不进大厅）；
+      同时丢弃意外漏进包的 `assets/bundled/*` 原始文件，避免与 payload 重复。
+    - `compressed=False`（none 模式）：把 `assets/bundled/*` 原始文件改成
+      `ZIP_STORED`，运行时直接逐文件拷贝。
     """
     import zipfile
 
+    if compressed is None:
+        compressed = wants_compression()
     temporary = apk.with_name(apk.name + ".bundled.tmp")
     count = 0
     with zipfile.ZipFile(apk) as source, zipfile.ZipFile(temporary, "w") as target:
         for info in source.infolist():
             name = info.filename
+            if compressed and name.startswith("assets/bundled/"):
+                # auto 模式原始目录不应进包；漏进来的文件在这里兜底移除。
+                count += 1
+                continue
             entry = zipfile.ZipInfo(name, date_time=info.date_time)
             entry.external_attr = info.external_attr
-            if name.startswith("assets/bundled/") and info.compress_type != zipfile.ZIP_STORED:
-                entry.compress_type = zipfile.ZIP_STORED
-                count += 1
-            else:
-                entry.compress_type = info.compress_type
+            entry.compress_type = info.compress_type
+            if compressed and name == "assets/bundled_payload.zip":
+                if info.compress_type != zipfile.ZIP_STORED:
+                    entry.compress_type = zipfile.ZIP_STORED
+                    count += 1
+            elif not compressed and name.startswith("assets/bundled/"):
+                if info.compress_type != zipfile.ZIP_STORED:
+                    entry.compress_type = zipfile.ZIP_STORED
+                    count += 1
             target.writestr(entry, source.read(name))
     temporary.replace(apk)
     if count:

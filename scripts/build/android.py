@@ -608,13 +608,14 @@ def step_export(args: argparse.Namespace) -> None:
         if not apk.exists():
             raise RuntimeError("导出命令成功但 APK 不存在")
         print(f"APK: {apk} ({apk.stat().st_size / 1e6:.1f} MB)")
-        # 压缩模式由 EditorExportPlugin 注入 payload，原始目录不进包，无需处理。
-        # 不压缩模式才把 APK 里的 bundled 条目改成 STORED（Godot 默认 deflate）。
+        # 压缩模式：payload 必须 STORED（APK 内 deflate 的嵌套 zip 在 Android 上
+        # 首次解压会卡死），并清理漏进包的原始 bundled 文件。
+        # 不压缩模式：把原始 bundled 文件改成 STORED，运行时逐文件拷贝。
         import bundle_resources
-        if bundle_resources.has_content() and not bundle_resources.wants_compression():
-            with Step("内置资源设为不压缩"):
+        if bundle_resources.has_content():
+            with Step("整理内置资源 APK 条目"):
                 count = bundle_resources.store_in_apk(apk)
-            print(f"  已设 {count} 个 bundled 条目为不压缩（STORED）")
+                print(f"  已整理 {count} 个内置资源 APK 条目（payload/原始文件不压缩）")
     finally:
         if changed:
             restore = restore_project_godot()
