@@ -10,6 +10,7 @@
 | [`architecture/architecture-overview.md`](architecture/architecture-overview.md) | **先读这个**：crate 分层、4 个 Rust 扩展与 `addons/fmod` 插件的职责边界、关键数据流 |
 | [`godot/godot-integration.md`](godot/godot-integration.md) | Godot 4.8 集成：扩展类接口、`.gdextension` 配置、场景探针与冒烟层次 |
 | [`build/build-guide.md`](build/build-guide.md) | 环境要求、各产物编译命令、导出与发行打包流程 |
+| [`build/release-checklist.md`](build/release-checklist.md) | SemVer 与 alpha/beta/rc 发版清单：版本号同步落点、验证、打 tag、CI 出包与 Pre-release |
 | [`bundled-resources/bundled-resources.md`](bundled-resources/bundled-resources.md) | 编译时内置资源 `bundled/` 的分类规则与打进包、拷到 `user://mods/bundled/` 的机制 |
 | [`../engine/README.md`](../engine/README.md) | 魔改引擎落点：Godot 补丁序列、显示能力契约与 FSR3.1 扩展 manifest |
 | [`roadmap/project-roadmap.md`](roadmap/project-roadmap.md) | 阶段进度（Phase 0–16）与项目非目标 |
