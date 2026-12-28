@@ -1,89 +1,96 @@
-name: 缺陷报告
-description: 报告崩溃、加载失败、物理手感、音频、渲染、UI 或平台相关缺陷
+name: 缺陷报告 / Bug Report
+description: 报告崩溃、加载失败、物理手感、音频、渲染、UI 或平台缺陷 / Report crashes, loading, physics, audio, rendering, UI or platform defects
 title: "[Bug]: "
 labels: "bug, status:needs-triage"
 body:
   - type: markdown
     attributes:
       value: |
-        请先搜索已有 issue，并对照 [`CHANGELOG.md`](https://github.com/Voiddd16/vettura/blob/main/CHANGELOG.md) 与 [`docs/README.md`](https://github.com/Voiddd16/vettura/blob/main/docs/README.md)。
-        当前 `0.1.0-beta` 阶段优先处理 blocker / 严重缺陷与必要兼容性修复；界面语言或译文相关问题请使用「本地化 / 翻译」模板。
+        请先搜索已有 issue，并对照 [`CHANGELOG.md`](https://github.com/Voiddd16/vettura/blob/main/CHANGELOG.md) 与 [`docs/README.md`](https://github.com/Voiddd16/vettura/blob/main/docs/README.md)。当前 `0.1.0-beta` 阶段优先处理 blocker / 严重缺陷与必要兼容性修复；界面语言或译文问题请使用「本地化 / 翻译」模板。
 
         **资产与凭证红线**：不要上传 AC 模组文件（`.kn5` / `data.acd` / 贴图 / 整包）、`addons/fmod` 二进制、`.fmod.env` 或 FMOD 账号密码；只贴文字日志与必要的 INI 字段。
 
-        **日志位置**：`user://logs/vettura.<日期>.log`（macOS 默认在 `~/Library/Application Support/Godot/app_userdata/Vettura/logs/`）。`dev` flavor 强制开启日志，大厅右下角显示 `dev · 构建时间 · commit` 构建戳，请一并抄录。
+        **日志位置**：`user://logs/vettura.<日期>.log`（macOS 默认 `~/Library/Application Support/Godot/app_userdata/Vettura/logs/`）。`dev` flavor 强制开启日志，大厅右下角显示 `dev · 构建时间 · commit` 构建戳，请一并抄录。
+
+        ---
+
+        **English**: Please search existing issues and check [`CHANGELOG.md`](https://github.com/Voiddd16/vettura/blob/main/CHANGELOG.md) and [`docs/README.md`](https://github.com/Voiddd16/vettura/blob/main/docs/README.md) first. `0.1.0-beta` focuses on blockers, severe defects and necessary compatibility fixes; for UI language or translation issues, use the "Localization / Translation" template instead.
+
+        **Asset & credential red line**: Do NOT upload AC mod files (`.kn5`, `data.acd`, textures, full packs), `addons/fmod` binaries, `.fmod.env`, or FMOD credentials. Paste text logs and only necessary INI fields.
+
+        **Logs**: `user://logs/vettura.<date>.log` (macOS default `~/Library/Application Support/Godot/app_userdata/Vettura/logs/`). The `dev` flavor forces logging and shows a `dev · build time · commit` stamp in the lobby's bottom-right corner; please include it.
 
   - type: dropdown
     id: severity
     attributes:
-      label: 影响级别
-      description: 当前处于公开 beta，请如实评估阻塞程度
+      label: 影响级别 / Severity
+      description: "当前处于公开 beta，请如实评估阻塞程度 / Public beta: please assess the blocking impact honestly"
       options:
-        - 阻断（崩溃 / 无法进入游戏 / 无法驾驶，blocker）
-        - 严重（核心功能失效或数据错误，无可用绕行方式）
-        - 一般（影响体验，有绕行方式）
-        - 轻微（外观、细节或小瑕疵）
+        - 阻断（崩溃 / 无法进入游戏 / 无法驾驶） / Blocker (crash, cannot launch or drive)
+        - 严重（核心功能失效或数据错误，无绕行方式） / Severe (core feature broken, no workaround)
+        - 一般（影响体验，有绕行方式） / Moderate (impacts experience, workaround exists)
+        - 轻微（外观、细节或小瑕疵） / Minor (cosmetic or small blemish)
     validations:
       required: true
 
   - type: dropdown
     id: category
     attributes:
-      label: 问题类别
+      label: 问题类别 / Category
       options:
-        - 启动 / 崩溃
-        - 模组加载 / 赛道识别
-        - 驾驶物理 / 手感
-        - 音频（FMOD / 声浪）
-        - 渲染 / FX / 性能
-        - UI / HUD / 设置
-        - 赛会规则 / 比赛周末 / 计时
-        - 输入 / 触屏 / 体感
-        - 存档 / 目录 / 权限
-        - 其他
+        - 启动 / 崩溃 / Launch or crash
+        - 模组加载 / 赛道识别 / Mod loading or track detection
+        - 驾驶物理 / 手感 / Vehicle physics or handling
+        - 音频（FMOD / 声浪） / Audio (FMOD / engine sound)
+        - 渲染 / FX / 性能 / Rendering, FX or performance
+        - UI / HUD / 设置 / UI, HUD or settings
+        - 赛会规则 / 比赛周末 / 计时 / Race control, weekend or timing
+        - 输入 / 触屏 / 体感 / Input, touch or gyro
+        - 存档 / 目录 / 权限 / Saves, directories or permissions
+        - 其他 / Other
     validations:
       required: true
 
   - type: input
     id: version
     attributes:
-      label: 版本与构建信息
-      description: 包含 config/version、flavor（dev / release）、大厅构建戳中的 commit 与时间、获取来源
-      placeholder: "例如：0.1.0-beta.1 · dev · commit 6ed25ef · Actions dev 包"
+      label: 版本与构建信息 / Version & Build
+      description: 包含 config/version、flavor（dev / release）、大厅构建戳中的 commit 与时间、获取来源 / Include config/version, flavor, lobby build stamp (commit + time) and source
+      placeholder: "例如 / e.g. 0.1.0-beta.1 · dev · commit 6ed25ef · Actions dev build"
     validations:
       required: true
 
   - type: dropdown
     id: platform
     attributes:
-      label: 运行平台
+      label: 运行平台 / Platform
       options:
-        - Android 真机
+        - Android 真机 / Android device
         - macOS
         - Windows
         - Linux
-        - 其他
+        - 其他 / Other
     validations:
       required: true
 
   - type: input
     id: environment
     attributes:
-      label: 环境与硬件
-      description: 自编译时请注明 Godot 与 Rust 版本；真机问题请注明机型、芯片、系统版本与 GPU
-      placeholder: "例如：Godot 4.8 / Rust 1.101 / 小米 13 · Android 17 · Adreno 740"
+      label: 环境与硬件 / Environment & Hardware
+      description: 自编译时注明 Godot 与 Rust 版本；真机问题注明机型、芯片、系统版本与 GPU / Include Godot & Rust versions if self-built; for devices include model, SoC, OS version and GPU
+      placeholder: "例如 / e.g. Godot 4.8 / Rust 1.101 / Xiaomi 13 · Android 17 · Adreno 740"
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 按顺序列出操作，说明是否能稳定复现
+      label: 复现步骤 / Steps to Reproduce
+      description: 按顺序列出操作，说明是否能稳定复现 / List steps in order and note whether it reproduces reliably
       placeholder: |
-        1. 进入大厅，选择……
-        2. 点击……
-        3. 出现……
+        1. 进入大厅，选择…… / Open the lobby, select...
+        2. 点击…… / Click...
+        3. 出现…… / Observe...
     validations:
       required: true
       min_length: 10
@@ -91,42 +98,42 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: 预期行为
+      label: 预期行为 / Expected Behavior
     validations:
       required: true
 
   - type: textarea
     id: actual
     attributes:
-      label: 实际行为
+      label: 实际行为 / Actual Behavior
     validations:
       required: true
 
   - type: dropdown
     id: mods_dependency
     attributes:
-      label: 是否依赖本地 AC 模组
+      label: 是否依赖本地 AC 模组 / Requires Local AC Mods
       options:
-        - 需要 mods/ 中的车或赛道才能复现
-        - 不需要（大厅 / UI / 空场景即可复现）
-        - 不确定
+        - 需要 mods/ 中的车或赛道才能复现 / Yes, needs a car or track in mods/
+        - 不需要（大厅 / UI / 空场景即可复现） / No (reproduces in lobby / UI / empty scene)
+        - 不确定 / Not sure
     validations:
       required: true
 
   - type: input
     id: mods_info
     attributes:
-      label: 相关模组信息（只填名称，不上传文件）
-      description: Android 目录问题请附模组目录面板的「系统返回 / 解析为」两行
-      placeholder: "例如：车模名 + 赛道名 + 来源；SAF 系统返回 / 解析为……"
+      label: 相关模组信息（只填名称，不上传文件） / Mod Info (Names Only, No Uploads)
+      description: Android 目录问题请附模组目录面板的「系统返回 / 解析为」两行 / For Android directory issues, include the two lines "System returned / Resolved as" from the mod root panel
+      placeholder: "例如 / e.g. car + track + source; SAF returned / resolved as..."
     validations:
       required: false
 
   - type: textarea
     id: diagnostics
     attributes:
-      label: 日志与诊断信息
-      description: 粘贴 user://logs/vettura.<日期>.log 的相关片段、崩溃堆栈或 VETTURA_LOG 通道输出；截图 / 录屏可直接拖拽附加
+      label: 日志与诊断信息 / Logs & Diagnostics
+      description: 粘贴 user://logs/vettura.<日期>.log 的相关片段、崩溃堆栈或 VETTURA_LOG 通道输出；截图 / 录屏可直接拖拽附加 / Paste relevant log lines, crash stack traces or VETTURA_LOG output; drag-and-drop screenshots or recordings
       render: shell
     validations:
       required: false
@@ -134,8 +141,8 @@ body:
   - type: textarea
     id: checks
     attributes:
-      label: 已做的自查
-      description: 例如 python3 scripts/build.py check|test、相关冒烟场景结果、是否查过 CHANGELOG 与已知限制
+      label: 已做的自查 / Checks Performed
+      description: 例如 python3 scripts/build.py check|test、相关冒烟场景结果、是否查过 CHANGELOG 与已知限制 / e.g. build.py check|test, smoke scenes, CHANGELOG and known limitations
       render: shell
     validations:
       required: false
@@ -143,9 +150,9 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 提交前确认
+      label: 提交前确认 / Before Submitting
       options:
-        - label: 我已搜索现有 issue，并查看过 CHANGELOG 与已知限制
+        - label: 我已搜索现有 issue，并查看过 CHANGELOG 与已知限制 / I searched existing issues and checked CHANGELOG and known limitations
           required: true
-        - label: 我没有上传 AC 模组资产、FMOD 二进制或任何凭证
+        - label: 我没有上传 AC 模组资产、FMOD 二进制或任何凭证 / I did not upload AC mod assets, FMOD binaries or credentials
           required: true

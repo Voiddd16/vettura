@@ -1,23 +1,23 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 文档总入口与已知限制
+  - name: 文档总入口与已知限制 / Docs & Known Limitations
     url: https://github.com/Voiddd16/vettura/blob/main/docs/README.md
-    about: 先查设计文档、构建指南与 README 的「已知限制」，很多问题已有说明
-  - name: 版本变更与 beta 范围
+    about: 先查设计文档、构建指南与 README 的「已知限制」 / Check the docs index, build guide and README known limitations first
+  - name: 版本变更与 beta 范围 / Changelog & Beta Scope
     url: https://github.com/Voiddd16/vettura/blob/main/CHANGELOG.md
-    about: 查看已修复问题、当前 beta 阶段收件范围与真机验证记录
-  - name: 路线图与阶段进度
+    about: 查看已修复问题、当前 beta 收件范围与真机验证记录 / Fixed issues, current beta scope and device verification notes
+  - name: 路线图与阶段进度 / Roadmap & Priorities
     url: https://github.com/Voiddd16/vettura/blob/main/docs/roadmap/project-roadmap.md
-    about: 查看已排期项、优先级与「已搁置 / 非目标」（如 iOS 适配）
-  - name: AC 视觉模组兼容指南
+    about: 查看已排期项、优先级与已搁置 / 非目标（如 iOS） / Planned items, priorities and shelved or non-goals such as iOS
+  - name: AC 视觉模组兼容指南 / AC Visual Mod Compatibility
     url: https://github.com/Voiddd16/vettura/blob/main/docs/visual-mods/visual-mods-compatibility-guide.md
-    about: 车模、赛道与视觉模组的兼容规则、降级行为与模组作者贡献方式
-  - name: 赛规包与比赛周末清单教程
+    about: 车模、赛道与视觉模组的兼容规则、降级行为与作者贡献方式 / Compatibility rules, fallback behavior and author guidance for cars, tracks and visual mods
+  - name: 赛规包与比赛周末清单教程 / Ruleset & Weekend Plan Guides
     url: https://github.com/Voiddd16/vettura/blob/main/docs/rules/ruleset-bundle-guide.md
-    about: 编写赛规包、周末清单及常见校验报错对照
-  - name: 国际化（i18n）机制与约定
+    about: 编写赛规包、周末清单及常见校验报错对照 / How to write ruleset bundles and weekend plans, plus common validation errors
+  - name: 国际化机制与约定 / i18n Mechanism
     url: https://github.com/Voiddd16/vettura/blob/main/docs/godot/godot-integration.md
-    about: 中英双语机制、中文原文作为 key 的约定与 i18n_smoke 验收方式
-  - name: 贡献指南与标签说明
+    about: 中英双语机制、中文原文作为 key 的约定与 i18n_smoke 验收 / Bilingual setup, Chinese source text as translation key and i18n_smoke checks
+  - name: 贡献指南与标签说明 / Contributing & Labels
     url: https://github.com/Voiddd16/vettura/blob/main/CONTRIBUTING.md
-    about: 提 issue 前的自查、资产红线、标签体系与 PR 约定
+    about: 提 issue 前的自查、资产红线、标签体系与 PR 约定 / Pre-issue checks, asset red lines, labels and PR conventions

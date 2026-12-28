@@ -1,105 +1,108 @@
-name: 本地化 / 翻译
-description: 报告漏译与错译、申请新增语言支持，或提交 / 校对语言包
+name: 本地化 / 翻译 / Localization & Translation
+description: 报告漏译与错译、申请新增语言支持，或提交 / 校对语言包 / Report missing or wrong translations, request a new language, or submit / proofread a language pack
 title: "[i18n]: "
 labels: "i18n, status:needs-triage"
 body:
   - type: markdown
     attributes:
       value: |
-        当前机制见 [`docs/godot/godot-integration.md`](https://github.com/Voiddd16/vettura/blob/main/docs/godot/godot-integration.md)「国际化（i18n）」节与 [`AGENTS.md`](https://github.com/Voiddd16/vettura/blob/main/AGENTS.md)：
-        支持 `zh_CN` / `en`，**中文原文就是翻译 key**，静态 `.tscn` 靠 `auto_translate`，动态文本走 `I18n.t()`；新增任何可见文案必须同步补 `game/i18n/i18n.gd` 的 `EN` 字典，纯日志 / 调试文本不用翻。
-
-        因为译文与中文 key 强绑定，**请务必填写基线版本与 commit**；基线不一致会导致译文对不上新增或改写的文案。
+        当前机制见 [`docs/godot/godot-integration.md`](https://github.com/Voiddd16/vettura/blob/main/docs/godot/godot-integration.md)「国际化（i18n）」节与 [`AGENTS.md`](https://github.com/Voiddd16/vettura/blob/main/AGENTS.md)：支持 `zh_CN` / `en`，**中文原文就是翻译 key**，静态 `.tscn` 靠 `auto_translate`，动态文本走 `I18n.t()`；新增任何可见文案必须同步补 `game/i18n/i18n.gd` 的 `EN` 字典，纯日志 / 调试文本不用翻。因为译文与中文 key 强绑定，**请务必填写基线版本与 commit**。
 
         > 说明：GitHub Issue Forms 不支持按选项动态显隐字段，请按所选诉求类型填写对应分组，其余留空即可。
+
+        ---
+
+        **English**: See the "Internationalization (i18n)" section of [`docs/godot/godot-integration.md`](https://github.com/Voiddd16/vettura/blob/main/docs/godot/godot-integration.md) and [`AGENTS.md`](https://github.com/Voiddd16/vettura/blob/main/AGENTS.md): currently `zh_CN` / `en`, with **Chinese source text as the translation key**. Static `.tscn` text uses `auto_translate`; dynamic text uses `I18n.t()`. Any new user-visible string must be added to `I18n.EN` in `game/i18n/i18n.gd` (logs / debug text do not need translation). Because translations are tied to Chinese keys, **always provide the baseline version and commit**.
+
+        > Note: GitHub Issue Forms do not support conditional field visibility. Fill in the section matching your request type and leave the other fields blank.
 
   - type: dropdown
     id: request_type
     attributes:
-      label: 诉求类型
+      label: 诉求类型 / Request Type
       options:
-        - 译文问题 / 漏译 / 显示异常
-        - 新增语言支持
-        - 提交或校对语言包
+        - 译文问题 / 漏译 / 显示异常 / Translation issue, missing text or display problem
+        - 新增语言支持 / Request a new language
+        - 提交或校对语言包 / Submit or proofread a language pack
     validations:
       required: true
 
   - type: input
     id: baseline
     attributes:
-      label: 基线版本与 commit（所有类型必填）
-      description: 译文按中文原文 key 对齐，需标明基于哪个版本 / commit 翻译或复现
-      placeholder: "例如：0.1.0-beta.1 · commit 6ed25ef · dev flavor"
+      label: 基线版本与 commit（所有类型必填） / Baseline Version & Commit (Required for All)
+      description: 译文按中文原文 key 对齐，需标明基于哪个版本 / commit 翻译或复现 / Translations align to Chinese source keys; specify the version / commit used for translation or reproduction
+      placeholder: "例如 / e.g. 0.1.0-beta.1 · commit 6ed25ef · dev flavor"
     validations:
       required: true
 
   - type: markdown
     attributes:
-      value: "---\n### 类型 1：译文问题 / 漏译 / 显示异常（选此项时填写）"
+      value: "---\n### 类型 1：译文问题 / 漏译 / 显示异常 / Type 1: Translation Issue (fill if selected)"
 
   - type: input
     id: locale
     attributes:
-      label: 目标语言 locale 代码
-      description: 同时注明界面语言设置（跟随系统 / 在设置中显式选择）
-      placeholder: "例如：en（显式选择 en，跟随系统为 zh_CN）"
+      label: 目标语言 locale 代码 / Target Locale
+      description: 同时注明界面语言设置（跟随系统 / 在设置中显式选择） / Also note the UI language setting (follow system / explicitly selected)
+      placeholder: "例如 / e.g. en (explicitly selected, system locale is zh_CN)"
     validations:
       required: true
 
   - type: input
     id: source_key
     attributes:
-      label: 中文原文 key
-      description: 贴出 game/i18n/i18n.gd 中对应的中文原文，或 .tscn 上的原文
-      placeholder: "例如：开始驾驶 / 车模打不开：%s"
+      label: 中文原文 key / Chinese Source Key
+      description: 贴出 game/i18n/i18n.gd 中对应的中文原文，或 .tscn 上的原文 / Paste the Chinese source string from game/i18n/i18n.gd or the .tscn file
+      placeholder: "例如 / e.g. 开始驾驶 / 车模打不开：%s"
     validations:
       required: false
 
   - type: input
     id: current_display
     attributes:
-      label: 当前显示与建议译文
-      placeholder: "当前显示：……；建议改为：……（含术语一致性说明）"
+      label: 当前显示与建议译文 / Current Display & Suggested Translation
+      placeholder: "当前显示：……；建议改为：……（含术语一致性说明） / Currently: ...; suggested: ... (include terminology notes)"
     validations:
       required: false
 
   - type: input
     id: scene
     attributes:
-      label: 涉及页面或场景
-      placeholder: "例如：game/drive.tscn、设置 → 界面 → 语言、GT7 HUD"
+      label: 涉及页面或场景 / Affected Screen or Scene
+      placeholder: "例如 / e.g. game/drive.tscn, Settings → UI → Language, GT7 HUD"
     validations:
       required: false
 
   - type: markdown
     attributes:
-      value: "---\n### 类型 2 / 3：新增语言支持、提交或校对语言包（选这两项时填写）"
+      value: "---\n### 类型 2 / 3：新增语言支持、提交或校对语言包 / Types 2 & 3: New Language or Language Pack"
 
   - type: dropdown
     id: storage_plan
     attributes:
-      label: 语言包存放与机制
-      description: 现有实现把英文映射放在 GDScript 常量中（i18n.gd:5 说明了与 CSV/PO 的取舍），新增语言时需重评
+      label: 语言包存放与机制 / Storage & Mechanism
+      description: 现有实现把英文映射放在 GDScript 常量中（i18n.gd:5 说明了与 CSV / PO 的取舍），新增语言时需重评 / Mappings currently live in a GDScript constant (i18n.gd:5 explains the trade-off vs CSV / PO) and should be reconsidered
       options:
-        - 沿用 GDScript 字典（每个 locale 一个常量）
-        - 迁移到 CSV / PO 等外部翻译文件
-        - 尚未确定，需要讨论
+        - 沿用 GDScript 字典（每个 locale 一个常量） / Keep GDScript dicts (one constant per locale)
+        - 迁移到 CSV / PO 等外部翻译文件 / Migrate to external files such as CSV / PO
+        - 尚未确定，需要讨论 / Undecided, needs discussion
     validations:
       required: false
 
   - type: textarea
     id: fallback_layout
     attributes:
-      label: 缺译回退与排版影响
-      description: 包括缺译时回退 zh_CN 还是 en、字体覆盖、换行符（\\n）、%s 等占位符、长文本溢出或 RTL 需求
+      label: 缺译回退与排版影响 / Fallback & Layout Impact
+      description: 包括缺译时回退 zh_CN 还是 en、字体覆盖、换行符（\\n）、%s 等占位符、长文本溢出或 RTL 需求 / Fallback locale (zh_CN or en), font coverage, "\\n" line breaks, "%s" placeholders, overflow or RTL needs
     validations:
       required: false
 
   - type: textarea
     id: coverage
     attributes:
-      label: 覆盖范围与未译清单
-      description: 提交 / 校对语言包时填写：已覆盖条目数、未译或待校对条目、对应 PR 链接
+      label: 覆盖范围与未译清单 / Coverage & Untranslated List
+      description: "提交 / 校对语言包时填写：已覆盖条目数、未译或待校对条目、对应 PR 链接 / For packs: entry count, untranslated or proofreading items and PR link"
       render: shell
     validations:
       required: false
@@ -107,8 +110,8 @@ body:
   - type: textarea
     id: checks
     attributes:
-      label: 验收情况
-      description: 例如 godot --headless --path . res://game/i18n_smoke.tscn 是否已扩展并 PASS，是否保持「i18n 不分裂」（平台差异走参数，不写两套文案）
+      label: 验收情况 / Verification
+      description: 例如 godot --headless --path . res://game/i18n_smoke.tscn 是否已扩展并 PASS，是否保持「i18n 不分裂」（平台差异走参数，不写两套文案） / e.g. whether i18n_smoke was extended and passes, and whether platform differences stay parameterized instead of splitting copy
       render: shell
     validations:
       required: false
@@ -116,7 +119,7 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 提交前确认
+      label: 提交前确认 / Before Submitting
       options:
-        - label: 我已搜索现有 issue，并对照过 docs/godot/godot-integration.md 的 i18n 约定
+        - label: 我已搜索现有 issue，并对照过 docs/godot/godot-integration.md 的 i18n 约定 / I searched existing issues and checked the i18n conventions in docs/godot/godot-integration.md
           required: true
