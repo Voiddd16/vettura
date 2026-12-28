@@ -62,6 +62,10 @@ gh release create v<版本> --prerelease --title "Vettura <版本>" --notes-file
 `dev-build.yml` 只由 `dev` / `dev/**` 分支的 push 或手动触发，推 `main` 不会
 自动跑它；`nightly.yml` 支持 `workflow_dispatch` 选 flavor。
 
+`addons/fmod` 是生成目录、不入库：两条工作流的每个构建 job 都会先用
+`prepare_fmod_addon.py --from-github latest` 从 `prepare-fmod.yml` 的成功制品
+还原对应平台插件（制品保留 1 天，过期时先手动触发一次 `prepare-fmod.yml`）。
+
 ## 5. 预发布之后的递增
 
 `beta.N` → 修完一轮反馈 `beta.N+1` → 稳定后 `rc.1` → 无严重问题则去掉后缀
