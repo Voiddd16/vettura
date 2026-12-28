@@ -10,8 +10,9 @@
 # 2. **`export_presets.cfg` 不入库**，所以每个 job 先 `cp export_presets.example.cfg`。
 # 3. **Windows 只编库、不导出**：nightly 的定位只是「能不能编出来」的证据，
 #    导出的验证放在 dev-build（它有 `Windows Desktop` 预设，出 exe）。
-# 4. **FMOD 已随 `addons/fmod` 插件入库**（Godot Audio Bus + On Demand），不再需要
-#    fmod.com 凭证或 SDK secrets；Android 走 Gradle 构建并携带插件 AAR。
+# 4. **`addons/fmod` 是生成目录、不入库**：构建前用
+#    `prepare_fmod_addon.py --from-github latest` 从 `prepare-fmod.yml` 的成功制品
+#    还原（无需 fmod.com 凭证或 SDK secrets）；Android 走 Gradle 构建并携带插件 AAR。
 #
 # 失败时的排查顺序：先看 `check` job（它最快），再看对应平台的产物步骤。
 
@@ -83,16 +84,19 @@ jobs:
           - name: macOS arm64
             os: macos-latest
             platform: macos+arm64
+            fmod: macos
             export: true            # 有 macOS 预设
             artifact: build/macos
           - name: Linux x86_64
             os: ubuntu-latest
             platform: linux+x86_64
+            fmod: linux
             export: true            # 有 Linux/X11 预设
             artifact: build/linux
           - name: Windows x86_64
             os: windows-latest
             platform: windows+x86_64
+            fmod: windows
             export: false           # nightly 只编库；导出验证在 dev-build
             artifact: ""
     steps:
@@ -114,6 +118,12 @@ jobs:
         if: matrix.export
         shell: bash
         run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 准备生成的 FMOD 插件
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/prepare_fmod_addon.py --from-github latest --platform ${{ matrix.fmod }}
 
       - name: 下载 Godot
         if: matrix.export
@@ -192,6 +202,12 @@ jobs:
       - name: 准备导出预设
         shell: bash
         run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 准备生成的 FMOD 插件（基础文件）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/prepare_fmod_addon.py --from-github latest --platform linux
 
       - name: 下载 Godot
         id: godot
