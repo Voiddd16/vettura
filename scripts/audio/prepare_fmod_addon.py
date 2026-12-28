@@ -266,6 +266,13 @@ def build_android_aars() -> None:
     gdextension = OVERLAY / "fmod.gdextension"
     dest = ADDON / "libs/android"
     abis = {"arm64": "arm64-v8a", "x86_64": "x86_64"}
+    if not fmod_jar.is_file():
+        api = fetch_fmod.fetch_platform("android", fetch_fmod.DEFAULT_VERSION, CACHE)
+        source_jar = api / "core/lib/fmod.jar"
+        if not source_jar.is_file():
+            raise FetchError(f"Android SDK 中缺少 fmod.jar：{source_jar}")
+        fmod_jar.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_jar, fmod_jar)
     for variant, target, suffix in (("debug", "template_debug", "L"),
                                     ("release", "template_release", "")):
         classes = OVERLAY / "android" / f"fmod-{variant}-classes.jar"
