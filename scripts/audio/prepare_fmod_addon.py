@@ -267,7 +267,10 @@ def build_android_aars() -> None:
     dest = ADDON / "libs/android"
     abis = {"arm64": "arm64-v8a", "x86_64": "x86_64"}
     if not fmod_jar.is_file():
-        api = fetch_fmod.fetch_platform("android", fetch_fmod.DEFAULT_VERSION, CACHE)
+        user, password = fetch_fmod.load_credentials()
+        token = fetch_fmod.login(user, password)
+        api = fetch_fmod.fetch_platform("android", fetch_fmod.DEFAULT_VERSION, CACHE,
+                                        token=token, user=user)
         source_jar = api / "core/lib/fmod.jar"
         if not source_jar.is_file():
             raise FetchError(f"Android SDK 中缺少 fmod.jar：{source_jar}")
