@@ -77,7 +77,7 @@
 | `[SHADER_REPLACEMENT_...]` `MATERIALS/MESHES/SHADER/PROP_n/RESOURCE_n/BLEND_MODE` | 静态材质/贴图/参数替换（`smCarPaint`、`nePBR_MultiMap` 等） | `recipes.toml` 材质家族 + `BindingPlan` | 已解析子集 |
 | `[MATERIAL_ADJUSTMENT_n] KEY_n/VALUE_n/CONDITION` | 逐帧动态材质参数 | `fx/profile` 合并与 uniform 更新 | 部分 |
 | `[TEXTURE_OVERRIDE_n]`、`[MODEL_REPLACEMENT_n]` | 贴图/模型替换 | 贴图覆盖已接；模型替换仅识别 | 部分 |
-| `[GRASS_FX] GRASS_MATERIALS / SHAPE_SIZE / TEXTURE_GRID / MASK_*` | 程序化草叶 | `game/fx/grass_fx.gd` + `grass_blade.gdshader` | 已接主体，`MASK_*`/`AREA_n` 未做 |
+| `[GRASS_FX] GRASS_MATERIALS / SHAPE_SIZE / TEXTURE_GRID / MASK_*` | 程序化风格化草叶 | `game/fx/grass_fx.gd` + `grass_blade*.gdshader*`（公共实现 `grass_blade_common.gdshaderinc`） | 已接主体（分块流式、手写 LOD、渐变/AO、风浪、车/玩家推草）；`MASK_*`/`AREA_n`、curl 风未做 |
 | `[RAIN_FX] PUDDLES_MATERIALS / SMOOTH / ROUGH / SOAKING / LINES_MATERIALS` | 按材质分类湿滑与积水 | 当前单一 `wetness` + 噪声 mask | **未做分类** |
 | `[LIGHT_SERIES_n]` / `[LIGHT_POLLUTION]` / `[EMISSIVE_LIGHT]` | 动态灯光系列 | `fx/modules.rs` Lighting | 已解析子集 |
 | `[EXTRA_FX]`、`[CONDITION_n]` | 屏幕空间效果与条件门控 | `FxProfile` 条件静态求值 | 部分 |

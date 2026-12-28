@@ -97,6 +97,14 @@ func attach(world: WorldBody, cars: Array, camera: Camera3D = null) -> void:
 	_build_effects()
 
 
+## 鼠标/玩家推草的统一入口：世界坐标 + 强度 + 半径。草地把值写进共享材质的
+## player_position/player_push_* uniform，不需要逐株实例数据或重建。
+## 不交互时传 strength=0；本方法只更新 uniform，可在鼠标移动时随时调用。
+func set_grass_player_push(world_pos: Vector3, strength := 1.0, radius := 2.2) -> void:
+	if _grass_fx != null and is_instance_valid(_grass_fx) and _grass_fx.has_method("set_player_push"):
+		_grass_fx.call("set_player_push", world_pos, strength, radius)
+
+
 func _try_attach() -> void:
 	var world := _find_world()
 	if world == null:

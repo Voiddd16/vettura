@@ -14,6 +14,7 @@ extends Node3D
 ## - `FX_SHOT_AT` / `FX_QUIT_AT`：截图/退出时刻（秒）。天气是 8 s 线性过渡，
 ##   4 s 时 wetness 才到一半，要按稳态验收就写 `FX_SHOT_AT=13`。
 ## - `VETTURA_GRASS_TIMING=1` / `VETTURA_WET_DEBUG=1`：打草地重建耗时 / 湿地材质统计。
+## - `VETTURA_GRASS_STATS=1`：在截图时刻打印草地流式状态（层数/实例数/LOD 网格数）。
 
 const CAR_DIR := "res://mods/bmw_m4_gt3_acc"
 const TRACK_DIR := "res://mods/daytona_2017"
@@ -130,6 +131,10 @@ func _physics_process(delta: float) -> void:
 	if _elapsed >= _shot_at and not _shot:
 		_shot = true
 		_report_ground_gap()
+		if OS.get_environment("VETTURA_GRASS_STATS") == "1":
+			var grass: Node = _fx.get("_grass_fx") as Node
+			if grass != null and grass.has_method("debug_stats"):
+				print("[fx-probe] grass_stats=%s" % str(grass.debug_stats()))
 		if DisplayServer.get_name() != "headless":
 			var image := get_viewport().get_texture().get_image()
 			image.save_png(SHOT_PATH)

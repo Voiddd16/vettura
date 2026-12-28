@@ -108,7 +108,7 @@ CSP 的 `ext_config.ini` 用的是 **INIpp 方言**（官方 MIT 实现
 | --- | --- |
 | Weather | 复用 `weather_visuals.gd`，同步 WorldBody 天气 |
 | Rain | `game/fx/rain/`：GPUParticles 双层雨丝、湿材质、水花、MultiMesh 涟漪、可选屏幕雨痕 |
-| Grass | 按 `GRASS_MATERIALS` 三角形分块 + 图集 MultiMesh 草 + 风摆；ultra 全赛道底色 + 局部高密度 |
+| Grass | 按 `GRASS_MATERIALS` 三角形分块 + 确定性流式撒草 + 图集 MultiMesh 草 + 手写 LOD；有符号风浪/Flutter、渐变与假 AO、湿草、车/玩家推草；`ultra` 不再有全赛道常驻层 |
 | Lighting | LIGHT_SERIES / EMISSIVE_LIGHT → Omni/SpotLight3D |
 | Particles | SMOKE / PARTICLES → GPUParticles3D |
 | Brake Disc | 刹车盘温度 → emission |

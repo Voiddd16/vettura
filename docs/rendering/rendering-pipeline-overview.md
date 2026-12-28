@@ -99,7 +99,7 @@ Mobile 后端会对每个属性打印“仅 Forward+ 可用”的警告。
 | 网格 LOD | 默认不生成（可在设置里显式打开） | **运行时生成（3.7），档位可调，默认「平衡」= 阈值 1.0** |
 | HLOD 细节裁剪 | 随档位（默认关） | **投影 < 4 px 的小件不画（3.7.2），可调 0/6/4/2.5 px** |
 | 可变速率着色 | 硬件支持时开（Apple GPU 不支持） | 同左（3.8），骁龙 888+/天玑 9000+/Mali-G615+ |
-| 草 | medium 9000 / high 16000，半径 78 m，其中 62% 落在相机 26 m 内 | medium 3800 / high 7600，半径 58 m，近景层 20 m，更早距离淡出 |
+| 草 | low/medium/high/ultra 2500/9000/16000/22000；半径 78 m，近景层 26 m；手写 4/2/1 段 LOD | low/medium/high 800/3000/6000（ultra 回退 high）；半径 42/50/58 m，近景 14/18/20 m；草叶 1/1/2 段近景、1 段远景 |
 | 湿路面 | SSR + 0.30 粗糙度 + 0.10 介电高光 | 无 SSR；0.22~0.24 粗糙度 + 0.20 介电高光，靠天空 cubemap 反射 |
 
 上表里 **2048² / 4× / 128 聚簇元素 / LOD 阈值 1.0** 这几项是
@@ -306,8 +306,8 @@ DisplayPipeline.apply_view_distance(camera)  # 相机进场景时调用一次
 | --- | --- | --- |
 | 视锥剔除 | 引擎自动；相机远平面按平台 2500 / 1800 m（见 3.5） | 已用 |
 | 遮挡剔除 | **不启用**。赛道是运行时从 KN5 拼出来的，没有可 `Bake Occluders` 的静态场景；遮挡剔除还要 CPU 侧 BVH（Embree）常驻，而赛车视角本来开阔，遮挡机会少。收益不抵风险（见 3.5 末尾的实测） | 不用 |
-| 透明物体 | 车身玻璃、雨丝走 alpha blend；草是 alpha scissor + alpha-to-coverage；移动端雨量减半 | 已按可改的做 |
-| LOD / 可见性范围 | 移动端运行时生成 LOD（3.7）：赛道合并批次 + 车模静态网格，阈值可调；HLOD 细节裁剪按屏幕投影像素数（3.7.2）；草按距离 alpha 淡出（桌面 46→74 m，移动端 34→56 m） | 已用 |
+| 透明物体 | 车身玻璃、雨丝走 alpha blend；草在 Forward+/Mobile 走 alpha-to-coverage，移动 low/Compatibility 走 0.5 覆盖率硬裁剪；移动端雨量减半 | 已按可改的做 |
+| LOD / 可见性范围 | 移动端运行时生成 LOD（3.7）：赛道合并批次 + 车模静态网格，阈值可调；HLOD 细节裁剪按屏幕投影像素数（3.7.2）；草用**手写草叶 LOD**（桌面 4/2/1 段，移动 2/1 或 low 档 1 段），按块内最近草叶距离保守降级；距离 dither 淡出（桌面 42→78 m，移动 28→42 / 34→50 / 38→58 m） | 已用 |
 | Billboard / imposter | 未用。远景是合并后的赛道批次 + 雾，比贴片更容易保持一致 | 不用 |
 | 自动实例化 | 需要同 mesh + 同材质。同一 KN5 里相同材质索引共享一个 `StandardMaterial3D`（材质缓存），但每条网格的 Mesh 都不同，实际很少触发；真正上量的地方（草、雨涟漪）用的是 MultiMesh | 已用 MultiMesh |
 | 烘焙光照（LightmapGI） | 未用：赛道运行时加载，没有可预烘焙的场景；改用太阳 + 环境色 + 反射探针 | 不用 |
@@ -551,37 +551,33 @@ RainSystem 额外把湿路面材料改成更低粗糙度、恢复一部分 `meta
 参考 `acc-shaders/custom/rain/accRainDrops_ps.fx` 又补了深度软相交
 （靠近车/路面时淡出）和边缘 Fresnel 环境反射色。
 
-GrassFX 参考 `acc-shaders/recreated/ksGrass_ps.fx` 与 `smoothA2C.hlsl`：
-草卡片用 `alpha_to_coverage` 代替硬 `discard`；世界空间低频色斑替代
-`txVariation` 贴图；从 `WorldBody` 湿度同步 `wetness`，湿草变暗、降低粗糙度
-并接住天空反射（`RAINFX_WET` / `RAINFX_REFLECTIVE` 的近似）。
+GrassFX v5 把“运行时草材质扫描”保留为骨架，实例生成改为**确定性分块 stream**：
+24 m 块按固定种子生成一次，相机只加载/释放块，不再每次移动 9 m 清空重传全部
+实例。每块分远景层（铺到 `fade_end`）与近景高密度层（`near_radius` 内淡出）；
+实例数据用 `MultiMesh.buffer` 一次写入，风场 B 通道在撒点阶段做拒绝采样，所以
+稀疏区真的少株、矮株，而不是在片元里把草缩没。程序化 128² 风场（64 m 一循环）
+照旧由小整数晶格放大生成，R 风-宏观 / G 风-细节 / B 成簇 / A 枯草；顶点取 3 次
+`textureLod`（风浪两采样 + 色斑/枯草共用一次），片元只采图集和做屏幕散列淡出。
 
-风场/成簇/枯草改为一张 setup 时程序化生成的**可平铺噪声场**
-（R 风-宏观 / G 风-细节 / B 成簇密度 / A 枯草斑，64 m 一循环）：顶点只做 2 次
-`textureLod`、片元 3 次普通采样，替掉原来每株 ~28 次 hash、每像素 ~12 次 hash。
-噪声在 GDScript 里由「小整数晶格 → 末行列复制 → `Image.resize` 三次插值」生成，
-晶格首尾相接所以天然可平铺。
-
-billboard 从「整机位跟随」改成**圆柱**（只取相机偏航、Y 轴恒为世界 up）：俯视
-时草不会被扳倒，卡片平面等于世界水平面的正投影，世界风与推倒量可以直接投到
-卡片平面（这就是参考文章反复强调的 model↔world 方向变换）。
+草叶形态与光照在 v5 融合了风格化方案：根→尖渐变、根部假 AO、草尖随机褪色，
+图集剪影底宽尖细；草叶高度由实例 Y 缩放给出（默认 0.12–0.35 m），宽高分开；
+`INSTANCE_ID` 提供摆动相位/静态微倾（`gl_InstanceID` 不存在），`INSTANCE_CUSTOM`
+选图集格并标记近景层。风浪 R 通道取有符号值（亮区顺风、暗区逆风）再叠 G 细节
+和 `TIME` 驱动的 Flutter；根部不动，草尖按 `height²` 加权。圆柱 billboard、湿草
+（global `wetness`，只变暗/去饱和/略贴伏）、双车推草保留；局部风格化草叶的
+`root_tint`/`tip_tint` 等是线性空间乘色，避免再踩 sRGB 两次转换的坑。
 
 车推草：最近的 2 辆车按车速给推倒强度（停着的车 0.45、高速封顶 1.1），半径
-1.9 m，推倒量按 `height²` 加权所以根部不动、叶尖倒伏；每帧只写 3 个 uniform，
-不触发实例重建。
+1.9 m；每帧只写 3 个 uniform。玩家/鼠标拨草是材质上的 `player_position` /
+`player_push_radius` / `player_push_strength` 三个 uniform，由
+`FxRuntime.set_grass_player_push()` 转发，不重建实例。
 
-两个此前的渲染 bug 一并修掉：
-
-- `tint` 用了 `Color.darkened(1.0 - factor * 0.2)`，而 `darkened(n)` 的语义是
-  「变暗 n 的比例」——`darkened(0.8)` 只留 20% 亮度，草卡片一直是近黑剪影；
-  现在 `COLOR_FACTOR` 直接当亮度倍率（默认 1.0）。
-- 程序化图集是运行时 `ImageTexture`，不经导入器，采样回来是线性的；旧代码按
-  sRGB 观感写数值（0.45 的绿），屏幕上显示成 0.7，草地发荧光。现在写回前先
-  `srgb_to_linear()`。
-
-另：叶片纵向 3 段细分（弯曲是弧线而非斜切），每株按实例相位微倾；撒点分
-「远景均匀铺满 build radius + 近景 62% 预算进 26 m」两层，同一份实例预算把
-相机脚下的密度提高约 5 倍。
+草叶 LOD 不用自动 Mesh LOD：草卡片只有 4~8 个三角形且是运行时 ArrayMesh，没有
+可减面的 LOD 数据；自动 Mesh LOD 又按整个 MultiMesh 的最近 AABB 选级，会把整块
+一起降档。这里手写 4/2/1 段网格，按块内最近草叶距离保守降级（块里还有草在阈值
+以内就不降），远景不再额外提交 3 万株全赛道常驻层。移动 low 与 Compatibility
+改用 `grass_blade_scissor.gdshader` 的 0.5 覆盖率硬裁剪，因为 Compatibility 的
+MSAA 不支持 alpha-to-coverage；常规 Forward+/Mobile 走 `grass_blade.gdshader`。
 
 ## 6. 验证
 

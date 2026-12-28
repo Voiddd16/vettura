@@ -27,7 +27,7 @@
 
 - [x] `game/fx/fx_runtime.gd`：自动发现 WorldBody/VehicleBody，分发 ext_config records
 - [x] RainFX：`game/fx/rain/` Mobile GPUParticles 双层雨丝、湿材质、水花、MultiMesh 涟漪、可选屏幕雨痕
-- [x] GrassFX：GRASS_MATERIALS 三角形分块 + 图集草卡片 + 风摆 + ultra 全赛道底色
+- [x] GrassFX：GRASS_MATERIALS 三角形分块 + 图集草卡片 + 确定性分块流式 + 手写 LOD + 风浪
 - [x] LightingFX：LIGHT_SERIES/EMISSIVE_LIGHT → 灯光
 - [x] ParticlesFX：SMOKE/PARTICLES → GPUParticles3D
 - [x] BrakeDiscFX：刹车温度 → emission
