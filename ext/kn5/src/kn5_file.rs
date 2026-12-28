@@ -142,7 +142,13 @@ impl Kn5File {
             Some(root_name.to_string())
         };
 
-        let mut build = Build::new(resources, SceneOptions { skip_hidden });
+        let mut build = Build::new(
+            resources,
+            SceneOptions {
+                skip_hidden,
+                ..SceneOptions::default()
+            },
+        );
         if let Some(name) = name {
             build = build.with_root_name(Some(name));
         }

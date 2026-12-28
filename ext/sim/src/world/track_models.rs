@@ -149,7 +149,10 @@ impl TrackModelsBuild {
             container,
             pending,
             active: None,
-            options: SceneOptions { skip_hidden: true },
+            options: SceneOptions {
+                skip_hidden: true,
+                ..SceneOptions::default()
+            },
             loaded: 0,
             skipped,
             total_weight,

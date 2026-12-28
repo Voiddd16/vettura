@@ -73,6 +73,17 @@ func _ready() -> void:
 	await lobby._load_car(lobby._preferred_car())
 	lobby._finish_loading()
 
+	lobby._on_drive_pressed()
+	await get_tree().process_frame
+	if lobby._overlay_layer == null:
+		_fail("「开始游戏」没有打开开始菜单")
+	else:
+		var setup_panel: Control = lobby._overlay_layer.get_child(0)
+		if setup_panel == null or not setup_panel.has_method("_on_start_pressed"):
+			_fail("「开始游戏」打开的不是开赛配置菜单")
+		lobby._close_overlay()
+	await get_tree().process_frame
+
 	lobby._on_settings_pressed()
 	await get_tree().process_frame
 	if lobby._overlay_layer == null:

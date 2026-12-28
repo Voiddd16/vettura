@@ -1,0 +1,217 @@
+[gd_scene load_steps=3 format=3 uid="uid://bvetturasetup"]
+
+[ext_resource type="Script" path="res://game/race_setup.gd" id="1_setup"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_background"]
+bg_color = Color(0.055, 0.065, 0.085, 0.98)
+corner_radius_top_left = 12
+corner_radius_top_right = 12
+corner_radius_bottom_right = 12
+corner_radius_bottom_left = 12
+
+[node name="RaceSetup" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_setup")
+
+[node name="Background" type="Panel" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_background")
+
+[node name="Margin" type="MarginContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 16
+
+[node name="Body" type="VBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Header" type="HBoxContainer" parent="Margin/Body"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Margin/Body/Header"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 30
+text = "开始游戏"
+
+[node name="Spacer" type="Control" parent="Margin/Body/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="CloseButton" type="Button" parent="Margin/Body/Header"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(120, 48)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "返回"
+
+[node name="Subtitle" type="Label" parent="Margin/Body"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 16
+text = "选择车辆、涂装、赛道、天气、AI 对手与模式，然后开始游戏。"
+autowrap_mode = 3
+
+[node name="Rows" type="VBoxContainer" parent="Margin/Body"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="CarRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="CarLabel" type="Label" parent="Margin/Body/Rows/CarRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "车辆"
+vertical_alignment = 1
+
+[node name="CarOption" type="OptionButton" parent="Margin/Body/Rows/CarRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="LiveryRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="LiveryLabel" type="Label" parent="Margin/Body/Rows/LiveryRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "涂装"
+vertical_alignment = 1
+
+[node name="LiveryOption" type="OptionButton" parent="Margin/Body/Rows/LiveryRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="TrackRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="TrackLabel" type="Label" parent="Margin/Body/Rows/TrackRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "赛道"
+vertical_alignment = 1
+
+[node name="TrackOption" type="OptionButton" parent="Margin/Body/Rows/TrackRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="WeatherRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="WeatherLabel" type="Label" parent="Margin/Body/Rows/WeatherRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "天气"
+vertical_alignment = 1
+
+[node name="WeatherOption" type="OptionButton" parent="Margin/Body/Rows/WeatherRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="AiRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="AiLabel" type="Label" parent="Margin/Body/Rows/AiRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "AI 对手"
+vertical_alignment = 1
+
+[node name="AiOption" type="OptionButton" parent="Margin/Body/Rows/AiRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="ModeRow" type="HBoxContainer" parent="Margin/Body/Rows"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="ModeLabel" type="Label" parent="Margin/Body/Rows/ModeRow"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "模式"
+vertical_alignment = 1
+
+[node name="ModeOption" type="OptionButton" parent="Margin/Body/Rows/ModeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+clip_text = true
+
+[node name="Spacer" type="Control" parent="Margin/Body"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+
+[node name="Footer" type="HBoxContainer" parent="Margin/Body"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Note" type="Label" parent="Margin/Body/Footer"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 1)
+theme_override_font_sizes/font_size = 16
+text = "开始后会把这里的选择写入设置并进入赛道。"
+vertical_alignment = 1
+autowrap_mode = 3
+
+[node name="StartButton" type="Button" parent="Margin/Body/Footer"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(240, 58)
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "开始游戏"

@@ -524,6 +524,7 @@ const EN := {
 	# ------------------------------------------------------------ 比赛
 	"比赛": "Race",
 	"周末清单": "Weekend",
+	"周末清单：%s": "Weekend plan: %s",
 	"赛规": "Ruleset",
 	"不跑周末": "Single session",
 	"周末清单会覆盖圈数与赛制；单节比赛的圈数/赛制暂在 settings.cfg 里改。":
@@ -535,6 +536,34 @@ const EN := {
 	"文件已不存在": "File missing",
 	"清单「%s」已找不到，比赛会退回单节。":
 			"Plan \"%s\" is gone; the race falls back to a single session.",
+	"开始游戏": "Start Game",
+	"继续游戏": "Resume",
+	"控制菜单": "Control menu",
+	"天气": "Weather",
+	"模式": "Mode",
+	"AI 对手": "AI Opponents",
+	"晴天": "Clear",
+	"小雨": "Light rain",
+	"暴雨": "Storm",
+	"正赛": "Race",
+	"排位赛": "Qualifying",
+	"练习赛": "Practice",
+	"冲刺赛": "Sprint",
+	"当前设置": "current setting",
+	"0（自由驾驶）": "0 (Free drive)",
+	"%d 台": "%d cars",
+	"未找到可用车辆": "No cars available",
+	"未找到可用赛道": "No tracks available",
+	"选择车辆、涂装、赛道、天气、AI 对手与模式，然后开始游戏。":
+			"Choose car, livery, track, weather, AI opponents and mode, then start.",
+	"开始后会把这里的选择写入设置并进入赛道。":
+			"Your choices are saved to settings and the race begins when you start.",
+	"没有可用车辆：请把车模放进模组目录后重试。":
+			"No cars available: add a car mod to the mods folder and try again.",
+	"没有可用赛道：请把含 models.ini 的赛道放进模组目录后重试。":
+			"No tracks available: add a track with models.ini to the mods folder and try again.",
+	"当前模式不可用，请重新选择模式。":
+			"The selected mode is unavailable; choose another mode.",
 
 	# ------------------------------------------------------------ 关于 / 构建
 	"关于": "About",

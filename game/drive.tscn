@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3 uid="uid://bvetturadrive"]
+[gd_scene load_steps=8 format=3 uid="uid://bvetturadrive"]
 
 [ext_resource type="Script" path="res://game/drive.gd" id="1_drive"]
 [ext_resource type="PackedScene" path="res://game/render/weather_rig.tscn" id="2_rig"]
@@ -22,11 +22,23 @@ corner_radius_bottom_left = 10
 [sub_resource type="Theme" id="Theme_hud"]
 Button/colors/font_color = Color(0.86, 0.9, 0.96, 1)
 Button/colors/font_pressed_color = Color(1, 1, 1, 1)
-Button/font_sizes/font_size = 17
+Button/font_sizes/font_size = 19
 Button/styles/normal = SubResource("StyleBoxFlat_button")
 Button/styles/hover = SubResource("StyleBoxFlat_button")
 Button/styles/pressed = SubResource("StyleBoxFlat_button")
 Button/styles/focus = SubResource("StyleBoxFlat_button")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_menu"]
+bg_color = Color(0.03, 0.04, 0.055, 0.96)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.32, 0.38, 0.48, 0.65)
+corner_radius_top_left = 14
+corner_radius_top_right = 14
+corner_radius_bottom_right = 14
+corner_radius_bottom_left = 14
 
 [node name="Drive" type="Node3D"]
 script = ExtResource("1_drive")
@@ -153,64 +165,91 @@ autowrap_mode = 3
 
 [node name="MenuButton" type="Button" parent="HUD/Root"]
 unique_name_in_owner = true
+process_mode = 3
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -54.0
-offset_top = 10.0
-offset_right = -12.0
-offset_bottom = 48.0
+offset_left = -76.0
+offset_top = 12.0
+offset_right = -16.0
+offset_bottom = 72.0
 grow_horizontal = 0
 focus_mode = 0
 theme = SubResource("Theme_hud")
+theme_override_font_sizes/font_size = 28
 text = "≡"
+tooltip_text = "控制菜单"
 
-[node name="Actions" type="HBoxContainer" parent="HUD/Root"]
+[node name="Actions" type="PanelContainer" parent="HUD/Root"]
 unique_name_in_owner = true
+process_mode = 3
 visible = false
 layout_mode = 1
-anchors_preset = 8
-anchor_left = 0.5
-anchor_top = 0.5
-anchor_right = 0.5
-anchor_bottom = 0.5
-offset_left = -252.0
-offset_top = -24.0
-offset_right = 252.0
-offset_bottom = 24.0
-grow_horizontal = 2
-grow_vertical = 2
-theme = SubResource("Theme_hud")
-theme_override_constants/separation = 8
-alignment = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -296.0
+offset_top = 80.0
+offset_right = -16.0
+offset_bottom = 440.0
+grow_horizontal = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_menu")
 
-[node name="CameraButton" type="Button" parent="HUD/Root/Actions"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(132, 44)
+[node name="MenuMargin" type="MarginContainer" parent="HUD/Root/Actions"]
 layout_mode = 2
+theme_override_constants/margin_left = 12
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 12
+
+[node name="MenuRows" type="VBoxContainer" parent="HUD/Root/Actions/MenuMargin"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ResumeButton" type="Button" parent="HUD/Root/Actions/MenuMargin/MenuRows"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
 focus_mode = 0
+theme = SubResource("Theme_hud")
+text = "继续游戏"
+
+[node name="CameraButton" type="Button" parent="HUD/Root/Actions/MenuMargin/MenuRows"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_horizontal = 3
+focus_mode = 0
+theme = SubResource("Theme_hud")
 text = "视角：车后"
 
-[node name="ResetButton" type="Button" parent="HUD/Root/Actions"]
+[node name="ResetButton" type="Button" parent="HUD/Root/Actions/MenuMargin/MenuRows"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(96, 44)
+custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
+size_flags_horizontal = 3
 focus_mode = 0
+theme = SubResource("Theme_hud")
 text = "重置"
 
-[node name="SettingsButton" type="Button" parent="HUD/Root/Actions"]
+[node name="SettingsButton" type="Button" parent="HUD/Root/Actions/MenuMargin/MenuRows"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(96, 44)
+custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
+size_flags_horizontal = 3
 focus_mode = 0
+theme = SubResource("Theme_hud")
 text = "设置"
 
-[node name="LobbyButton" type="Button" parent="HUD/Root/Actions"]
+[node name="LobbyButton" type="Button" parent="HUD/Root/Actions/MenuMargin/MenuRows"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(96, 44)
+custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
+size_flags_horizontal = 3
 focus_mode = 0
+theme = SubResource("Theme_hud")
 text = "大厅"
 
 [node name="Loading" type="Control" parent="HUD/Root"]

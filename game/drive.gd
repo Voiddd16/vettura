@@ -51,6 +51,14 @@ const PEDAL_LAYER := 3
 const PLAYER_GRID_SLOT := 4
 const MAX_OPPONENTS := 5
 
+## 开始游戏菜单里的天气预设（与 WeatherRig 的 dry/drizzle/storm 对齐）。
+## 写进 WorldBody 后由 WeatherFX / RainSystem / WeatherRig 同步物理与画面。
+const WEATHER_PRESETS := {
+	"dry": {"wetness": 0.0, "rain": 0.0, "fog": 0.0, "sun": 1.0},
+	"drizzle": {"wetness": 0.45, "rain": 0.35, "fog": 0.12, "sun": 0.55},
+	"storm": {"wetness": 1.0, "rain": 0.95, "fog": 0.4, "sun": 0.25},
+}
+
 const SafeArea := preload("res://game/safe_area.gd")
 const DashInstruments := preload("res://game/cockpit/dash_instruments.gd")
 
@@ -87,7 +95,8 @@ const TRACK_LOAD_FRAME_BUDGET_MSEC_MOBILE := 14.0
 @onready var _hud_host: Control = %HudHost
 @onready var _hint_label: Label = %Hint
 @onready var _menu_button: Button = %MenuButton
-@onready var _actions: HBoxContainer = %Actions
+@onready var _actions: PanelContainer = %Actions
+@onready var _resume_button: Button = %ResumeButton
 @onready var _camera_button: Button = %CameraButton
 @onready var _reset_button: Button = %ResetButton
 @onready var _settings_button: Button = %SettingsButton
@@ -181,13 +190,14 @@ func _ready() -> void:
 	_reset_button.pressed.connect(_on_reset_pressed)
 	_settings_button.pressed.connect(_on_settings_pressed)
 	_lobby_button.pressed.connect(_return_to_lobby)
-	_menu_button.pressed.connect(func() -> void: _actions.visible = not _actions.visible)
+	_menu_button.pressed.connect(_on_menu_pressed)
+	_resume_button.pressed.connect(_on_resume_pressed)
 	_loading_back_button.pressed.connect(_return_to_lobby)
 	_brake_button.button_down.connect(func() -> void: InputHub.set_touch_brake(1.0))
 	_brake_button.button_up.connect(func() -> void: InputHub.set_touch_brake(0.0))
 	_throttle_button.button_down.connect(func() -> void: InputHub.set_touch_throttle(1.0))
 	_throttle_button.button_up.connect(func() -> void: InputHub.set_touch_throttle(0.0))
-	for button in [_camera_button, _reset_button, _settings_button, _lobby_button,
+	for button in [_resume_button, _camera_button, _reset_button, _settings_button, _lobby_button,
 			_menu_button, _brake_button, _throttle_button]:
 		button.focus_mode = Control.FOCUS_NONE
 	# 加载期间隐藏触屏控件：踏板层比 HUD/加载遮罩更高（layer 3），不隐藏就能在
@@ -212,7 +222,7 @@ func _ready() -> void:
 
 ## 切到后台（焦点丢失）暂停总线：窗口不在前台还轰油门很难受。
 func _notification(what: int) -> void:
-	if not _audio_ready or _settings_layer != null:
+	if not _audio_ready or _settings_layer != null or (_actions != null and _actions.visible):
 		return
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_audio.set_paused(true)
@@ -231,6 +241,7 @@ func _exit_tree() -> void:
 
 func _apply_safe_area() -> void:
 	SafeArea.apply(_safe)
+	_place_control_menu()
 	# 转屏后按钮直径要按新的短边重算（锚点会跟着走，尺寸不会）；
 	# 滑杆的 inset 也跟着安全区一起同步，别只重建踏板。
 	_build_touch_pedals()
@@ -295,6 +306,7 @@ func _start_session() -> void:
 		return
 	if _load_cancelled:
 		return
+	_apply_selected_weather()
 	_track_name = String(track.get("name", ""))
 	_track_layout = String(track.get("layout", ""))
 	_set_progress(0.45)
@@ -1222,6 +1234,8 @@ func _open_setup_popup() -> void:
 
 
 func _on_camera_pressed() -> void:
+	if _actions.visible:
+		_set_control_menu_open(false)
 	_camera_mode = (_camera_mode + 1) % CAMERA_TEXTS.size()
 	_camera_button.text = I18n.t(CAMERA_TEXTS[_camera_mode])
 	_look_offset = Vector2.ZERO
@@ -1235,6 +1249,8 @@ func _on_camera_pressed() -> void:
 
 
 func _on_reset_pressed() -> void:
+	if _actions.visible:
+		_set_control_menu_open(false)
 	if _world == null or _car == null:
 		return
 	_world.reset_lap_timer()
@@ -1273,16 +1289,102 @@ func _handle_nav(kind: String) -> bool:
 	if _settings_layer != null:
 		_close_settings()
 		return true
+	if _actions.visible:
+		_set_control_menu_open(false)
+		return true
 	if kind == "menu":
-		_on_settings_pressed()
+		_set_control_menu_open(true)
 		return true
 	_return_to_lobby()
 	return true
 
 
+## 右上角控制菜单（触屏大按钮）：展开时自动暂停整棵树与 FMOD。
+func _on_menu_pressed() -> void:
+	if not _started or _settings_layer != null:
+		return
+	_set_control_menu_open(not _actions.visible)
+
+
+func _on_resume_pressed() -> void:
+	_set_control_menu_open(false)
+
+
+func _set_control_menu_open(open: bool) -> void:
+	if _actions == null:
+		return
+	if open:
+		if not _started or _settings_layer != null:
+			return
+		_neutralize_drive_inputs()
+		_actions.visible = true
+		_set_touch_visible(false)
+		if _audio_ready:
+			_audio.set_paused(true)
+		if get_tree() != null:
+			get_tree().paused = true
+		return
+	if not _actions.visible:
+		return
+	_actions.visible = false
+	if get_tree() != null:
+		get_tree().paused = false
+	if _audio_ready and _settings_layer == null:
+		_audio.set_paused(false)
+	_set_touch_visible(_settings_layer == null and _started)
+	_camera_snap = true
+
+
+## 菜单/暂停前把车与触屏输入归零：恢复后不会带着残留油门或方向盘。
+func _neutralize_drive_inputs() -> void:
+	_throttle = 0.0
+	_brake = 0.0
+	_steer = 0.0
+	_steer_target = 0.0
+	InputHub.clear_touch()
+	if _audio_ready:
+		_audio.stop_event("horn")
+	if _car != null:
+		_car.set_controls(0.0, 0.0, 0.0, false, false,
+				bool(GameSettings.get_value("race", "abs", true)),
+				bool(GameSettings.get_value("race", "tc", true)))
+
+
+## 把菜单按钮与下拉面板贴到安全区内：手机刘海/挖孔不会盖住入口。
+func _place_control_menu() -> void:
+	if _menu_button == null:
+		return
+	var edges := SafeArea.insets(_safe)
+	var button_size := 60.0
+	_menu_button.offset_left = -edges.right - button_size
+	_menu_button.offset_right = -edges.right
+	_menu_button.offset_top = edges.top
+	_menu_button.offset_bottom = edges.top + button_size
+	if _actions != null:
+		var panel_width := 272.0
+		_actions.offset_left = -edges.right - panel_width
+		_actions.offset_right = -edges.right
+		_actions.offset_top = edges.top + button_size + 8.0
+		_actions.offset_bottom = _actions.offset_top + 368.0
+
+
+## 应用开始游戏菜单选中的天气（无世界/旧扩展时静默跳过）。
+func _apply_selected_weather() -> void:
+	if _world == null or not _world.has_method("set_weather"):
+		return
+	var kind := String(GameSettings.get_value("race", "weather", "dry")).to_lower()
+	if not WEATHER_PRESETS.has(kind):
+		kind = "dry"
+	_world.set_weather(WEATHER_PRESETS[kind])
+	print("[drive] weather=%s" % kind)
+
+
 func _on_settings_pressed() -> void:
 	if _settings_layer != null:
 		return
+	if _actions.visible:
+		# 保持暂停状态直接切到设置页；不先恢复再暂停，免得音频/物理闪一帧。
+		_actions.visible = false
 	_throttle = 0.0
 	_brake = 0.0
 	InputHub.clear_touch()
@@ -1322,6 +1424,8 @@ func _close_settings() -> void:
 
 func _return_to_lobby() -> void:
 	_cancel_pending_load()
+	if _actions != null:
+		_actions.visible = false
 	if get_tree() != null:
 		get_tree().paused = false
 	get_tree().change_scene_to_file("res://game/lobby.tscn")
@@ -1359,7 +1463,7 @@ func _apply_shadows() -> void:
 
 
 func _on_device_changed(_device: String) -> void:
-	_set_touch_visible(_settings_layer == null and _started)
+	_set_touch_visible(_settings_layer == null and not _actions.visible and _started)
 	_update_hint()
 
 

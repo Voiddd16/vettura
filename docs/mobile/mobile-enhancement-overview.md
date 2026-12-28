@@ -102,3 +102,9 @@ APK 仅 4 KB 对齐等真机问题。逐项数据见 [`CHANGELOG.md`](../../CHAN
 | 平台目录裁剪与条件编译机制 | [`platform/README.md`](../../platform/README.md)、[`build-guide.md`](../build/build-guide.md) §5.7 |
 | 真机自动化测试与报告 | [`scripts/README.md`](../../scripts/README.md) |
 | 真机验证历史记录 | [`CHANGELOG.md`](../../CHANGELOG.md) |
+
+
+## 方向盘面与暂停
+
+- 驾驶页右上角控制菜单按钮 60×60、菜单项高 56，按安全区避让刘海；展开菜单自动暂停整棵树与 FMOD，继续后恢复。
+- 开始游戏菜单统一选车辆/涂装/赛道/天气/AI/模式，避免旧大厅分散入口。

@@ -312,7 +312,8 @@ func _load_garage(path: String) -> bool:
 		_garage_root.add_child(wrapper)
 
 		var builder := Kn5SceneBuilder.new()
-		if not builder.start(entry.path):
+		# 车库是近景展厅：额外隐藏低模占位盒，避免它们和精细主体叠画。
+		if not builder.start_with_options(entry.path, "", true):
 			Log.ui_warn("[lobby] KN5 打不开：%s" % entry.path)
 			wrapper.queue_free()
 			continue
@@ -624,12 +625,11 @@ func _default_track_entry():
 func _refresh_drive_button() -> void:
 	var car_path := _preferred_car()
 	var has_car := not car_path.is_empty() and DirAccess.dir_exists_absolute(car_path)
-	var has_track := not _track_path.is_empty() and DirAccess.dir_exists_absolute(_track_path)
-	# 没车就没法开始；没赛道时按钮变成「选择赛道」，点它会直接打开赛道选择器。
+	# 开始游戏统一进开始菜单：车辆/涂装/赛道/天气/AI/模式都在里面选齐再开跑。
+	# 没车时菜单里无法选车，按钮直接禁用。
 	_drive_button.disabled = not has_car
-	_drive_button.text = I18n.t("开始驾驶") if has_track else I18n.t("选择赛道")
-	_drive_button.tooltip_text = "" if has_car and has_track \
-			else I18n.t("先选择车辆" if not has_car else "先选择赛道")
+	_drive_button.text = I18n.t("开始游戏")
+	_drive_button.tooltip_text = "" if has_car else I18n.t("先选择车辆")
 
 
 func _update_info(message: String = "") -> void:
@@ -689,18 +689,23 @@ func _on_setting_changed(section: String, key: String, value: Variant) -> void:
 
 
 func _on_drive_pressed() -> void:
-	if _track_path.is_empty():
-		_update_info(I18n.t("请先选择一条赛道。"))
-		_on_track_pressed()
-		return
 	var car_path := _preferred_car()
 	if car_path.is_empty() or not DirAccess.dir_exists_absolute(car_path):
 		_update_info(I18n.t("请先选择一辆车。"))
 		_on_car_pressed()
 		return
-	GameSettings.set_value("race", "track_path", _track_path)
-	GameSettings.set_value("race", "track_layout", _track_layout)
-	GameSettings.save()
+	var setup_scene: PackedScene = load("res://game/race_setup.tscn")
+	if setup_scene == null:
+		return
+	var panel := setup_scene.instantiate() as Control
+	panel.start_requested.connect(_on_race_setup_started)
+	panel.closed.connect(_close_overlay)
+	_open_overlay(panel, SETTINGS_LAYER)
+
+
+## 开始菜单点「开始游戏」：配置已经由菜单写进 GameSettings 并落盘。
+func _on_race_setup_started() -> void:
+	_close_overlay()
 	get_tree().change_scene_to_file("res://game/drive.tscn")
 
 

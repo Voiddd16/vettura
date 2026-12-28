@@ -282,7 +282,10 @@ impl AcCar {
         skip_hidden: bool,
     ) -> Option<Gd<Node3D>> {
         let resources = self.acquire_model_resources()?;
-        let options = SceneOptions { skip_hidden };
+        let options = SceneOptions {
+            skip_hidden,
+            ..SceneOptions::default()
+        };
         let root = vettura_godot_kn5::scene::instantiate(&resources, &mut parent, None, options);
         if root.is_none() {
             godot_error!("AC car model produced no nodes");

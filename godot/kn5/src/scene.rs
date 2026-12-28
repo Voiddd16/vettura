@@ -32,11 +32,18 @@ pub struct SceneOptions {
     /// 关掉之后仍会创建这些节点，只是 `visible = false`；当需要保留被隐藏的
     /// 挂点（例如某些 mod 把轮子 dummy 关掉）时有用。
     pub skip_hidden: bool,
+    /// 跳过所有次级低 LOD（`lod_in > 0`）网格。默认 `false`，只跳过与主 LOD
+    /// 包围盒重合的重复低模；车库/展厅这类近景场景可设为 `true`，把用方块
+    /// 概括远景的低模占位体也一并隐藏。
+    pub skip_secondary_lod: bool,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        Self { skip_hidden: true }
+        Self {
+            skip_hidden: true,
+            skip_secondary_lod: false,
+        }
     }
 }
 

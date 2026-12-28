@@ -264,8 +264,34 @@ func _classify(path: String) -> String:
 	# 合集）不硬分类，避免把一堆车模当展厅。
 	var named := path.get_file() + ".kn5"
 	if kn5_files.size() == 1 or kn5_files.has(named):
+		# 外层包装目录也可能只放了一张预览/备用 .kn5，真正的赛道/车在更深的
+		# 子目录里（典型的 `Suzuka/xxx.kn5 + assettocorsa/content/tracks/...`）。
+		# 一旦把外层认成车库就会停止向下扫描，导致整条赛道消失；这里先看子树
+		# 里有没有可驾驶 mod 的元信息，有就让递归继续下去。
+		if _has_nested_mod_marker(path, 0):
+			return ""
 		return "garage"
 	return ""
+
+
+## 子树里是否存在车辆/赛道 mod 根（只找元信息文件，不加载模型）。
+func _has_nested_mod_marker(path: String, depth: int) -> bool:
+	if depth >= SCAN_MAX_DEPTH:
+		return false
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return false
+	for child: String in dir.get_directories():
+		if _should_skip(child):
+			continue
+		var sub := path.path_join(child)
+		if not _find_models_ini(sub).is_empty():
+			return true
+		if _has_car_data(sub) and not _kn5_files(sub).is_empty():
+			return true
+		if _has_nested_mod_marker(sub, depth + 1):
+			return true
+	return false
 
 
 func _make_entry(path: String, kind: String) -> ModEntry:
@@ -312,10 +338,12 @@ static func _layout_options(path: String) -> PackedStringArray:
 	var dir := DirAccess.open(path)
 	if dir == null:
 		return layouts
-	if FileAccess.file_exists(path.path_join("models.ini")):
-		layouts.append("")
 	for file: String in dir.get_files():
 		var lower := file.to_lower()
+		if lower == "models.ini":
+			if not layouts.has(""):
+				layouts.append("")
+			continue
 		if not lower.begins_with("models_") or not lower.ends_with(".ini"):
 			continue
 		var layout := file.substr(7, file.length() - 7 - 4)

@@ -20,7 +20,10 @@ func _ready() -> void:
 
 	_check("car", ROOT.path_join("pack/assettocorsa/content/cars/smoke_car"))
 	_check("track", ROOT.path_join("tracks/smoke_track"))
+	_check("track", ROOT.path_join("tracks/suzuka_wrapper/assettocorsa/content/tracks/suzuka"))
 	_check("garage", ROOT.path_join("garages/smoke_garage"))
+	if ModLibrary.find(ROOT.path_join("tracks/suzuka_wrapper")) != null:
+		_fail("带预览 KN5 的外层包装目录不应覆盖里面的赛道")
 	if ModLibrary.find(ROOT.path_join("misc/alternate")) != null:
 		_fail("多 KN5 且无元信息的目录不应被分类")
 
@@ -50,6 +53,15 @@ func _make_tree() -> void:
 	DirAccess.make_dir_recursive_absolute(track)
 	_file(track.path_join("models.ini"), "[MODEL_0]\nFILE=track.kn5\n")
 	_file(track.path_join("track.kn5"))
+
+	# 外层包装目录只有一张预览/备用 KN5，真正的 Suzuka 赛道在嵌套目录里：
+	# 外层不能抢先判成车库并停止递归，否则整条赛道会从列表里消失。
+	var wrapper := ProjectSettings.globalize_path(ROOT.path_join("tracks/suzuka_wrapper"))
+	var nested := wrapper.path_join("assettocorsa/content/tracks/suzuka")
+	DirAccess.make_dir_recursive_absolute(nested)
+	_file(wrapper.path_join("suzuka_preview.kn5"))
+	_file(nested.path_join("models.ini"), "[MODEL_0]\nFILE=suzuka.kn5\n")
+	_file(nested.path_join("suzuka.kn5"))
 
 	# 单模型车库：目录名同名 KN5。
 	var garage := ProjectSettings.globalize_path(ROOT.path_join("garages/smoke_garage"))

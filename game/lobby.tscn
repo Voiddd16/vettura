@@ -195,7 +195,7 @@ theme_override_font_sizes/font_size = 24
 theme_override_styles/normal = SubResource("StyleBoxFlat_accent")
 theme_override_styles/hover = SubResource("StyleBoxFlat_accent_hover")
 theme_override_styles/pressed = SubResource("StyleBoxFlat_accent_pressed")
-text = "开始驾驶"
+text = "开始游戏"
 
 [node name="TrackButton" type="Button" parent="UI/Root/Margin/Layout/InfoPanel/InfoMargin/InfoBox/Buttons"]
 unique_name_in_owner = true

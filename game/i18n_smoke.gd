@@ -15,9 +15,13 @@ func _ready() -> void:
 	TranslationServer.set_locale("zh_CN")
 	_expect(I18n.t("开始驾驶"), "开始驾驶", "zh 动态翻译")
 	_expect(tr("开始驾驶"), "开始驾驶", "zh auto_translate")
+	_expect(I18n.t("开始游戏"), "开始游戏", "zh 开始游戏")
 
 	I18n.set_language("en")
 	_expect(I18n.t("开始驾驶"), "Start Driving", "en 动态翻译")
+	_expect(I18n.t("开始游戏"), "Start Game", "en 开始游戏")
+	_expect(I18n.t("继续游戏"), "Resume", "en 继续游戏")
+	_expect(I18n.t("暴雨"), "Storm", "en 暴雨")
 	_expect(tr("设置"), "Settings", "en auto_translate")
 	_expect(I18n.t("车辆：%s", ["Ferrari"]), "Car: Ferrari", "en 格式化")
 	_expect(I18n.t("无"), "No", "en 短词")

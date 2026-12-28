@@ -89,15 +89,58 @@ def is_track_dir(path: Path) -> bool:
     return any(
         entry.is_file() and entry.name.lower().startswith("models")
         and entry.name.lower().endswith(".ini")
-        for entry in path.iterdir()
+        for entry in _safe_entries(path)
     )
 
 
+def _safe_entries(path: Path) -> list[Path]:
+    """目录项列表；权限不足或目录已消失时返回空，不中断整个打包流程。"""
+    try:
+        return list(path.iterdir())
+    except OSError:
+        return []
+
+
 def is_garage_dir(path: Path) -> bool:
-    """缺省展厅候选：不是车、不是赛道，且目录根有 `.kn5`（单模型车库）。"""
-    return (not is_car_dir(path) and not is_track_dir(path)
-            and any(entry.is_file() and entry.name.lower().endswith(".kn5")
-                    for entry in path.iterdir()))
+    """缺省展厅候选：不是车、不是赛道，且目录根有 `.kn5`（单模型车库）。
+
+    与 `game/mod_library.gd::_classify` 一致：外层包装目录可能带一张预览/备用
+    `.kn5`，真正可驾驶的赛道在更深的子目录里。子树里存在车辆/赛道元信息时
+    不能把外层当车库，否则自动打包会把整条赛道打进 `garage/`。
+    """
+    if is_car_dir(path) or is_track_dir(path):
+        return False
+    # 先做最便宜的根目录 KN5 判断，再决定是否递归扫描子树：没有根 KN5 的
+    # 大目录（源码、压缩包解压目录）不应先付出整棵树的遍历成本。
+    if not any(entry.is_file() and entry.name.lower().endswith(".kn5")
+               for entry in _safe_entries(path)):
+        return False
+    return not _has_nested_drivable_mod(path)
+
+
+def _has_nested_drivable_mod(root: Path, depth: int = 0) -> bool:
+    """子树里是否有车辆或赛道 mod 根（只查元信息，不加载模型）。"""
+    if depth >= 12:
+        return False
+    skip = {"skins", "textures", "texture", "sfx", "sound", "sounds",
+            "ui", "data", "extension", "config", "animations", "driver", "maps"}
+    children = [entry for entry in _safe_entries(root)
+                if entry.is_dir() and not entry.name.startswith(".")
+                and not entry.name.startswith("__")
+                and entry.name.lower() not in skip]
+    for child in children:
+        try:
+            if is_track_dir(child):
+                return True
+            if is_car_dir(child) and any(
+                    entry.is_file() and entry.name.lower().endswith(".kn5")
+                    for entry in _safe_entries(child)):
+                return True
+        except OSError:
+            continue
+        if _has_nested_drivable_mod(child, depth + 1):
+            return True
+    return False
 
 
 def auto_garage() -> str | None:

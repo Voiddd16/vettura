@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bvetturasetupsmoke"]
+
+[ext_resource type="Script" path="res://game/race_setup_smoke.gd" id="1_setup_smoke"]
+
+[node name="RaceSetupSmoke" type="Node"]
+script = ExtResource("1_setup_smoke")

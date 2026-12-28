@@ -63,7 +63,14 @@ pub struct Build {
 
 impl Build {
     pub fn new(resources: Rc<FileResources>, options: SceneOptions) -> Self {
-        let tasks = flatten(resources.kn5(), options);
+        let (tasks, skipped_low_lod) = flatten(resources.kn5(), options);
+        if skipped_low_lod > 0 {
+            godot_print!(
+                "[kn5] skipped {} secondary low-LOD mesh(es) in '{}'",
+                skipped_low_lod,
+                resources.kn5().root.name
+            );
+        }
         let slots = vec![None; tasks.len()];
         Self {
             resources,
@@ -198,8 +205,8 @@ impl Build {
     }
 }
 
-/// 深度优先前序展开整棵树。
-fn flatten(kn5: &Kn5, options: SceneOptions) -> Vec<Task> {
+/// 深度优先前序展开整棵树；返回任务列表与被跳过的次级 LOD 网格数。
+fn flatten(kn5: &Kn5, options: SceneOptions) -> (Vec<Task>, usize) {
     // 部分 AC 车模同时带 `WINDOWS`（车外玻璃）和 `WIND_IN`（车内挡风玻璃
     // 覆盖层）。后者常与前者几何完全重复，过去两层都按半透明 + 折射渲染时，
     // 从座舱里看出去会出现明显的双影/重影（992 GT3 R 实测 3708 顶点 /
@@ -216,11 +223,17 @@ fn flatten(kn5: &Kn5, options: SceneOptions) -> Vec<Task> {
     let mut stack: Vec<(&Kn5Node, Option<usize>)> = vec![(&kn5.root, None)];
 
     // KN5 里每一级 LOD 常常是独立节点（`*_lodHI*` / `*_lodLOW*`、`*_LOW`），
-    // 且都标着 visible/renderable。我们不做运行时 LOD 替换，过去会把所有级
-    // 一起画——同一位置的两份几何互相 z-fighting，赛道边旗帜/帐篷营地会闪烁。
-    // 这里按“量化 AABB → 最高三角面数”记下主 LOD，低 LOD 若与主 LOD 的
-    // AABB 重合就跳过。只处理 `lod_in > 0` 的节点，不碰车模/普通网格。
-    let high_lod = collect_high_lod_aabbs(kn5);
+    // 且都标着 visible/renderable。`lod_in > 0` 表示这一级从该距离起替代主
+    // LOD；我们不做运行时 LOD 切换。默认沿用保守规则：只跳过与主 LOD 包围盒
+    // 重合的重复低模，保留只在远距离出现的补充几何。车库/展厅调用方可以传
+    // `skip_secondary_lod` 强制隐藏所有次级低模（包括方块概括的低模占位体），
+    // 但仅在模型确实有主 LOD 时生效，极少数只导出低模的模型仍能显示。
+    let skip_secondary_lod = options.skip_secondary_lod && has_primary_lod(kn5);
+    let high_lod = if skip_secondary_lod {
+        HashMap::new()
+    } else {
+        collect_high_lod_aabbs(kn5)
+    };
     let mut skipped_low_lod = 0usize;
 
     while let Some((node, parent)) = stack.pop() {
@@ -234,12 +247,16 @@ fn flatten(kn5: &Kn5, options: SceneOptions) -> Vec<Task> {
                     && exterior_windows.is_some_and(|(vertices, indices)| {
                         mesh.vertices.len() == vertices && mesh.indices.len() == indices
                     });
-                let duplicate_lod = mesh.lod_in > 0.0
-                    && mesh_aabb_key(mesh).is_some_and(|key| {
-                        high_lod
-                            .get(&key)
-                            .is_some_and(|&triangles| triangles >= mesh.triangle_count())
-                    });
+                let duplicate_lod = if skip_secondary_lod {
+                    mesh.lod_in > 0.0
+                } else {
+                    mesh.lod_in > 0.0
+                        && mesh_aabb_key(mesh).is_some_and(|key| {
+                            high_lod
+                                .get(&key)
+                                .is_some_and(|&triangles| triangles >= mesh.triangle_count())
+                        })
+                };
                 if duplicate_lod {
                     skipped_low_lod += 1;
                 }
@@ -253,7 +270,14 @@ fn flatten(kn5: &Kn5, options: SceneOptions) -> Vec<Task> {
             }
             // SkinnedMesh 没有 is_renderable 字段，只尊重 is_visible。
             NodeKind::SkinnedMesh(mesh) => {
-                (TaskKind::Skinned(Arc::clone(mesh)), mesh.flags.is_visible)
+                let duplicate_lod = skip_secondary_lod && mesh.lod_in > 0.0;
+                if duplicate_lod {
+                    skipped_low_lod += 1;
+                }
+                (
+                    TaskKind::Skinned(Arc::clone(mesh)),
+                    mesh.flags.is_visible && !duplicate_lod,
+                )
             }
         };
         // 根节点无条件保留；其余节点在 `skip_hidden` 下过滤不可见网格。
@@ -276,14 +300,7 @@ fn flatten(kn5: &Kn5, options: SceneOptions) -> Vec<Task> {
         }
     }
 
-    if skipped_low_lod > 0 {
-        godot_print!(
-            "[kn5] skipped {} duplicate low-LOD mesh(es) in '{}'",
-            skipped_low_lod,
-            kn5.root.name
-        );
-    }
-    tasks
+    (tasks, skipped_low_lod)
 }
 
 /// 网格 AABB 的 1 m 量化键；同一 LOD 的不同导出通常只差几厘米到几十厘米。
@@ -334,6 +351,25 @@ fn collect_high_lod_aabbs(kn5: &Kn5) -> HashMap<AabbKey, usize> {
     out
 }
 
+/// 模型里是否存在常驻主 LOD（`lod_in <= 0`）网格。
+fn has_primary_lod(kn5: &Kn5) -> bool {
+    let mut found = false;
+    kn5.root.walk(
+        &mut |node, _depth| {
+            if found {
+                return;
+            }
+            found = match &node.kind {
+                NodeKind::Mesh(mesh) => mesh.lod_in <= 0.0,
+                NodeKind::SkinnedMesh(mesh) => mesh.lod_in <= 0.0,
+                NodeKind::Dummy { .. } => false,
+            };
+        },
+        0,
+    );
+    found
+}
+
 impl Build {
     /// 诊断用：当前缓存里已解码的贴图数。
     pub fn resource_texture_count(&self) -> usize {
@@ -343,5 +379,124 @@ impl Build {
     /// 还没处理的任务数。
     pub fn remaining_tasks(&self) -> usize {
         self.tasks.len().saturating_sub(self.next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vettura_kn5::{MeshFlags, Vertex};
+
+    fn mesh_node(name: &str, lod_in: f32, offset: f32) -> Kn5Node {
+        let vertex = |x: f32, y: f32, z: f32| Vertex {
+            position: [x + offset, y, z],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+            tangent: [1.0, 0.0, 0.0],
+        };
+        Kn5Node {
+            name: name.to_owned(),
+            active: true,
+            kind: NodeKind::Mesh(Arc::new(Mesh {
+                flags: MeshFlags {
+                    cast_shadows: true,
+                    is_visible: true,
+                    is_transparent: false,
+                },
+                vertices: vec![
+                    vertex(0.0, 0.0, 0.0),
+                    vertex(1.0, 0.0, 0.0),
+                    vertex(0.0, 1.0, 0.0),
+                ],
+                indices: vec![0, 1, 2],
+                material: u32::MAX,
+                layer: 0,
+                lod_in,
+                lod_out: 1000.0,
+                bounding_sphere_center: [0.0; 3],
+                bounding_sphere_radius: 0.0,
+                is_renderable: true,
+            })),
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn default_only_skips_duplicate_lod_with_matching_bounds() {
+        let root = root_node(vec![
+            mesh_node("main", 0.0, 0.0),
+            mesh_node("duplicate_low", 25.0, 0.0),
+            mesh_node("far_only", 25.0, 10.0),
+        ]);
+        let kn5 = Kn5 {
+            version: 6,
+            header_extra: None,
+            textures: Vec::new(),
+            materials: Vec::new(),
+            root,
+        };
+        let (tasks, skipped) = flatten(&kn5, SceneOptions::default());
+        assert_eq!(skipped, 1);
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        assert_eq!(names, vec!["root", "main", "far_only"]);
+    }
+
+    #[test]
+    fn garage_option_skips_all_secondary_lod() {
+        let root = root_node(vec![
+            mesh_node("main", 0.0, 0.0),
+            mesh_node("placeholder_low", 25.0, 10.0),
+        ]);
+        let kn5 = Kn5 {
+            version: 6,
+            header_extra: None,
+            textures: Vec::new(),
+            materials: Vec::new(),
+            root,
+        };
+        let options = SceneOptions {
+            skip_secondary_lod: true,
+            ..SceneOptions::default()
+        };
+        let (tasks, skipped) = flatten(&kn5, options);
+        assert_eq!(skipped, 1);
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        assert_eq!(names, vec!["root", "main"]);
+    }
+
+    #[test]
+    fn keeps_low_lod_when_model_has_no_primary_lod() {
+        let root = root_node(vec![mesh_node("only_low", 25.0, 0.0)]);
+        let kn5 = Kn5 {
+            version: 6,
+            header_extra: None,
+            textures: Vec::new(),
+            materials: Vec::new(),
+            root,
+        };
+        let options = SceneOptions {
+            skip_secondary_lod: true,
+            ..SceneOptions::default()
+        };
+        let (tasks, skipped) = flatten(&kn5, options);
+        assert_eq!(skipped, 0);
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        assert_eq!(names, vec!["root", "only_low"]);
+    }
+
+    fn root_node(children: Vec<Kn5Node>) -> Kn5Node {
+        Kn5Node {
+            name: "root".to_owned(),
+            active: true,
+            kind: NodeKind::Dummy {
+                transform: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            },
+            children,
+        }
     }
 }

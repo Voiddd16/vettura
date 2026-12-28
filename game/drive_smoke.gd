@@ -270,6 +270,43 @@ func _ready() -> void:
 	if get_tree().paused:
 		_fail("关闭设置后没有恢复游戏")
 
+	# 天气选择：开始菜单写进 [race] weather，进驾驶页后必须写进 WorldBody。
+	if drive._world != null:
+		var orig_weather := String(GameSettings.get_value("race", "weather", "dry"))
+		GameSettings.set_value("race", "weather", "storm")
+		drive._apply_selected_weather()
+		await get_tree().process_frame
+		var wet := float(drive._world.get_weather().get("wetness", 0.0))
+		if wet < 0.9:
+			_fail("暴雨天气没有写进 WorldBody：wetness=%.2f" % wet)
+		GameSettings.set_value("race", "weather", orig_weather)
+		drive._apply_selected_weather()
+		await get_tree().process_frame
+
+	# 控制菜单：展开自动暂停（含音频），按钮够大，继续后恢复。
+	if drive._menu_button.size.y < 48.0:
+		_fail("控制菜单按钮高度不足 48：%.0f" % drive._menu_button.size.y)
+	for button in [drive._resume_button, drive._camera_button, drive._reset_button,
+			drive._settings_button, drive._lobby_button]:
+		if (button as Button).custom_minimum_size.y < 48.0:
+			_fail("控制菜单按钮 %s 高度不足 48：%.0f" % [
+					button.name, (button as Button).custom_minimum_size.y])
+	drive._on_menu_pressed()
+	if not get_tree().paused:
+		_fail("展开控制菜单没有自动暂停")
+	if not drive._actions.visible:
+		_fail("控制菜单面板没有展开")
+	await get_tree().create_timer(0.05, true).timeout
+	if not drive._actions.visible:
+		_fail("暂停状态下控制菜单不能保持显示")
+	drive._on_resume_pressed()
+	await get_tree().create_timer(0.05, true).timeout
+	if get_tree().paused:
+		_fail("继续游戏后没有恢复")
+	if drive._actions.visible:
+		_fail("继续游戏后控制菜单没有收起")
+	print("[drive-smoke] control menu pause/resume + weather ok")
+
 	# 底盘调校页：控件由车模 setup.ini 动态生成，打开/关闭都要能走通。
 	drive._open_setup_popup()
 	if not get_tree().paused:

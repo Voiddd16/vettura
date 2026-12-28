@@ -121,6 +121,9 @@ const DEFAULTS := {
 		## 判罚按它归并出的口径分流：排位类只删圈时、不罚时，名次表变成圈速榜；
 		## 排位类不看 laps（没有「跑完 N 圈」这件事）。
 		"session": "race",
+		## 赛道天气：dry（晴天）/ drizzle（小雨）/ storm（暴雨）。
+		## 进驾驶页时由 `drive.gd` 写进 WorldBody，物理抓地与视觉天气一起生效。
+		"weather": "dry",
 	},
 }
 

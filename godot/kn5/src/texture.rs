@@ -406,18 +406,16 @@ pub fn detail_mask_from_diffuse(diffuse: &Gd<ImageTexture>) -> Option<Gd<ImageTe
     // alpha 全 1 的贴图（DXT1 之外的常见情况）在这里得到一张全黑遮罩：AC 的
     // 权重恒为 0，detail 完全不生效。注意不能因此返回 `None`——`None` 会让材质
     // 退回"无遮罩"的旧行为，而那正是这个 bug。
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         luma.push(255 - pixel[3]);
     }
-    let Some(mut mask) = Image::create_from_data(
+    let mut mask = Image::create_from_data(
         width,
         height,
         false,
         godot::classes::image::Format::L8,
         &PackedByteArray::from(luma.as_slice()),
-    ) else {
-        return None;
-    };
+    )?;
     // 远处贴图会缩小，没有 mip 会闪烁成噪点。
     if mask
         .generate_mipmaps_ex()

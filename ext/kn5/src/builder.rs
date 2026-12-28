@@ -47,7 +47,7 @@ impl Kn5SceneBuilder {
     /// 展开一个模型的加载任务；成功返回 `true`。
     #[func]
     fn start(&mut self, path: GString) -> bool {
-        self.begin(path, None)
+        self.begin(path, None, false)
     }
 
     /// 与 `start` 相同，但套用涂装：`livery_dir` 里的同名贴图覆盖 KN5 内嵌贴图。
@@ -59,16 +59,40 @@ impl Kn5SceneBuilder {
         let dir = raw.trim();
         let livery =
             (!dir.is_empty() && std::path::Path::new(dir).is_dir()).then(|| dir.to_owned());
-        self.begin(path, livery)
+        self.begin(path, livery, false)
     }
 
-    /// `start` / `start_with_livery` 的共同实现。
-    fn begin(&mut self, path: GString, livery_dir: Option<String>) -> bool {
+    /// 完整选项入口：`livery_dir` 同 `start_with_livery`；
+    /// `skip_secondary_lod = true` 用于车库/展厅，额外隐藏低模占位网格。
+    #[func]
+    fn start_with_options(
+        &mut self,
+        path: GString,
+        livery_dir: GString,
+        skip_secondary_lod: bool,
+    ) -> bool {
+        let raw = livery_dir.to_string();
+        let dir = raw.trim();
+        let livery =
+            (!dir.is_empty() && std::path::Path::new(dir).is_dir()).then(|| dir.to_owned());
+        self.begin(path, livery, skip_secondary_lod)
+    }
+
+    /// `start` / `start_with_livery` / `start_with_options` 的共同实现。
+    fn begin(
+        &mut self,
+        path: GString,
+        livery_dir: Option<String>,
+        skip_secondary_lod: bool,
+    ) -> bool {
         self.build = None;
         self.error = GString::new();
 
         let native = native_path(&path);
-        let options = SceneOptions::default();
+        let options = SceneOptions {
+            skip_secondary_lod,
+            ..SceneOptions::default()
+        };
         let livery = livery_dir.map(std::path::PathBuf::from);
         let resources =
             cache::acquire_with_livery(std::path::Path::new(&native), livery.as_deref(), || {

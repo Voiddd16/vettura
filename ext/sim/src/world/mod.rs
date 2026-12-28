@@ -2474,7 +2474,10 @@ impl WorldBody {
         if let Some(resources) = staged_resources {
             let build = vettura_godot_kn5::builder::Build::new(
                 resources,
-                vettura_godot_kn5::scene::SceneOptions { skip_hidden: true },
+                vettura_godot_kn5::scene::SceneOptions {
+                    skip_hidden: true,
+                    ..Default::default()
+                },
             );
             self.vehicle_visuals.push_back(VehicleVisualJob {
                 body: body.clone(),
