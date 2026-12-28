@@ -40,6 +40,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Windows runner 的控制台代码页不是 UTF-8，Python 打印中文会抛 UnicodeEncodeError。
+  PYTHONIOENCODING: utf-8
   # 所有 job 共用一个 Godot 版本；改这里就够，fetch_godot.py 会拼下载地址。
   # 4.8 起 macOS 官方包按架构拆成 macos.arm64 / macos.x86_64（universal 已 404），
   # fetch_godot.py 会按 runner 架构自己挑；Linux/Windows 的包名没变。
