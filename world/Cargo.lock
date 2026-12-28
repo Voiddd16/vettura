@@ -866,14 +866,14 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vettura-acdata"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "vettura-assets"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "thiserror",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-controls"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "serde",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-kn5"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "thiserror",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-physics"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "serde",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-track"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "thiserror",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-world"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "oxijolt",

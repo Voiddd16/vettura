@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-controls"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "glam 0.34.3",
  "serde",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "vettura-ext-controls"
-version = "0.0.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "godot",
  "vettura-controls",
