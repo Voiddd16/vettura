@@ -215,7 +215,8 @@ def install(plat: str) -> None:
         shutil.copytree(source_addon, ADDON, ignore=shutil.ignore_patterns("libs", ".gitignore"))
     for item in OVERLAY.iterdir():
         if item.is_file():
-            shutil.copy2(item, ADDON / item.name)
+            target = "fmod.gdextension" if item.name == "fmod.gdextension.in" else item.name
+            shutil.copy2(item, ADDON / target)
     arch = host_arch()
     if plat == "macos":
         dest = ADDON / "libs/macos"

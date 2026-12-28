@@ -146,7 +146,8 @@ jobs:
         run: |
           ${{ matrix.py }} scripts/prepare_fmod_addon.py --from-github latest --platform ${{ matrix.fmod }}
           # 覆盖层以当前 checkout 为准，避免旧制品里带着过期的 fmod.gdextension。
-          cp scripts/audio/fmod_overlay/* addons/fmod/
+          cp scripts/audio/fmod_overlay/vettura_plugins.tres addons/fmod/
+          cp scripts/audio/fmod_overlay/fmod.gdextension.in addons/fmod/fmod.gdextension
 
       - name: 下载 Godot
         id: godot
