@@ -123,7 +123,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/prepare_fmod_addon.py --from-github latest --platform ${{ matrix.fmod }}
+        run: |
+          python scripts/prepare_fmod_addon.py --from-github latest --platform ${{ matrix.fmod }}
+          # 覆盖层以当前 checkout 为准，避免旧制品里带着过期的 fmod.gdextension。
+          cp scripts/audio/fmod_overlay/* addons/fmod/
 
       - name: 下载 Godot
         if: matrix.export
@@ -207,7 +210,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/prepare_fmod_addon.py --from-github latest --platform linux
+        run: |
+          python3 scripts/prepare_fmod_addon.py --from-github latest --platform linux
+          cp scripts/audio/fmod_overlay/* addons/fmod/
 
       - name: 下载 Godot
         id: godot
