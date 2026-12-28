@@ -1,0 +1,103 @@
+name: 模组 / 资产兼容报告
+description: 报告 AC 车模、赛道、车库、视觉模组或赛规 / 周末清单的识别与兼容问题
+title: "[Mod]: "
+labels: "mod-compat, status:needs-triage"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        适用于 AC 原格式直读、模组分类错判、视觉模组 / CSP 参数兼容、赛规包（ruleset bundle）与比赛周末清单（weekend plan）报错。
+        可先对照 [`docs/visual-mods/visual-mods-compatibility-guide.md`](https://github.com/Voiddd16/vettura/blob/main/docs/visual-mods/visual-mods-compatibility-guide.md)、[`docs/rules/ruleset-bundle-guide.md`](https://github.com/Voiddd16/vettura/blob/main/docs/rules/ruleset-bundle-guide.md) 与 [`docs/rules/weekend-planning.md`](https://github.com/Voiddd16/vettura/blob/main/docs/rules/weekend-planning.md)。
+
+        **资产红线**：不要上传 `.kn5`、`.acd`、贴图、完整车包 / 赛道包或受版权保护的模组文件；只填名称、目录层级、报错字段与文字日志。
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 模组或配置类型
+      options:
+        - AC 车模
+        - AC 赛道
+        - 车库模组
+        - 视觉模组 / CSP 参数
+        - 赛规包（ruleset bundle）
+        - 比赛周末清单（weekend plan）
+        - 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: mod_name
+    attributes:
+      label: 名称、版本与来源
+      description: 填公开可查的模组 / 配置名称与来源，不要上传原文件
+      placeholder: "例如：Kunos F1 2008 / 某公开 GT3 赛规包（附链接或版本）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mod_root
+    attributes:
+      label: 模组所在目录与扫描根
+      options:
+        - res://mods（工程内）
+        - user://mods（桌面）
+        - Android SAF 选择的根目录
+        - bundled/（打包内置）
+        - 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: layout
+    attributes:
+      label: 目录层级与分类结果
+      description: 例如带 assettocorsa/content/... 包装目录；说明 ModLibrary 实际判成了车 / 赛道 / 车库
+      placeholder: "例如：某车包/assettocorsa/content/tracks/xxx，被判成车库且不再递归"
+    validations:
+      required: true
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 具体症状
+      description: 说明预期识别 / 加载结果与实际情况
+    validations:
+      required: true
+      min_length: 10
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断输出（只贴文字，不含资产内容）
+      description: kn5-inspect / acd-inspect 输出、赛规或周末清单校验报错、相关日志片段；Android 问题请附模组目录面板的「系统返回 / 解析为」两行
+      render: shell
+    validations:
+      required: false
+
+  - type: dropdown
+    id: guide_checked
+    attributes:
+      label: 是否已对照兼容 / 编写指南
+      options:
+        - 已对照，仍有问题
+        - 没找到对应说明
+        - 还不知道有指南
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本与构建信息
+      placeholder: "例如：0.1.0-beta.1 · dev · commit 6ed25ef · Android 真机"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 issue，且没有上传任何 AC 模组资产或 FMOD 凭证
+          required: true

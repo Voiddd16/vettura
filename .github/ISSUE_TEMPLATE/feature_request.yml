@@ -1,0 +1,104 @@
+name: 功能请求 / 改进
+description: 提出新功能、体验改进或工程优化建议
+title: "[Feature]: "
+labels: "enhancement, status:needs-triage"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先查阅 [`docs/roadmap/project-roadmap.md`](https://github.com/Voiddd16/vettura/blob/main/docs/roadmap/project-roadmap.md) 与 `docs/plans/`，确认不是已排期项或「已搁置 / 非目标」（如 iOS 适配、自研完整轮胎模型、FSR3.1 补丁等）。
+        当前 `0.1.0-beta` 为功能冻结期，大范围架构或内容调整一般排到后续版本。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 车辆物理（physics / world）
+        - KN5 / ACD 解析与参数映射（kn5 / acdata / assets）
+        - 渲染 / FX / 视觉模组（render / game/render）
+        - 音频（audio / FMOD）
+        - 赛会规则 / 比赛周末（race-control / race-weekend）
+        - 控制 / 输入 / 反馈（controls）
+        - UI / HUD / 大厅（game）
+        - Android / 移动端（platform）
+        - 构建 / 导出 / CI（scripts / .github）
+        - 文档 / 教程（docs）
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: roadmap_ref
+    attributes:
+      label: 关联路线图或方案文档
+      description: 如有对应阶段或方案文档，请给出章节编号；若已知属于非目标也请注明
+      placeholder: "例如：docs/roadmap/project-roadmap.md §8 性能分析，或 docs/plans/controls-interface.md"
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题与使用情境
+      description: 说明实际遇到的场景、为什么现有能力不够，而不只是 desired solution
+    validations:
+      required: true
+      min_length: 10
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述希望增加的能力或交互，以及大致的边界
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案或折中做法
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: 影响平台
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - Android
+        - 全平台
+    validations:
+      required: true
+
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: 参与方式
+      options:
+        - 仅提出建议
+        - 愿意提交 PR
+        - 愿意协助真机 / 桌面测试
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 与架构约束的兼容性（选填）
+      description: 例如 4 个 Rust 扩展互不依赖、纯 Rust 库保持 headless 可测、godot/ 胶水库不定义 GodotClass、新增可见文案同步补 I18n.EN
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已查过路线图的「非目标 / 已搁置」项，并搜索过现有 issue
+          required: true
