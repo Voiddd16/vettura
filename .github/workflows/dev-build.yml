@@ -20,7 +20,7 @@
 #    重试不写 annotation（`warning_on_retry: false`），只有最终失败才发通知。
 # 5. **`addons/fmod` 是生成目录、不入库**：构建前用
 #    `prepare_fmod_addon.py --from-github latest` 从 `prepare-fmod.yml` 的成功制品
-#    还原（无需 fmod.com 凭证或 SDK secrets）；Android 走 Gradle 构建并携带插件 AAR。
+#    还原（无需 fmod.com 凭证或 SDK secrets）；Android AAR 自动准备仍是当前非目标，CI 的 Android 包不带 FMOD 插件。
 #
 # 为什么不产出 iOS / iPadOS：见文件末尾的说明。
 
@@ -232,14 +232,6 @@ jobs:
       - name: 准备导出预设
         shell: bash
         run: cp export_presets.example.cfg export_presets.cfg
-
-      - name: 准备生成的 FMOD 插件（基础文件）
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/prepare_fmod_addon.py --from-github latest --platform linux
-          cp scripts/audio/fmod_overlay/* addons/fmod/
 
       - name: 下载 Godot
         id: godot
