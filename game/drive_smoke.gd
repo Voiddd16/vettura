@@ -92,7 +92,7 @@ func _ready() -> void:
 		var yaw_pos: Vector3 = drive._camera.global_position
 		var yaw_fwd: Vector3 = -drive._camera.global_transform.basis.z
 		var yaw_angle := yaw_fwd.angle_to((pivot - yaw_pos).normalized())
-		if yaw_pos.distance_to(base_pos) < 1.5:
+		if yaw_pos.distance_to(base_pos) < base_radius * 0.25:
 			_fail("车后自由视角仍原地转：机位只移动了 %.2f m" % yaw_pos.distance_to(base_pos))
 		if absf(yaw_pos.distance_to(pivot) - base_radius) > 0.02:
 			_fail("车后公转半径变化：%.3f → %.3f" % [base_radius, yaw_pos.distance_to(pivot)])

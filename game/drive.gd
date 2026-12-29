@@ -12,23 +12,27 @@ const CAMERA_CHASE := 0
 const CAMERA_COCKPIT := 1
 const CAMERA_HOOD := 2
 
-## 自由视角的安全角度：车后公转半径 ~5.9 m，±0.35 rad（约 ±20°）偏航时横向偏移
-## ≤ ~2.0 m、机位仍在车后；上方 +0.30 rad 最高约 3.5 m（不碰龙门架/看台），
+## 自由视角的安全角度：车后公转半径 ~3.0 m，±0.35 rad（约 ±20°）偏航时横向偏移
+## ≤ ~1.0 m、机位仍在车后；上方 +0.30 rad 最高约 2.3 m（不碰龙门架/看台），
 ## 下方最低见 `CHASE_MIN_PITCH`。放宽会直接把机位甩进赛道护栏/其他车（穿模）。
 const LOOK_YAW_LIMIT := 0.35
 const LOOK_PITCH_LIMIT := 0.30
 ## 车后自由视角的绕车公转轴心（车局部空间）：车身高约 0.75 m 处，即镜头注视的车中心。
 ## 鼠标/右摇杆/陀螺仪的 `_look_offset` 会改变机位绕这个轴的角度，而不是让相机在
-## 车后 5.8 m 的机位原地自转（那样轴心是"车后"，车会甩出画面）。
+## 车后 2.95 m 的机位原地自转（那样轴心是"车后"，车会甩出画面）。
 const CHASE_PIVOT_LOCAL := Vector3(0.0, 0.75, 0.0)
 ## 默认车后机位（车局部空间）：公转半径/基准高度都由它推出；无自由视角时与此完全一致。
-const CHASE_CAMERA_LOCAL := Vector3(0.0, 1.85, 5.8)
-## 车后构图抬角：默认视线从「机位→车中心」再绕相机右轴向上抬 6.76°
-## （atan(1.1/5.8) − atan(1.1/15.8)），保持旧取景——车偏画面下方、前方留路面。
+## 车后取景以「车尾占画面一半左右」为准：机位收到距车中心 ~3 m、略微抬高，
+## 配合窄一点的 FOV（CHASE_FOV），车宽约占画面 45%~50%、车高约一半。
+const CHASE_CAMERA_LOCAL := Vector3(0.0, 1.45, 2.95)
+## 车后 FOV：比自由视角的旧 70° 收窄，避免广角把车拉小、也让车尾/尾翼更有存在感。
+const CHASE_FOV := 46.0
+## 车后构图抬角：默认视线从「机位→车中心」再绕相机右轴向上抬 3°，
+## 让车中心略偏画面下方、前方仍留出路面。
 ## 注视方向始终由「当前机位 → 车中心」算，机位滞后或绕车转动时车不会跑出画面。
-const CHASE_LOOK_LIFT := 0.117921
+const CHASE_LOOK_LIFT := 0.05236
 ## 向下俯瞰的最低有效俯仰（弧度）：再低机位会压到车身下方甚至钻进赛道；
-## -0.12 rad 时机位离车原点地面约 1.15 m（默认机位高 1.85 m、轴心 0.75 m）。
+## -0.12 rad 时机位离车原点地面约 1.09 m（默认机位高 1.45 m、轴心 0.75 m）。
 const CHASE_MIN_PITCH := -0.12
 ## 转向联动视角（Phase 14 的"看弯心"）：满舵时相机额外偏这么多弧度（约 22°），
 ## 只对座舱生效；强度可调，0 = 关。开启后座舱内由它接管视角，与手动/体感自由视角
@@ -1111,7 +1115,7 @@ func _update_camera(delta: float) -> void:
 			look_target = t * Vector3(0.0, 0.68, -22.0)
 			_camera_snap = true
 		_:
-			# 车后视角：默认机位在车后 (0,1.85,5.8)，位置走一阶滞后；自由视角
+			# 车后视角：默认机位在车后 (0,1.45,2.95)，位置走一阶滞后；自由视角
 			# 把机位绕车身轴公转（不是相机原地自转），车仍在同一构图位置。
 			target_position = _chase_orbit_position(t, _look_offset)
 			# 注视点依赖更新后的机位（见下方），否则 snap/滞后时仍按旧机位算，
@@ -1138,7 +1142,7 @@ func _update_camera(delta: float) -> void:
 	if auto_apex and absf(_steer_view_yaw) > 1.0e-6:
 		_camera.rotate_object_local(Vector3.UP, -_steer_view_yaw)
 
-	var fov := 70.0
+	var fov := CHASE_FOV
 	var near := 0.05
 	if _camera_mode == CAMERA_COCKPIT:
 		fov = COCKPIT_FOV
