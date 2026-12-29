@@ -163,7 +163,7 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
 | --- | --- |
 | 插件 | `utopia-rise/fmod-gdextension`（master `9c58e89` 基线）+ 我们的 `feat/event-velocity` 提交 `9ed6926`（PR #472） |
 | 生成与运行库 | `addons/fmod` **不入库**；`python3 scripts/prepare_fmod_addon.py` 从官方 FMOD **2.03.16** SDK（SHA-256 锁在 `scripts/audio/fmod.lock.json`）编译固定插件提交 `9ed6926`，macOS 已实测 `fmod_probe` 通过；Windows/Linux 走原生 CI 准备矩阵 |
-| Android 插件 | 需手动/另行准备 AAR；当前 `prepare_fmod_addon.py` 的自动范围是桌面三平台 |
+| Android 插件 | `python3 scripts/prepare_fmod_addon.py --platform android`（Linux/macOS 宿主，需 Android SDK/NDK + JDK 17）交叉编译 GDExtension 并由插件仓库 `android-plugin` 的 Gradle 工程产出 `fmod-{debug,release}.aar`；CI 由 `prepare-fmod.yml` 的 Android job 生成制品 |
 | FMOD Distance Filter | `addons/fmod/plugins/<os>/<arch>/…`，由准备脚本从官方 2.03.16 源码随宿主原生工具链编译 |
 | 旧 Rust SDK | FMOD 2.02.22 + `libfmod ~2.222` 已随 `ext/audio` / `audio` 的 FMOD 模块删除 |
 

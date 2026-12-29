@@ -242,8 +242,9 @@ def step_doctor(args: argparse.Namespace) -> None:
                 for _, _, lib in extensions.EXTENSIONS}
         ready = all(path.exists() for path in libs.values())
         print(f"  扩展 {abi:12} {'OK' if ready else '未编译'}")
-    aar = ROOT / "addons" / "fmod" / "libs" / "android" / "fmod-debug.aar"
-    print(f"FMOD 插件 AAR: {'OK' if aar.is_file() else '缺失'} ({aar})")
+    for variant in ("debug", "release"):
+        aar = ROOT / "addons" / "fmod" / "libs" / "android" / f"fmod-{variant}.aar"
+        print(f"FMOD 插件 AAR ({variant}): {'OK' if aar.is_file() else '缺失'} ({aar})")
     print(f"导出 preset  : {(ROOT / 'export_presets.cfg').exists() and PRESET_NAME or '缺失'}")
 
 
@@ -574,6 +575,29 @@ def android_arch_preset(abi: str | list[str], export_path: str | None = None):
         config.write_text(original, encoding="utf-8")
 
 
+def verify_fmod_in_apk(apk: Path, abis: list[str]) -> None:
+    """addons/fmod 已准备时，确认 FMOD 原生库真的进了 APK。
+
+    编辑器里 FmodPlugin.gd 加载失败（例如缺宿主编辑器库）时 Godot 只打日志，
+    导出照样「成功」，产物会静默缺音频；这里把这种情况拦在导出阶段。
+    """
+    aar_dir = ROOT / "addons" / "fmod" / "libs" / "android"
+    if not list(aar_dir.glob("fmod-*.aar")):
+        return
+    with zipfile.ZipFile(apk) as archive:
+        names = archive.namelist()
+    missing: list[str] = []
+    for abi in abis:
+        for lib in ("libGodotFmod", "libfmod", "libfmodstudio"):
+            if not any(name.startswith(f"lib/{abi}/{lib}") for name in names):
+                missing.append(f"lib/{abi}/{lib}*.so")
+    if missing:
+        raise RuntimeError(
+            "APK 缺少 FMOD 原生库："
+            + "，".join(missing)
+            + "（检查 addons/fmod 的宿主编辑器库是否齐全、FmodPlugin.gd 能否加载）")
+
+
 def step_export(args: argparse.Namespace) -> None:
     import hud_build  # 同目录模块；选择由 build.py 传入或读 build_manifest.cfg
 
@@ -608,6 +632,7 @@ def step_export(args: argparse.Namespace) -> None:
         if not apk.exists():
             raise RuntimeError("导出命令成功但 APK 不存在")
         print(f"APK: {apk} ({apk.stat().st_size / 1e6:.1f} MB)")
+        verify_fmod_in_apk(apk, abis)
         # 压缩模式：payload 必须 STORED（APK 内 deflate 的嵌套 zip 在 Android 上
         # 首次解压会卡死），并清理漏进包的原始 bundled 文件。
         # 不压缩模式：把原始 bundled 文件改成 STORED，运行时逐文件拷贝。

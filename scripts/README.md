@@ -56,7 +56,8 @@ scripts/
 > `python3 scripts/prepare_fmod_addon.py`（官方 2.03.16 SDK + 固定插件提交）。
 > 通用下载/进度/校验在 `scripts/tools/fetch.py`；官方账号拉取在 `audio/fetch_fmod.py`。
 > 桌面构建前会自动 `--check`，缺失时给出准备命令；`VETTURA_AUTO_PREPARE=1` 才自动调用准备。
-> 旧 `pack_fmod.py` 已删除；Android AAR 自动准备不属于当前范围。
+> 旧 `pack_fmod.py` 已删除；Android 用 `--platform android` 在 Linux/macOS 宿主交叉编译
+> GDExtension 并打 `fmod-{debug,release}.aar`（需要 Android SDK + NDK + JDK 17）。
 
 ## Android（Gradle 构建 + 插件 AAR）
 
@@ -127,11 +128,12 @@ python3 scripts/build.py apk  --hud classic   # 只带经典（零外部素材�
 python3 scripts/build.py apk  --hud telemetry # 只带遥测（零外部素材）
 python3 scripts/build.py apk  --hud all       # 全部已安装风格，游戏内可切换
 python3 scripts/build.py apk  --hud gt7       # 只带 GT7（缺素材直接报错）
+python3 scripts/build.py apk  --hud preset_g  # 只带 Preset G（零外部素材、自包含）
 ```
 
 - 选择结果写进 `game/hud/build_manifest.cfg`（gitignore），运行期 `HudManager`
   只枚举声明的风格；没有该文件时按素材是否存在自动判断；
-- 可选风格共 16 种：`gt7`、`classic`，以及 14 个遥测家族风格（`telemetry` / `broadcast` /
+- 可选风格共 17 种：`gt7`、`preset_g`、`classic`，以及 14 个遥测家族风格（`telemetry` / `broadcast` /
   `retro` / `endurance` / `irdashies` / `h2h` / `blocks` / `grandprix` / `trackside` /
   `racevision` / `pitwall` / `blade` / `f1like` / `racingline`）；清单与手机布局见
   [`../game/hud/README.md`](../game/hud/README.md)；
@@ -287,11 +289,11 @@ FMOD 版本与插件对应关系见 [`../docs/audio/audio-integration.md`](../do
 
 ## 准备 FMOD 插件（生成目录，不入库）
 
-- 准备：`python3 scripts/prepare_fmod_addon.py [--platform macos|linux|windows]`；当前宿主原生构建，CI 三平台矩阵见 `.github/workflows/prepare-fmod.yml`。
+- 准备：`python3 scripts/prepare_fmod_addon.py [--platform macos|linux|windows|android]`；桌面当前宿主原生构建，Android 需在 Linux/macOS 上交叉编译（AAR 由插件仓库 `android-plugin` 的 Gradle 工程产出），CI 矩阵见 `.github/workflows/prepare-fmod.yml`。
 - 检查：`python3 scripts/prepare_fmod_addon.py --check --platform <平台>`，只读 `addons/fmod/.ready.json`。
 - 下载/进度/校验/解压由 `scripts/tools/fetch.py` 提供；官方账号认证在 `scripts/audio/fetch_fmod.py`。
 - 生成的插件与官方运行库供 Godot `.gdextension` 导出自动携带；旧 `pack_fmod` 注入/重签已删除。
-- Android AAR 自动准备尚未纳入这套准备脚本。
+- Android：`--platform android` 需 `ANDROID_HOME`（含 `platforms;android-33`、`build-tools;30.0.3`、`ndk;28.1.13356709`）与 JDK 17；产出 `addons/fmod/libs/android/fmod-{debug,release}.aar` 及按 ABI 的 `.so`。
 ### GitHub Secrets 与本地产物
 
 GitHub Secrets 只能写入、不能通过 API 读回；本地不应依赖仓库 Secret 落盘。推荐两种方式：
@@ -364,7 +366,7 @@ python3 scripts/check_platform_refs.py       # 有没有被 .tscn / preload() �
 | cargo / rustup | `build.py` / `android.py` / `run_ai_lap_test.py` | 编译扩展与跑测试 |
 | ffmpeg + ffprobe | `run_ai_lap_test.py` / `record_ai_lap.py` | 仅录像流程；自动探测 PATH，`run_ai_lap_test.py` 可用 `--ffmpeg` / `--ffprobe` 指定 |
 | 7z（p7zip）/ MSVC | `fetch_fmod.py` / `prepare_fmod_addon.py` | 仅 Windows 宿主原生准备时需要 |
-| Android NDK | `android.py` | 编 Android 扩展时需要；FMOD AAR 自动准备不在当前范围 |
+| Android NDK + JDK 17 | `android.py` / `prepare_fmod_addon.py` | 编 Android 扩展与 FMOD AAR 时需要 |
 | Android build-tools | `bundle_resources.py`（不压缩内置资源时） | `zipalign` / `apksigner` 由内聚逻辑调用 |
 | fmod.com 账号 | `fetch_fmod.py` | 写在仓库根 `.fmod.env` 或 `FMOD_USER`/`FMOD_PASS`，不入库 |
 

@@ -1,4 +1,4 @@
-name: Prepare FMOD addon (desktop)
+name: Prepare FMOD addon (desktop + android)
 
 # 官方 SDK 需要 FMOD 账号，只在受信任的 main 推送或手动触发时运行；不供 fork PR 使用。
 on:
@@ -45,6 +45,9 @@ jobs:
           - os: windows-latest
             platform: windows
             name: Windows x64
+          - os: ubuntu-24.04
+            platform: android
+            name: Android arm64 + x86_64
     runs-on: ${{ matrix.os }}
     env:
       PYTHONIOENCODING: utf-8
@@ -60,6 +63,23 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Set up JDK 17 (Android)
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages (Android)
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          # AAR 的 Gradle 模块 compileSdk=33（AGP 8.0.0），godot-cpp Android 默认 NDK 28.1.13356709。
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then sdkmanager="$(command -v sdkmanager)"; fi
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platform-tools" "platforms;android-33" "build-tools;30.0.3" "ndk;28.1.13356709"
+
       - name: Cache official archives and plugin build
         uses: actions/cache@v4
         with:
@@ -68,7 +88,9 @@ jobs:
             .cache/fmod-gdextension-build
             .cache/fmod-scons-cache
             .cache/fmod-build-tools
-          key: fmod-20316-${{ runner.os }}-${{ hashFiles('scripts/audio/fmod.lock.json') }}
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: fmod-20316-${{ matrix.platform }}-${{ hashFiles('scripts/audio/fmod.lock.json') }}
       - name: Run fetch/tests
         run: python -m unittest discover -s scripts/tests
       - name: Prepare FMOD addon from official SDK

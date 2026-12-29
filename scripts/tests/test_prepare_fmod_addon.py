@@ -25,9 +25,9 @@ class PrepareCheckTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def _run(self) -> subprocess.CompletedProcess[str]:
+    def _run(self, platform: str = "macos") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--check", "--platform", "macos"],
+            [sys.executable, str(SCRIPT), "--check", "--platform", platform],
             env=self.env, text=True, encoding="utf-8", errors="replace",
             capture_output=True)
 
@@ -53,6 +53,16 @@ class PrepareCheckTests(unittest.TestCase):
         stamp.update(fmod_version="20316", platforms=["linux"])
         (self.addon / ".ready.json").write_text(json.dumps(stamp))
         self.assertNotEqual(self._run().returncode, 0)
+
+    def test_android_platform_check(self) -> None:
+        stamp = {"fmod_version": "20316",
+                 "plugin_commit": "9ed6926264610e0a3f7cab22347e84f489108277",
+                 "platforms": ["android"]}
+        (self.addon / ".ready.json").write_text(json.dumps(stamp))
+        result = self._run("android")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # 只准备了 Android 的制品不能让桌面平台误判为就绪。
+        self.assertNotEqual(self._run("macos").returncode, 0)
 
 
 if __name__ == "__main__":

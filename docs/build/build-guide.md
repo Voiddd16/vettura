@@ -308,7 +308,7 @@ Actions 页面手动触发。目的只有一个——**每天都有一次「从�
 3. **Windows 有导出预设**（`export_presets.example.cfg` 的 `Windows Desktop`，
    导出到 `build/windows/Vettura.exe`），但 nightly 只编库——Windows 的导出验证
    放在 dev-build，nightly 保持「最快给出能不能编」的定位。
-4. **FMOD 插件生成、不入库**：`scripts/prepare_fmod_addon.py` 用官方 2.03.16 SDK 准备桌面三平台的 `addons/fmod`；归档哈希在 `scripts/audio/fmod.lock.json`，凭证走 `.fmod.env` 或 Secrets。
+4. **FMOD 插件生成、不入库**：`scripts/prepare_fmod_addon.py` 用官方 2.03.16 SDK 准备桌面三平台与 Android 的 `addons/fmod`（Android 在 Linux/macOS 交叉编译并打 AAR）；归档哈希在 `scripts/audio/fmod.lock.json`，凭证走 `.fmod.env` 或 Secrets。
    两个 workflow 已移除 FMOD SDK 拉取步骤，`--fmod`/`--no-fmod` 只是兼容旧命令的空参数。
    Android 导出改为 Gradle 构建（预设 `gradle_build/use_gradle_build=true`），AAR 由
    `FmodAndroidExportPlugin.gd` 带入，不再导出后注入运行期 `.so` 或重签。

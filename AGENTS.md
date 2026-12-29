@@ -62,6 +62,8 @@ GDScript 只做 UI/流程。加载时直读 AC 原格式，不做资产转换。
   `controls_smoke`（ControlHub 的字典契约：帧字段、换挡边沿、扭矩预算、deadman）、
   `touch_pedals_smoke`（触屏踏板两种布局的几何与接线）、
   `hud_mobile_smoke`（手机 HUD 只留紧凑信息板、给底部滑杆留位、子风格重写对层级）、
+  `preset_g_smoke`（Preset G 多画布比例几何断言、避让踏板/滑杆/`MenuButton`/`Hint`，
+  窗口模式 `PRESET_G_SHOTS=1` 输出效果图到 `build/preset_g_*.png`）、
   `log_smoke`（日志/GDScript API
   冒烟，含 `LOG_SMOKE_PANIC=1` panic 转储验证）。
 - **`stylized/showcase.tscn` = 风格化效果展示页**：六大类 shader 各一个展台（纯合成几何，
@@ -93,7 +95,7 @@ python3 scripts/build.py -p macos+arm64 --flavor release --export               
 python3 scripts/build.py --platform all --dry-run     # 只打印计划
 python3 scripts/build.py check|test|host|android|apk|all   # 固定动作（老用法，详见 scripts/README.md）
 python3 scripts/build.py apk --hud classic                 # HUD 构建选项：auto|gt7|classic|all
-python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk（Gradle 构建；Android AAR 自动化不属于当前准备脚本范围）
+python3 scripts/build.py apk                        # 导出 build/android/Vettura.apk（Gradle 构建；需先 prepare_fmod_addon.py --platform android）
 
 # 冒烟（--quit-after N 是帧数不是秒！）
 /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --quit-after 1500 res://game/garage_smoke.tscn

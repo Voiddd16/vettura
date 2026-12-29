@@ -11,8 +11,9 @@
 # 3. **Windows 只编库、不导出**：nightly 的定位只是「能不能编出来」的证据，
 #    导出的验证放在 dev-build（它有 `Windows Desktop` 预设，出 exe）。
 # 4. **`addons/fmod` 是生成目录、不入库**：构建前用
-#    `prepare_fmod_addon.py --from-github latest` 从 `prepare-fmod.yml` 的成功制品
-#    还原（无需 fmod.com 凭证或 SDK secrets）；Android AAR 自动准备仍是当前非目标，CI 的 Android 包不带 FMOD 插件。
+#    `prepare_fmod_addon.py --from-github latest --platform <平台>` 从 `prepare-fmod.yml`
+#    的成功制品还原（无需 fmod.com 凭证或 SDK secrets）；Android 用 `--platform android`
+#    取回含 GDExtension 与 FMOD 运行库的 `fmod-{debug,release}.aar`，由 Gradle 构建进 APK。
 #
 # 失败时的排查顺序：先看 `check` job（它最快），再看对应平台的产物步骤。
 
@@ -208,6 +209,16 @@ jobs:
       - name: 准备导出预设
         shell: bash
         run: cp export_presets.example.cfg export_presets.cfg
+
+      - name: 准备生成的 FMOD 插件（Android AAR）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/prepare_fmod_addon.py --from-github latest --platform android
+          # 覆盖层以当前 checkout 为准，避免旧制品里带着过期的 fmod.gdextension。
+          cp scripts/audio/fmod_overlay/vettura_plugins.tres addons/fmod/
+          cp scripts/audio/fmod_overlay/fmod.gdextension.in addons/fmod/fmod.gdextension
 
       - name: 下载 Godot
         id: godot

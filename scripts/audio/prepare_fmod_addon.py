@@ -2,7 +2,8 @@
 """准备生成的 addons/fmod：官方 SDK → 编译 GDExtension → 安装运行库 → 写就绪戳。
 
 仅做编排；下载/进度/校验/解压复用 scripts/tools/fetch.py 与 fetch_fmod.py。
-支持 macOS、Linux、Windows 原生宿主；Android AAR 自动化不是本脚本的目标。
+支持 macOS、Linux、Windows 原生宿主；Android 在 Linux/macOS 宿主上用 NDK 交叉编译
+GDExtension、再用插件仓库的 Gradle 工程打成 AAR（debug/release），随 addons/fmod 安装。
 生成的 addons/fmod 与 .cache 都不入库。
 """
 from __future__ import annotations
@@ -36,6 +37,8 @@ LOG_DIR = CACHE / "build-logs"
 ADDON = Path(os.environ.get("VETTURA_FMOD_ADDON_DIR", ROOT / "addons" / "fmod"))
 OVERLAY = Path(__file__).resolve().parent / "fmod_overlay"
 DESKTOP = ("macos", "linux", "windows")
+ANDROID_ARCHES = ("arm64", "x86_64")
+PLATFORMS = (*DESKTOP, "android")
 
 
 def log(level: str, message: str) -> None:
@@ -209,6 +212,109 @@ def build_windows(api_dir: Path) -> None:
          f"/Fe:{out}"], env=env, log_name=f"distance-filter-windows-{arch}.log")
 
 
+def _android_home() -> Path:
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        value = os.environ.get(key)
+        if value and Path(value).is_dir():
+            return Path(value)
+    raise FetchError("找不到 Android SDK：请设置 ANDROID_HOME（或 ANDROID_SDK_ROOT）")
+
+
+def _android_ndk() -> Path:
+    for key in ("ANDROID_NDK_ROOT", "ANDROID_NDK_HOME", "ANDROID_NDK"):
+        value = os.environ.get(key)
+        if value and Path(value).is_dir():
+            return Path(value)
+    ndk_root = _android_home() / "ndk"
+    candidates = sorted(ndk_root.glob("*"), reverse=True) if ndk_root.is_dir() else []
+    if not candidates:
+        raise FetchError(
+            f"找不到 Android NDK（{ndk_root}）；请安装 ndk;28.1.13356709 或设置 ANDROID_NDK_ROOT")
+    return candidates[0]
+
+
+def _java_home() -> Path | None:
+    value = os.environ.get("JAVA_HOME")
+    if value and Path(value).is_dir():
+        return Path(value)
+    javac = shutil.which("javac")
+    return Path(javac).resolve().parent.parent if javac else None
+
+
+def build_android(api_dir: Path) -> None:
+    if host_platform() not in ("linux", "macos"):
+        raise FetchError(f"Android 插件只能在 Linux/macOS 宿主构建（当前 {host_platform()}）")
+    home = _android_home()
+    ndk = _android_ndk()
+    java_home = _java_home()
+    if java_home is None and shutil.which("java") is None:
+        raise FetchError("构建 Android AAR 需要 JDK 17：请设置 JAVA_HOME 或安装 java")
+    env = ensure_scons()
+    env["ANDROID_HOME"] = str(home)
+    env["ANDROID_SDK_ROOT"] = str(home)
+    env["ANDROID_NDK_ROOT"] = str(ndk)
+    env["ANDROID_NDK_HOME"] = str(ndk)
+    if java_home is not None:
+        env["JAVA_HOME"] = str(java_home)
+        env["PATH"] = str(java_home / "bin") + os.pathsep + env.get("PATH", "")
+    _link_sdk(REPO, "android", api_dir)
+    # AAR 的 jniLibs 同时要 arm64-v8a 与 x86_64 的 debug/release 库，缺一个 Gradle 任务就会失败。
+    demo_libs = REPO / "demo" / "addons" / "fmod" / "libs" / "android"
+    if demo_libs.exists():
+        shutil.rmtree(demo_libs)
+    abi_by_arch = {"arm64": "arm64-v8a", "x86_64": "x86_64"}
+    for arch in ANDROID_ARCHES:
+        _scons_targets(("template_debug", "template_release"), "android", arch, env, "android")
+        # SCons 缓存命中时 AddPostAction 不会重放，FMOD 运行库显式从官方 SDK 拷齐，
+        # 否则 Gradle 的 prepare*JniLibs 会报缺 libfmod*.so。
+        dest = demo_libs / arch
+        dest.mkdir(parents=True, exist_ok=True)
+        abi = abi_by_arch[arch]
+        for sdk_lib in (api_dir / "core" / "lib" / abi, api_dir / "studio" / "lib" / abi):
+            for so in sorted(sdk_lib.glob("*.so")):
+                shutil.copy2(so, dest / so.name)
+    # AAR 的 Gradle 模块从 demo addon 读 fmod.gdextension，覆盖层先落盘，避免打进旧映射。
+    shutil.copy2(OVERLAY / "fmod.gdextension.in", REPO / "demo" / "addons" / "fmod" / "fmod.gdextension")
+    # Gradle 模块编译 Kotlin 插件依赖官方 Android SDK 里的 fmod.jar。
+    fmod_jar = api_dir / "core" / "lib" / "fmod.jar"
+    if not fmod_jar.is_file():
+        raise FetchError(f"官方 Android SDK 缺少 fmod.jar：{fmod_jar}")
+    jar_dir = REPO / "android-plugin" / "library" / "libraries"
+    jar_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fmod_jar, jar_dir / "fmod.jar")
+    gradlew = REPO / "android-plugin" / "gradlew"
+    log("BUILD", "Android AAR（arm64 + x86_64 · debug/release）")
+    run(["bash", str(gradlew), ":library:assemble", f"-PnativeLibrariesDir={demo_libs}"],
+        cwd=REPO / "android-plugin", env=env, log_name="android-aar.log")
+    # Android 导出走 `godot --editor`：编辑器要加载 FmodPlugin.gd 才会注册
+    # FmodAndroidExportPlugin 并把 AAR 交给 Gradle。宿主编辑器库缺失时插件加载失败，
+    # 导出不会报错但 APK 会静默缺 FMOD，所以 Android 制品必须带上宿主编辑器库
+    # （含 distance filter 插件，源码在宿主 SDK 里，Android SDK 不带 examples）。
+    host = host_platform()
+    host_api = ensure_sdk(host)
+    if host == "linux":
+        build_linux(host_api)
+    elif host == "macos":
+        build_macos(host_api)
+
+
+def _install_android_libs(source_addon: Path) -> None:
+    src = source_addon / "libs" / "android"
+    if not src.is_dir():
+        raise FetchError(f"插件 Android 运行库缺失：{src}")
+    dest = ADDON / "libs" / "android"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dest)
+    aar_dir = REPO / "android-plugin" / "library" / "build" / "outputs" / "aar"
+    for variant in ("debug", "release"):
+        aar = aar_dir / f"fmod-{variant}.aar"
+        if not aar.is_file():
+            raise FetchError(f"Android AAR 构建产物缺失：{aar}")
+        shutil.copy2(aar, dest / aar.name)
+
+
 def install(plat: str) -> None:
     source_addon = REPO / "demo/addons/fmod"
     if not ADDON.exists():
@@ -219,17 +325,28 @@ def install(plat: str) -> None:
             shutil.copy2(item, ADDON / target)
     arch = host_arch()
     if plat == "macos":
-        dest = ADDON / "libs/macos"
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(source_addon / "libs/macos", dest)
-        (ADDON / "plugins/macos").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(CACHE / "build/macos/libfmod_distance_filter.dylib",
-                     ADDON / "plugins/macos/libfmod_distance_filter.dylib")
+        _install_macos_libs(source_addon)
     elif plat == "linux":
         _install_arch_libs(source_addon, "linux", arch, "libfmod_distance_filter.so")
     elif plat == "windows":
         _install_arch_libs(source_addon, "windows", arch, "fmod_distance_filter.dll")
+    elif plat == "android":
+        _install_android_libs(source_addon)
+        host = host_platform()
+        if host == "linux":
+            _install_arch_libs(source_addon, "linux", arch, "libfmod_distance_filter.so")
+        elif host == "macos":
+            _install_macos_libs(source_addon)
+
+
+def _install_macos_libs(source_addon: Path) -> None:
+    dest = ADDON / "libs/macos"
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(source_addon / "libs/macos", dest)
+    (ADDON / "plugins/macos").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(CACHE / "build/macos/libfmod_distance_filter.dylib",
+                 ADDON / "plugins/macos/libfmod_distance_filter.dylib")
 
 
 def _install_arch_libs(source_addon: Path, plat: str, arch: str, filter_name: str) -> None:
@@ -336,7 +453,7 @@ def write_stamp(platforms: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--platform", choices=DESKTOP, default=host_platform(),
+    parser.add_argument("--platform", choices=PLATFORMS, default=host_platform(),
                         help="要准备的目标平台（默认当前宿主）")
     parser.add_argument("--force", action="store_true", help="强制重新下载官方归档并重建")
     parser.add_argument("--check", action="store_true", help="只检查就绪戳，不构建")
@@ -351,11 +468,16 @@ def main(argv: list[str] | None = None) -> int:
             ok, reason = is_ready(args.platform)
             log("OK" if ok else "ERROR", reason if ok else f"{reason}；请运行 python3 scripts/prepare_fmod_addon.py")
             return 0 if ok else 1
-        if args.platform != host_platform():
+        if args.platform == "android":
+            if host_platform() not in ("linux", "macos"):
+                raise FetchError(
+                    f"Android 插件只能在 Linux/macOS 宿主构建（当前 {host_platform()}）")
+        elif args.platform != host_platform():
             raise FetchError(f"只能在对应宿主原生构建 {args.platform}（当前 {host_platform()}）")
         api = ensure_sdk(args.platform, force=args.force)
         ensure_source()
-        {"macos": build_macos, "linux": build_linux, "windows": build_windows}[args.platform](api)
+        {"macos": build_macos, "linux": build_linux, "windows": build_windows,
+         "android": build_android}[args.platform](api)
         install(args.platform)
         write_stamp([args.platform])
         log("OK", f"addons/fmod 就绪：{args.platform}")

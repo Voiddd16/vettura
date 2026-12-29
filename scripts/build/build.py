@@ -611,29 +611,34 @@ def bundle_wanted(plan: Plan, selections: list[bundled.Selection]) -> bool:
 
 
 def _ensure_fmod_addon(plan: Plan) -> None:
-    """原生桌面构建前检查生成的 addons/fmod；拉取/准备逻辑留在独立脚本。"""
-    desktop = sorted({variant.platform for variant in plan.variants
-                      if variant.platform in ("macos", "linux", "windows")})
-    if not desktop:
+    """桌面构建/导出与 Android 导出前检查生成的 addons/fmod；拉取/准备在独立脚本。"""
+    platforms = {variant.platform for variant in plan.variants}
+    needed = {plat for plat in platforms if plat in ("macos", "linux", "windows")}
+    if plan.export and "android" in platforms:
+        needed.add("android")
+    required = sorted(needed)
+    if not required:
         return
     script = ROOT / "scripts" / "audio" / "prepare_fmod_addon.py"
 
     def ready() -> bool:
         return all(subprocess.run(
             [sys.executable, str(script), "--check", "--platform", plat],
-            env=os.environ.copy()).returncode == 0 for plat in desktop)
+            env=os.environ.copy()).returncode == 0 for plat in required)
 
     if ready():
         return
-    if os.environ.get("VETTURA_AUTO_PREPARE") == "1" and len(desktop) == 1:
-        print(f"[fmod] addons/fmod 未就绪，调用独立准备脚本（{desktop[0]}）")
-        subprocess.run([sys.executable, str(script), "--platform", desktop[0]], check=True)
+    if os.environ.get("VETTURA_AUTO_PREPARE") == "1" and len(required) == 1:
+        print(f"[fmod] addons/fmod 未就绪，调用独立准备脚本（{required[0]}）")
+        subprocess.run([sys.executable, str(script), "--platform", required[0]], check=True)
         if ready():
             return
+    hint = "python3 scripts/prepare_fmod_addon.py"
+    if required == ["android"]:
+        hint += " --platform android"
     raise SystemExit(
-        "[fmod] addons/fmod 未就绪或版本不符；请先运行 "
-        "`python3 scripts/prepare_fmod_addon.py`"
-        "（或显式设置 VETTURA_AUTO_PREPARE=1 自动准备）")
+        f"[fmod] addons/fmod 未就绪或版本不符（缺少 {', '.join(required)}）；请先运行 "
+        f"`{hint}`（或显式设置 VETTURA_AUTO_PREPARE=1 自动准备）")
 
 
 def execute(plan: Plan) -> int:
