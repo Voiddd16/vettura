@@ -15,11 +15,11 @@ const WET_ROAD_SHADER := preload("res://game/render/wet_road.gdshader")
 
 ## dry / storm 端点。中间用 wetness 线性插值。
 const DRY := {
-	"tonemap_exposure": 1.15,
+	"tonemap_exposure": 1.42,
 	"tonemap_agx_white": 12.0,
-	"tonemap_agx_contrast": 1.08,
-	"ambient_color": Color(0.72, 0.77, 0.85),
-	"ambient_energy": 1.45,
+	"tonemap_agx_contrast": 1.06,
+	"ambient_color": Color(0.78, 0.83, 0.90),
+	"ambient_energy": 1.90,
 	"fog_density": 0.0008,
 	"fog_aerial": 0.30,
 	"fog_sky": 0.10,
@@ -28,7 +28,7 @@ const DRY := {
 	"glow_bloom": 0.015,
 	"contrast": 1.04,
 	"saturation": 1.0,
-	"sun_energy": 2.8,
+	"sun_energy": 3.2,
 	"sun_color": Color(1.0, 0.94, 0.84),
 	"shadow_opacity": 1.0,
 	"shadow_blur": 1.0,
@@ -42,13 +42,13 @@ const DRY := {
 }
 
 const STORM := {
-	# 曝光 1.18 而非 1.30：后者连座舱深色塑料一起提亮，仪表面板发白、白字对比度下降。
-	# 雨天的暗靠天空/雾/低 sun_energy，而非拉高整体曝光。
-	"tonemap_exposure": 1.18,
+	# 曝光 1.46 + 更高环境光提亮阴影与远景（移动端另乘增益），但 agx_white 收到 8.0、
+	# contrast 微降到 0.98 压住高光，避免深色座舱塑料和仪表面板被拉白、白字对比度下降。
+	"tonemap_exposure": 1.46,
 	"tonemap_agx_white": 8.0,
-	"tonemap_agx_contrast": 1.0,
-	"ambient_color": Color(0.52, 0.57, 0.64),
-	"ambient_energy": 1.45,
+	"tonemap_agx_contrast": 0.98,
+	"ambient_color": Color(0.60, 0.65, 0.72),
+	"ambient_energy": 1.80,
 	"fog_density": 0.0055,
 	"fog_aerial": 0.70,
 	"fog_sky": 0.38,
@@ -57,7 +57,7 @@ const STORM := {
 	"glow_bloom": 0.055,
 	"contrast": 0.96,
 	"saturation": 0.82,
-	"sun_energy": 1.55,
+	"sun_energy": 1.90,
 	"sun_color": Color(0.52, 0.62, 0.82),
 	"shadow_opacity": 0.62,
 	"shadow_blur": 3.8,
@@ -714,19 +714,30 @@ func _c(key: String, w: float) -> Color:
 	return (DRY[key] as Color).lerp(STORM[key], w)
 
 
+## 移动端屏幕常在户外直射光下看，Mobile 后端又少了桌面几项间接光效果；
+## 同参数下观感明显更暗，统一在基准曝光/环境光上补一档（桌面不受影响）。
+const MOBILE_EXPOSURE_GAIN := 1.15
+const MOBILE_AMBIENT_GAIN := 1.20
+
+
 func _apply_wetness(w: float, force: bool) -> void:
 	if environment == null:
 		return
 	_applied_wetness = w
 	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
-	environment.tonemap_exposure = _f("tonemap_exposure", w)
+	var exposure := _f("tonemap_exposure", w)
+	var ambient := _f("ambient_energy", w)
+	if _mobile:
+		exposure *= MOBILE_EXPOSURE_GAIN
+		ambient *= MOBILE_AMBIENT_GAIN
+	environment.tonemap_exposure = exposure
 	if environment.get("tonemap_agx_white") != null:
 		environment.set("tonemap_agx_white", _f("tonemap_agx_white", w))
 	if environment.get("tonemap_agx_contrast") != null:
 		environment.set("tonemap_agx_contrast", _f("tonemap_agx_contrast", w))
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.ambient_light_color = _c("ambient_color", w)
-	environment.ambient_light_energy = _f("ambient_energy", w)
+	environment.ambient_light_energy = ambient
 	# 桌面 Forward+ 用 SSR + Sky；Mobile wet 时关闭 env sky reflection，改由
 	# ReflectionProbe 提供亮源反射（否则湿路面会被亮天空刷成灰色，和桌面
 	# 的 SSR 暗反射不一致）。干燥时两边都用 sky，保持晴天光比一致。
