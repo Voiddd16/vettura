@@ -34,7 +34,7 @@ func _draw() -> void:
 		ring = elapsed / FLASH_DURATION
 		flash = 1.0 - ring
 
-	var box_color := Color(0, 0, 0, 0.6).lerp(Color(1, 1, 1, 1), flash * 0.9)
+	var box_color := Color(0, 0, 0, 0.42).lerp(Color(1, 1, 1, 1), flash * 0.9)
 	var box := rect(BOX_X, 0, BOX, BOX)
 
 	# 名次框：白色描边 + 半透明底。
@@ -50,7 +50,7 @@ func _draw() -> void:
 
 	var font_regular := Gt7Theme.font(Gt7Theme.REGULAR)
 	var left := BOX_X + 185.0
-	# 阴影 + 白字，模拟原 HUD 的双层描边。
+	# 阴影 + 白字，模拟原 HUD 的双层描边；面板降透明度后阴影保持 0.8 以保住白字可读性。
 	Gt7Theme.text_at(self, Gt7Theme.font(Gt7Theme.BOLD), "POSITION",
 			Vector2(left * s + s, 10 * s + s), 38 * s, Color(0, 0, 0, 0.8))
 	Gt7Theme.text_at(self, font_regular, "POSITION", Vector2(left * s, 10 * s), 38 * s, Gt7Theme.WHITE)
@@ -91,7 +91,7 @@ func _draw() -> void:
 
 func _draw_clock(center: Vector2, size: float) -> void:
 	# 原 HUD 引用了不存在的 icons/clock.png，这里直接画一个表盘。
-	draw_circle(center + Vector2(size * 0.5, size * 0.5), size * 0.46, Color(0, 0, 0, 0.55))
+	draw_circle(center + Vector2(size * 0.5, size * 0.5), size * 0.46, Color(0, 0, 0, 0.36))
 	draw_arc(center + Vector2(size * 0.5, size * 0.5), size * 0.44, 0.0, TAU, 32,
 			Color(1, 1, 1, 0.9), maxf(1.0, size * 0.055))
 	var now := Time.get_time_dict_from_system()

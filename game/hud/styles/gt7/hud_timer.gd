@@ -108,7 +108,7 @@ func _draw_race(font: Font) -> void:
 		text += "   PEN +%.1fS" % penalty
 	if not text.is_empty():
 		var width := maxf(160.0, 916.0 - text_x)
-		Gt7Theme.fill(self, rect(text_x, y, width, 40), Color(0, 0, 0, 0.55), 6.0 * s)
+		Gt7Theme.fill(self, rect(text_x, y, width, 40), Color(0, 0, 0, 0.36), 6.0 * s)
 		Gt7Theme.text_in(self, font, text, rect(text_x + 8.0, y, width - 16.0, 40), 24 * s, colour,
 				HORIZONTAL_ALIGNMENT_RIGHT)
 	var position := int(player.get("position", 0))
@@ -120,6 +120,6 @@ func _draw_race(font: Font) -> void:
 	var countdown := state.session_countdown()
 	if not countdown.is_empty():
 		label += "  " + countdown
-	Gt7Theme.fill(self, rect(936, y, 180, 40), Color(0, 0, 0, 0.55), 6.0 * s)
+	Gt7Theme.fill(self, rect(936, y, 180, 40), Color(0, 0, 0, 0.36), 6.0 * s)
 	Gt7Theme.text_in(self, font, label, rect(944, y, 164, 40), 24 * s, Gt7Theme.WHITE,
 			HORIZONTAL_ALIGNMENT_RIGHT)

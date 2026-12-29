@@ -6,7 +6,7 @@ extends Control
 ## 由 `HudManager` 在运行期切换。
 
 const REF_HEIGHT := 720.0
-const PANEL_BG := Color(0.03, 0.04, 0.055, 0.72)
+const PANEL_BG := Color(0.03, 0.04, 0.055, 0.44)
 const ACCENT := Color(0.98, 0.78, 0.36, 1)
 const TEXT := Color(0.94, 0.96, 1, 1)
 const MUTED := Color(0.62, 0.70, 0.82, 1)

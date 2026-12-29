@@ -9,9 +9,10 @@ extends RefCounted
 const REF_HEIGHT := 1080.0
 
 ## 面板：半透明炭黑 + 一条极细的亮边，像仪表叠在画面上而不是贴纸。
-const PANEL := Color(0.035, 0.043, 0.054, 0.90)
-const PANEL_SOFT := Color(0.035, 0.043, 0.054, 0.62)
-const WELL := Color(0, 0, 0, 0.35)
+## 底色不能太实：手机上的紧凑信息板面积大，90% 不透明会挡住大半路面。
+const PANEL := Color(0.035, 0.043, 0.054, 0.42)
+const PANEL_SOFT := Color(0.035, 0.043, 0.054, 0.30)
+const WELL := Color(0, 0, 0, 0.22)
 const LINE := Color(1, 1, 1, 0.10)
 const LINE_BRIGHT := Color(1, 1, 1, 0.22)
 

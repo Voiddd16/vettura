@@ -229,12 +229,12 @@ func _draw_session_best() -> void:
 				Color(0.2, 0.78, 0.17, 1) if is_best_row else Color(1, 1, 1, 0.7), true)
 		Gt7Theme.text_in(self, font, label_text, rect(85.0, y, label_w, 54.0),
 				32 * s, Gt7Theme.INK, HORIZONTAL_ALIGNMENT_CENTER)
-		draw_rect(rect(time_x, y, 414.0 - time_x, 54.0), Color(0, 0, 0, 0.5), true)
+		draw_rect(rect(time_x, y, 414.0 - time_x, 54.0), Color(0, 0, 0, 0.34), true)
 		Gt7Theme.text_in(self, font, RaceHudState.format_sector(float(row["time"])),
 				rect(time_x + 10.0, y, 414.0 - time_x - 20.0, 54.0), 35 * s, Gt7Theme.WHITE,
 				HORIZONTAL_ALIGNMENT_RIGHT)
 		var gap := float(row["gap"])
-		var gap_color := Color(0, 0, 0, 0.5)
+		var gap_color := Color(0, 0, 0, 0.34)
 		if is_finite(gap) and absf(gap) > 0.0005:
 			gap_color = Gt7Theme.RED if gap > 0.0 else Gt7Theme.BLUE
 		draw_rect(rect(414.0, y, 175.0, 54.0), gap_color, true)

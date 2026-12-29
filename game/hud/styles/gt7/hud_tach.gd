@@ -48,7 +48,7 @@ func _draw() -> void:
 
 	# 建议挡位：物理层没有弯道预测，这里保持 GT7 的暗底占位。
 	var hint := Gt7Theme.tex("tach/gear_indicator_blank.png")
-	Gt7Theme.image(self, hint, rect(cx + 177.0, 117.0, 86.0, 66.0), Color(0, 0, 0, 0.2))
+	Gt7Theme.image(self, hint, rect(cx + 177.0, 117.0, 86.0, 66.0), Color(0, 0, 0, 0.14))
 	Gt7Theme.text_in(self, font_regular, "AT", rect(cx + 177.0, 190.0, 86.0, 40.0),
 			27 * s, Color(1, 1, 1, 0.7), HORIZONTAL_ALIGNMENT_CENTER)
 
@@ -84,7 +84,7 @@ func _draw_rev_bar(cx: float, car) -> void:
 		color = Color(0.5, 0.95, 0.9, 1.0 if fmod(state.session_time, 0.1) > 0.05 else 0.0)
 	Gt7Theme.image(self, texture, rect(cx - 400.0, REV_Y, REV_W, REV_H), color)
 	Gt7Theme.image(self, Gt7Theme.tex("tach/dashes.png"),
-			rect(cx - 400.0, REV_Y, REV_W, REV_H), Color(0, 0, 0, 0.28))
+			rect(cx - 400.0, REV_Y, REV_W, REV_H), Color(0, 0, 0, 0.18))
 
 
 func _rev_texture(level: int) -> Texture2D:
@@ -108,7 +108,7 @@ func _draw_input_gauges(cx: float) -> void:
 	# 刹车（左）
 	Gt7Theme.image(self, side, rect(cx - 466.0 - gauge_w, gauge_y, gauge_w, gauge_h))
 	var brake_rect := rect(cx - 466.0 - gauge_w + bar_x, gauge_y + bar_y, bar_w, bar_h)
-	draw_rect(brake_rect, Color(0, 0, 0, 0.35), true)
+	draw_rect(brake_rect, Color(0, 0, 0, 0.22), true)
 	var brake := clampf(drive_input.y, 0.0, 1.0)
 	draw_rect(Rect2(brake_rect.position + Vector2(0, bar_h * (1.0 - brake) * s),
 			Vector2(bar_w * s, bar_h * brake * s)), Color(1, 0.15, 0.1, 0.95), true)
@@ -119,7 +119,7 @@ func _draw_input_gauges(cx: float) -> void:
 	# 油门（右）
 	Gt7Theme.image(self, side, rect(cx + 466.0, gauge_y, gauge_w, gauge_h), Color(1, 1, 1, 1))
 	var throttle_rect := rect(cx + 466.0 + bar_x, gauge_y + bar_y, bar_w, bar_h)
-	draw_rect(throttle_rect, Color(0, 0, 0, 0.35), true)
+	draw_rect(throttle_rect, Color(0, 0, 0, 0.22), true)
 	var throttle := clampf(drive_input.x, 0.0, 1.0)
 	draw_rect(Rect2(throttle_rect.position + Vector2(0, bar_h * (1.0 - throttle) * s),
 			Vector2(bar_w * s, bar_h * throttle * s)), Color(1, 1, 1, 0.95), true)
