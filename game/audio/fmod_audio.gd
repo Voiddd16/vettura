@@ -172,14 +172,11 @@ func set_master_bank(path: String) -> bool:
 func use_bundled_master_bank() -> bool:
 	if not _started:
 		return _fail("FMOD runtime is not ready")
-	for candidate in [
-		"user://mods/bundled/audio/common.bank",
-		"res://bundled/audio/common.bank",
-	]:
-		if FileAccess.file_exists(candidate):
-			_master_bank = candidate
-			return true
-	return false
+	var found := _find_master_bank()
+	if found.is_empty():
+		return false
+	_master_bank = found
+	return true
 
 
 func load_car_path(car_root: String, ac_car = null) -> bool:
@@ -696,6 +693,88 @@ func _look_transform(position: Vector3, forward: Vector3, up: Vector3) -> Transf
 
 # ------------------------------------------------------------------ 总线与电平
 
+## master bank 的位置因平台/安装方式而异：
+## - 桌面开发机：res://bundled/audio 或 .cache/ac/sfx；
+## - 桌面导出版：可执行文件旁的 bundled/audio；
+## - Android：`--no-bundle` 的 CI 包没有内置音频，玩家把 bundled/ 或 AC 的
+##   content/ 放进自选的共享模组根目录（`<root>/mods/bundled/audio/` 或任意
+##   车包里的 `content/sfx/`），`user://mods/bundled` 并不在共享存储里。
+static var _master_bank_cache := ""
+
+func _master_bank_bases() -> Array:
+	var bases: Array = []
+	var mod_roots := get_node_or_null("/root/ModRoots")
+	if mod_roots != null:
+		if mod_roots.has_method("mods_dir"):
+			var shared_mods := String(mod_roots.call("mods_dir"))
+			if not shared_mods.is_empty():
+				bases.append(shared_mods)
+		if mod_roots.has_method("root"):
+			var shared_root := String(mod_roots.call("root"))
+			if not shared_root.is_empty() and not bases.has(shared_root):
+				bases.append(shared_root)
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	for extra in ["user://mods", "res://mods", exe_dir.path_join("mods")]:
+		if not bases.has(extra) and DirAccess.dir_exists_absolute(extra):
+			bases.append(extra)
+	return bases
+
+func _find_master_bank() -> String:
+	if not _master_bank_cache.is_empty() and FileAccess.file_exists(_master_bank_cache):
+		return _master_bank_cache
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	var candidates: Array = [
+		"user://mods/bundled/audio/common.bank",
+		"res://bundled/audio/common.bank",
+		exe_dir.path_join("bundled/audio/common.bank"),
+		exe_dir.path_join("common.bank"),
+		ProjectSettings.globalize_path("res://.cache/ac/sfx/common.bank"),
+	]
+	for base in _master_bank_bases():
+		var b := String(base)
+		candidates.append_array([
+			b.path_join("bundled/audio/common.bank"),
+			b.path_join("mods/bundled/audio/common.bank"),
+			b.path_join("audio/common.bank"),
+			b.path_join("content/sfx/common.bank"),
+			b.path_join("assettocorsa/content/sfx/common.bank"),
+		])
+	for candidate in candidates:
+		if FileAccess.file_exists(candidate):
+			_master_bank_cache = candidate
+			return candidate
+	# 深层的 mod 包（例如 `mods/某车包/assettocorsa/content/sfx/`）：有限深度递归兜底。
+	for base in _master_bank_bases():
+		var found := _find_common_bank_recursive(String(base), 0)
+		if not found.is_empty():
+			_master_bank_cache = found
+			return found
+	return ""
+
+func _find_common_bank_recursive(directory: String, depth: int) -> String:
+	if depth > 8 or not DirAccess.dir_exists_absolute(directory):
+		return ""
+	var direct := directory.path_join(MASTER_BANK)
+	if FileAccess.file_exists(direct):
+		return direct
+	var dir := DirAccess.open(directory)
+	if dir == null:
+		return ""
+	dir.list_dir_begin()
+	var names: Array = []
+	var name := dir.get_next()
+	while not name.is_empty():
+		if not name.begins_with(".") and dir.current_is_dir():
+			names.append(name)
+		name = dir.get_next()
+	dir.list_dir_end()
+	for child in names:
+		var found := _find_common_bank_recursive(directory.path_join(String(child)), depth + 1)
+		if not found.is_empty():
+			return found
+	return ""
+
+
 func _ensure_master() -> bool:
 	if _master_loaded:
 		return true
@@ -703,19 +782,11 @@ func _ensure_master() -> bool:
 	if not _master_bank.is_empty() and FileAccess.file_exists(_master_bank):
 		path = _master_bank
 	else:
-		var exe_dir := OS.get_executable_path().get_base_dir()
-		for candidate in [
-			"user://mods/bundled/audio/common.bank",
-			"res://bundled/audio/common.bank",
-			exe_dir.path_join("bundled/audio/common.bank"),
-			exe_dir.path_join("common.bank"),
-			ProjectSettings.globalize_path("res://.cache/ac/sfx/common.bank"),
-		]:
-			if FileAccess.file_exists(candidate):
-				path = candidate
-				break
+		path = _find_master_bank()
 	if path.is_empty():
-		return _fail("MissingBank: 找不到 common.bank（master bank）")
+		return _fail("MissingBank: 找不到 common.bank（master bank）；"
+				+ "请把 bundled/audio/ 或 AC 的 content/sfx/common.bank + common.strings.bank "
+				+ "放到 <模组根目录>/mods/bundled/audio/，或随车包放在 content/sfx/ 下")
 	# 必须先加载 strings bank：插件在 bank 加载时按 wrapper 的 getPath() 建
 	# 路径→GUID 表，master bank 只有趁 strings 表已就位才能被 `get_bus("bus:/…")`
 	# 按路径找到（上游测试也按 Master.strings → Master 的顺序加载）。

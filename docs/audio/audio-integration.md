@@ -122,7 +122,7 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
 | --- | --- |
 | `start(max_channels = 96)` | 检查插件已加载并登记就绪（插件在模块初始化时已按 `[Fmod]` 启动） |
 | `is_linked()` / `is_ready()` / `last_error()` / `summary()` | 诊断 |
-| `use_bundled_master_bank()` / `set_master_bank(path)` | 指向 `user://mods/bundled/audio/common.bank` 或 `res://bundled/audio/common.bank` / 显式路径 |
+| `use_bundled_master_bank()` / `set_master_bank(path)` | 用 `_find_master_bank()` 自动查找（见下节「master bank 查找」）或指向显式路径 |
 | `load_car_path(car_root, ac_car = null)` | 发现 `GUIDs.txt` / bank、加载、建常驻实例；`ac_car` 用于读 ACD 内 `sounds.ini` |
 | `stop()` | 停止/释放当前车所有实例（插件此版未绑定 `unload_bank`，旧 bank 留在缓存里） |
 | `set_view(cockpit)` | 座舱用 `_int`、车外用 `_ext` |
@@ -141,6 +141,35 @@ Godot AudioServer（On Demand 拉取）──► Master 总线 ──► 声卡 
 `SPEED_GAIN_*` 用 m/s，由 `FmodSoundConfig` 内部从 km/h 换算。
 
 实际接入点：`game/drive.gd`、`game/main.gd`、`probes/ai_lap.gd`、`probes/fmod_probe.gd`。
+
+## master bank 查找（桌面 + Android 共享模组目录）
+
+`_ensure_master()` 在未显式 `set_master_bank()` 时调用 `_find_master_bank()`，按以下顺序找
+`common.bank`（`use_bundled_master_bank()` 复用同一个查找器，避免误报「已就绪」）：
+
+1. **命中缓存**：`static _master_bank_cache` 非空且文件仍存在时直接返回（跨 `FmodAudio`
+   实例复用；文件被移走后自动回落重新查找）。
+2. **固定候选**：`user://mods/bundled/audio/common.bank`、`res://bundled/audio/common.bank`、
+   可执行文件旁的 `bundled/audio/common.bank` / `common.bank`、`res://.cache/ac/sfx/common.bank`。
+3. **模组根目录候选**（`_master_bank_bases()`）：`/root/ModRoots` 的 `mods_dir()` 与 `root()`
+   （玩家自选的共享存储模组根目录），以及存在时的 `user://mods`、`res://mods`、
+   `<exe_dir>/mods`。每个根目录下依次找：
+   - `<base>/bundled/audio/common.bank`
+   - `<base>/mods/bundled/audio/common.bank`
+   - `<base>/audio/common.bank`
+   - `<base>/content/sfx/common.bank`
+   - `<base>/assettocorsa/content/sfx/common.bank`
+4. **有界递归兜底**：对每个模组根目录做 `_find_common_bank_recursive()`，深度上限 8、跳过
+   隐藏目录，覆盖 `mods/<车包>/assettocorsa/content/sfx/` 这类深层车包布局。
+
+找到后 `common.strings.bank` 从 master bank **同目录**查找并先于 `common.bank` 加载（见
+「坑」第 1 条）。找不到时 `last_error()` 返回可读提示：
+
+> `MissingBank: 找不到 common.bank（master bank）；请把 bundled/audio/ 或 AC 的 content/sfx/common.bank + common.strings.bank 放到 <模组根目录>/mods/bundled/audio/，或随车包放在 content/sfx/ 下`
+
+> **Android 注意**：CI 的 `--no-bundle` 包不带 `bundled/audio/common.bank`，而 `user://` 在
+> Android 是应用私有目录、文件管理器进不去；玩家需要把 `bundled/audio/` 或 AC 的
+> `content/sfx/` 放进共享模组根目录（由 `ModRoots` 指向），查找靠上面第 3、4 步完成。
 
 ## 录制（MovieWriter + Godot Bus + On Demand）
 
