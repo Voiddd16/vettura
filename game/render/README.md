@@ -15,8 +15,10 @@
 | `post_fx.gd` | autoload `RenderFX`：桌面完整后处理；移动端只挂廉价暗角；统一合成画面色彩（亮度/对比度/饱和度）到 `Environment.adjustment_*` |
 | `post_fx.gdshader` | 桌面：暗角、径向色散、胶片颗粒、轻锐化、可选桶形畸变 |
 | `post_fx_vignette.gdshader` | 移动端：不读屏幕纹理的径向暗角 |
-| `sky.gdshader` | 程序化天空：大气渐变、太阳/月亮、两层云、夜间星空 |
-| `weather_rig.gd` / `weather_rig.tscn` | 天气状态机：wetness 驱动天空/太阳/雾/湿路面/ReflectionProbe/每辆车一份的接触阴影（逐帧跟随、按地面法线躺平），10 Hz 云漂移 |
+| `sky.gdshader` | 程序化天空：大气渐变、太阳/月亮、两层云、夜间星空、雷暴云内闪光 |
+| `weather_rig.gd` / `weather_rig.tscn` | 天气渲染桥：消费 `VisualWeatherModel.derived()`，驱动天空/太阳/雾/曝光/湿路面/ReflectionProbe/每辆车一份的接触阴影；雷暴频率驱动的确定性闪光；10 Hz 云漂移 |
+| `visual_weather_model.gd` | `class_name VisualWeatherModel`：时间层（太阳高度/方位）× 天气层（云/降水/风/雾/温压湿/雷暴）→ 渲染派生量；模板仅为参数快照；地表湿度带记忆 |
+| `weather_studio.gd` | F10 天气工作台：精确 `HH:MM:SS`、6 个语义总控、可折叠的连续物理参数、模板/保存/读取；仅视觉，不写物理 |
 | `wet_road.gdshader` | 湿路面：albedo/normal/AO + 统一 wetness 的粗糙度/反射 |
 | `car_mirror.gd` + `mirror_glass.gdshader` | 后视镜：4:1 的 `SubViewport` 纹理（384×96，high 档 MSAA + far 800 m），镜子相机排除整车层，车模 `MIRROR_*` 材质替换成镜面 shader |
 | `contact_shadow.gdshader` | 车底接触阴影：每辆车一份、逐帧跟随、按地面法线躺平（倾斜赛道）、圆角矩形 SDF，尺寸取车模 AABB；强度 0.58（干）→ 0.86（湿），中心按光照方向水平偏移——雨里方向光阴影被削弱，这是主要的贴地线索 |
@@ -126,3 +128,45 @@ RenderFX.set_parameters({"vignette_strength": 0.1})
 - 新增桌面效果必须按 `RenderingServer.get_current_rendering_method()` 分支。
 
 详见 [`docs/rendering/rendering-pipeline-overview.md`](../../docs/rendering/rendering-pipeline-overview.md)。
+
+## 连续视觉天气模型（Time × Weather）
+
+`VisualWeatherModel` 不按 `clear/rain/storm` 分支，底层是连续参数：
+
+- **时间层**：`time_of_day_s`、`day_of_year`、`latitude_deg` → 太阳高度/方位、白昼/黄昏/夜间权重；
+- **天气层**：云量、云层光学厚度、云底高度、降雨强度、雨滴直径、下落速度、降雪比例、风速/风向、阵风、能见度、湿度、气温、气压、闪电频率；
+- **派生**：太阳能量 / 实际辐照、天空渐变、云层亮暗面、雾密度/空气透视、曝光、glow、雨量、星月可见度、雷暴闪光；
+- **地表记忆**：视觉 `wetness` 由降雨升湿、日照/风/湿度蒸发变干；与 `WorldBody` 物理 `wetness` 独立，工作台只改画面，不改操控。
+
+`Clear/Rain` 等只是完整参数快照（`PRESETS`）。载入后继续拖任意总控/高级滑块，状态自然成为自定义，不强制归类。
+
+### 基础总控与高级参数
+
+| 基础控件 | 映射 |
+| --- | --- |
+| 云量 | 覆盖度 + 光学厚度/云底高度曲线 |
+| 雨势 | 0–80 mm/h 非线性曲线 + 雨滴直径/下落速度联动 |
+| 风力 | 0–35 m/s 曲线 + 阵风强度 |
+| 风向 | 0–360° 连续（最短路径不在这里混时间） |
+| 雾气 | 50–0.05 km 能见度曲线 + 湿度下限 |
+| 雷暴 | 0–30 次/分钟闪电频率 + 云/雨/风下限 |
+
+高级面板直接写物理量；基础映射和高级参数共享同一个 `VisualWeatherModel`，没有第二套简化数据。
+
+### 工作台
+
+场景中有 `WeatherRig` 时，`F10` 打开/关闭右侧工作台（headless 不创建 UI）。
+
+- 时间：拖动到任意秒、`HH:MM` / `HH:MM:SS` 精确跳转、暂停/1×/10×/60×/300×；
+- 基础：6 个连续总控；
+- 高级：云/降水/风/能见度/温压湿/闪电/地表湿度原始参数；
+- 模板：6 个起点；保存/读取 `user://weather_studio.json`；恢复默认。
+
+环境变量：`VETTURA_WEATHER_PRESET=clear_noon|golden_hour|overcast|rain|storm|fog_night`、`VETTURA_TIME=<秒>`、`VETTURA_TIME_SCALE=<倍率>`。
+
+### 冒烟
+
+```bash
+godot --headless --path . -s res://game/render/weather_model_smoke.gd
+godot --headless --path . -s res://game/render/weather_studio_smoke.gd
+```

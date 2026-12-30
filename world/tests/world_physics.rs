@@ -2886,6 +2886,44 @@ fn resetting_the_car_returns_it_to_the_world_weather() {
 }
 
 #[test]
+fn rain_rate_wets_the_track_and_dry_air_recovers_it() {
+    let mut world = World::new(SurfaceMap::new()).unwrap();
+    let rainy = Weather::dry()
+        .with_temperatures(16.0, 16.0)
+        .with_rain_rate(18.0, 0.0)
+        .with_atmosphere(1010.0, 0.92);
+    world.set_weather(rainy);
+    step(&mut world, 240 * 120);
+    let soaked = world.weather().wetness;
+    assert!(soaked > 0.05, "rain did not wet the track: {soaked}");
+    let dry = Weather::dry()
+        .with_temperatures(24.0, 24.0)
+        .with_rain_rate(0.0, 0.0)
+        .with_atmosphere(1018.0, 0.35);
+    world.set_weather(dry);
+    step(&mut world, 240 * 120);
+    let after = world.weather().wetness;
+    assert!(after < soaked, "dry weather did not recover wetness: {soaked} → {after}");
+}
+
+#[test]
+fn authored_qnh_and_humidity_drive_world_air_density() {
+    let mut world = World::new(SurfaceMap::new()).unwrap();
+    let sea = Weather::dry()
+        .with_temperatures(15.0, 15.0)
+        .with_atmosphere(1013.25, 0.0);
+    world.set_weather(sea);
+    let sea_rho = world.air_density_kg_m3();
+    assert!((sea_rho - 1.225).abs() < 0.015, "sea-level rho={sea_rho}");
+    world.set_altitude_m(2_000.0);
+    let mountain_rho = world.air_density_kg_m3();
+    assert!(mountain_rho < sea_rho * 0.85, "2 km rho={mountain_rho}");
+    let humid = sea.with_atmosphere(1013.25, 1.0);
+    world.set_weather(humid);
+    assert!(world.air_density_kg_m3() < mountain_rho, "humid air at altitude should be lighter still");
+}
+
+#[test]
 fn the_sun_heats_the_track_over_a_session() {
     let mut world = World::new(SurfaceMap::new()).unwrap();
     // A cold morning, a short time constant so the test can watch it happen.

@@ -17,8 +17,12 @@ use crate::surface::{SurfaceKind, SurfaceProperties};
 pub struct Weather {
     /// Track wetness, `0..=1`. `0` is fully dry, `1` is soaked.
     pub wetness: f32,
-    /// Rain intensity, `0..=1`. Cosmetic for now; `wetness` is what physics uses.
+    /// Normalized rain intensity, `0..=1` (visual/legacy compatibility).
     pub rain_intensity: f32,
+    /// Physical rainfall rate in mm/h. Drives surface wetness when hydrology is active.
+    pub rain_rate_mm_h: f32,
+    /// Snow fraction of precipitation, `0..=1` (`0` rain, `1` snow).
+    pub snow_fraction: f32,
     /// Air temperature, °C.
     pub air_temperature_c: f32,
     /// Track-surface temperature, °C. The world evolves this toward the sun
@@ -39,6 +43,13 @@ pub struct Weather {
     pub air_density_kg_m3: f32,
     /// Fog density hint, `0..=1`. Not used by the physics solver.
     pub fog_density: f32,
+    /// Relative humidity, `0..=1`. Used for humid-air density and surface drying.
+    pub relative_humidity: f32,
+    /// Sea-level pressure (QNH), hPa. `0` keeps the legacy fixed-density model.
+    pub pressure_hpa: f32,
+    /// When true, `advance_surface(dt)` evolves `wetness` from rainfall and evaporation.
+    /// Existing snapshot-style `Weather::wet` keeps this off for deterministic tests.
+    pub hydrology_active: bool,
 }
 
 impl Default for Weather {
@@ -52,6 +63,8 @@ impl Weather {
         Self {
             wetness: 0.0,
             rain_intensity: 0.0,
+            rain_rate_mm_h: 0.0,
+            snow_fraction: 0.0,
             // 32 °C for both air and track: the default world is warm, which
             // matches `BrakeSpec::ambient_c` so a car that never gets its own
             // weather still starts where the brake/tyre model expects.
@@ -65,6 +78,9 @@ impl Weather {
             grip_scale: 1.0,
             air_density_kg_m3: 1.225,
             fog_density: 0.0,
+            relative_humidity: 0.45,
+            pressure_hpa: 0.0,
+            hydrology_active: false,
         }
     }
 
@@ -90,6 +106,77 @@ impl Weather {
     pub fn with_rain(mut self, rain: f32) -> Self {
         self.rain_intensity = finite_clamp(rain, 0.0, 1.0, 0.0);
         self
+    }
+
+    /// Enable dynamic surface hydrology and set a physical rain rate (mm/h).
+    pub fn with_rain_rate(mut self, rain_rate_mm_h: f32, snow_fraction: f32) -> Self {
+        self.rain_rate_mm_h = finite_clamp(rain_rate_mm_h, 0.0, 200.0, 0.0);
+        self.snow_fraction = finite_clamp(snow_fraction, 0.0, 1.0, 0.0);
+        self.hydrology_active = true;
+        self.rain_intensity = (self.rain_rate_mm_h / 50.0).sqrt().clamp(0.0, 1.0);
+        self
+    }
+
+    /// Enable humid-air density from sea-level pressure and relative humidity.
+    pub fn with_atmosphere(mut self, pressure_hpa: f32, relative_humidity: f32) -> Self {
+        self.pressure_hpa = finite_clamp(pressure_hpa, 850.0, 1080.0, 1013.25);
+        self.relative_humidity = finite_clamp(relative_humidity, 0.0, 1.0, 0.45);
+        self
+    }
+
+    /// Air density at `altitude_m` from temperature, QNH pressure and humidity.
+    ///
+    /// Falls back to the legacy `base * exp(-h / 8500)` when no pressure is set.
+    pub fn air_density_at_altitude(&self, altitude_m: f32) -> f32 {
+        if !(self.pressure_hpa.is_finite() && self.pressure_hpa > 0.0) {
+            let base = self.air_density_kg_m3.max(0.0);
+            return (base * (-altitude_m / 8_500.0).exp()).clamp(0.02, 5.0);
+        }
+        let h = if altitude_m.is_finite() { altitude_m.clamp(0.0, 20_000.0) } else { 0.0 };
+        // ISA pressure ratio at altitude, scaled by the provided sea-level QNH.
+        let (t_isa, p_isa) = if h <= 11_000.0 {
+            let t = 288.15 - 0.0065 * h;
+            (t, 101_325.0 * (t / 288.15_f32).powf(5.255_879))
+        } else {
+            let t = 216.65;
+            let p_trop = 101_325.0 * (t / 288.15_f32).powf(5.255_879);
+            (t, p_trop * (-9.80665 * (h - 11_000.0) / (287.052_87 * t)).exp())
+        };
+        let _ = t_isa;
+        let qnh_pa = (self.pressure_hpa * 100.0).clamp(50_000.0, 120_000.0);
+        let pressure_pa = p_isa * (qnh_pa / 101_325.0);
+        let t_k = (self.air_temperature_c + 273.15).clamp(180.0, 360.0);
+        let rh = finite_clamp(self.relative_humidity, 0.0, 1.0, 0.45);
+        // Bolton saturation vapour pressure (hPa) → virtual temperature.
+        let t_c = t_k - 273.15;
+        let es_hpa = 6.112 * (17.67 * t_c / (t_c + 243.5)).exp();
+        let e_pa = rh * es_hpa * 100.0;
+        let virtual_t = t_k * (1.0 + 0.608 * (e_pa / pressure_pa).clamp(0.0, 0.2));
+        (pressure_pa / (287.052_87 * virtual_t)).clamp(0.02, 5.0)
+    }
+
+    /// Advance surface wetness for `dt` seconds: rainfall soaks, sun/wind/humidity dry.
+    ///
+    /// Deterministic and cheap; does nothing unless `hydrology_active`.
+    pub fn advance_surface(&mut self, dt: f32) {
+        if !self.hydrology_active || !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let liquid = self.rain_rate_mm_h.max(0.0) * (1.0 - self.snow_fraction.clamp(0.0, 1.0));
+        if liquid > 0.02 {
+            let target = (0.25 + 0.75 * (liquid / 42.0).clamp(0.0, 1.0).sqrt()).clamp(0.0, 1.0);
+            let rate = 0.00045 + 0.000035 * liquid;
+            let step = (rate * dt).max(0.0);
+            let w = self.wetness.clamp(0.0, 1.0);
+            self.wetness = if w < target { (w + step).min(target) } else { (w - step).max(target) };
+        } else {
+            let sun = (self.sun_w_m2 / 800.0).clamp(0.0, 1.2);
+            let wind = Vec3::new(self.wind.x, 0.0, self.wind.z).length();
+            let dry = 0.000010 * (0.45 + sun * 0.9) * (0.5 + wind / 10.0)
+                * (1.25 - self.relative_humidity.clamp(0.0, 1.0) * 0.7);
+            self.wetness = (self.wetness - dry * dt).max(0.0);
+        }
+        self.rain_intensity = (self.rain_rate_mm_h.max(0.0) / 50.0).sqrt().clamp(0.0, 1.0);
     }
 
     pub fn with_temperatures(mut self, air_c: f32, track_c: f32) -> Self {
@@ -193,6 +280,14 @@ impl Weather {
         self.grip_scale = finite_clamp(self.grip_scale, 0.0, 4.0, 1.0);
         self.air_density_kg_m3 = finite_clamp(self.air_density_kg_m3, 0.0, 5.0, 1.225);
         self.fog_density = finite_clamp(self.fog_density, 0.0, 1.0, 0.0);
+        self.rain_rate_mm_h = finite_clamp(self.rain_rate_mm_h, 0.0, 200.0, 0.0);
+        self.snow_fraction = finite_clamp(self.snow_fraction, 0.0, 1.0, 0.0);
+        self.relative_humidity = finite_clamp(self.relative_humidity, 0.0, 1.0, 0.45);
+        self.pressure_hpa = if self.pressure_hpa.is_finite() && self.pressure_hpa > 0.0 {
+            self.pressure_hpa.clamp(850.0, 1080.0)
+        } else {
+            0.0
+        };
         if !self.wind.is_finite() {
             self.wind = Vec3::ZERO;
         }
@@ -206,6 +301,8 @@ impl Weather {
         Self {
             wetness: m(from.wetness, to.wetness),
             rain_intensity: m(from.rain_intensity, to.rain_intensity),
+            rain_rate_mm_h: m(from.rain_rate_mm_h, to.rain_rate_mm_h),
+            snow_fraction: m(from.snow_fraction, to.snow_fraction),
             air_temperature_c: m(from.air_temperature_c, to.air_temperature_c),
             track_temperature_c: m(from.track_temperature_c, to.track_temperature_c),
             sun_w_m2: m(from.sun_w_m2, to.sun_w_m2),
@@ -214,6 +311,13 @@ impl Weather {
             grip_scale: m(from.grip_scale, to.grip_scale),
             air_density_kg_m3: m(from.air_density_kg_m3, to.air_density_kg_m3),
             fog_density: m(from.fog_density, to.fog_density),
+            relative_humidity: m(from.relative_humidity, to.relative_humidity),
+            pressure_hpa: if from.pressure_hpa <= 0.0 || to.pressure_hpa <= 0.0 {
+                0.0
+            } else {
+                m(from.pressure_hpa, to.pressure_hpa)
+            },
+            hydrology_active: from.hydrology_active || to.hydrology_active,
         }
     }
 
@@ -402,6 +506,45 @@ mod tests {
         .clamped();
         assert!(broken.air_temperature_c > 0.0);
         assert!(broken.track_temperature_c > 0.0);
+    }
+
+    #[test]
+    fn rain_rate_soaks_and_dry_weather_recovers_wetness() {
+        let mut weather = Weather::dry()
+            .with_rain_rate(18.0, 0.0)
+            .with_atmosphere(1013.25, 0.90);
+        for _ in 0..600 {
+            weather.advance_surface(1.0);
+        }
+        assert!(weather.wetness > 0.5, "wetness={}", weather.wetness);
+        let soaked = weather.wetness;
+        weather.rain_rate_mm_h = 0.0;
+        for _ in 0..600 {
+            weather.advance_surface(1.0);
+        }
+        assert!(weather.wetness < soaked, "surface did not dry");
+        // Snapshot-style Weather::wet has hydrology off and stays deterministic.
+        let snapshot = Weather::wet(0.8);
+        assert!(!snapshot.hydrology_active);
+        let mut untouched = snapshot;
+        untouched.advance_surface(10.0);
+        assert_eq!(untouched, snapshot);
+    }
+
+    #[test]
+    fn humid_qnh_density_falls_with_altitude_and_humidity() {
+        let sea = Weather::dry()
+            .with_temperatures(15.0, 15.0)
+            .with_atmosphere(1013.25, 0.0);
+        let sea_rho = sea.air_density_at_altitude(0.0);
+        assert!((sea_rho - 1.225).abs() < 0.01, "sea-level rho={sea_rho}");
+        let mountain = sea.air_density_at_altitude(2_000.0);
+        assert!(mountain < sea_rho * 0.85, "2 km rho={mountain}");
+        let humid = sea.with_atmosphere(1013.25, 1.0);
+        assert!(humid.air_density_at_altitude(0.0) < sea_rho, "humid air must be lighter");
+        // With no authored QNH, the legacy exponential remains intact.
+        let legacy = Weather::dry().air_density_at_altitude(4_500.0);
+        assert!((legacy - 0.716).abs() < 0.01, "legacy rho={legacy}");
     }
 }
 

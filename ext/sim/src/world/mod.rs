@@ -2313,10 +2313,16 @@ impl WorldBody {
         let mut dict = Dictionary::new();
         dict.set("wetness", weather.wetness);
         dict.set("rain", weather.rain_intensity);
+        dict.set("rain_rate", weather.rain_rate_mm_h);
+        dict.set("snow", weather.snow_fraction);
         dict.set("fog", weather.fog_density);
         dict.set("sun", (weather.sun_w_m2 / 1400.0).clamp(0.0, 1.0));
         dict.set("air_c", weather.air_temperature_c);
         dict.set("track_c", weather.track_temperature_c);
+        dict.set("humidity", weather.relative_humidity);
+        dict.set("pressure_hpa", weather.pressure_hpa);
+        dict.set("hydrology", weather.hydrology_active);
+        dict.set("grip_scale", weather.grip_scale);
         dict.set(
             "wind",
             Vector3::new(weather.wind.x, weather.wind.y, weather.wind.z),
@@ -2345,6 +2351,34 @@ impl WorldBody {
         }
         if let Some(value) = params.get("sun") {
             weather.sun_w_m2 = (value.to::<f64>() as f32).clamp(0.0, 1.0) * 1400.0;
+        }
+        if let Some(value) = params.get("air_c") {
+            weather.air_temperature_c = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("track_c") {
+            weather.track_temperature_c = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("wind") {
+            let wind = value.to::<Vector3>();
+            weather.wind = glam::Vec3::new(wind.x, wind.y, wind.z);
+        }
+        if let Some(value) = params.get("humidity") {
+            weather.relative_humidity = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("pressure_hpa") {
+            weather.pressure_hpa = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("rain_rate") {
+            let rain_rate = value.to::<f64>() as f32;
+            let snow = params
+                .get("snow")
+                .map_or(weather.snow_fraction, |v| v.to::<f64>() as f32);
+            weather = weather.with_rain_rate(rain_rate, snow);
+        } else if let Some(value) = params.get("snow") {
+            weather.snow_fraction = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("grip_scale") {
+            weather.grip_scale = value.to::<f64>() as f32;
         }
         world.set_weather(weather.clamped());
     }

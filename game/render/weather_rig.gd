@@ -12,6 +12,8 @@ extends WorldEnvironment
 
 const BASE_ENV := "res://game_environment.tres"
 const WET_ROAD_SHADER := preload("res://game/render/wet_road.gdshader")
+const VisualWeatherModel := preload("res://game/render/visual_weather_model.gd")
+const MODEL_UPDATE_HZ := 12.0
 
 ## dry / storm 端点。中间用 wetness 线性插值。
 const DRY := {
@@ -88,6 +90,8 @@ const STORM := {
 ## 手动 set_weather/debug_set_wetness 后不再被 WorldBody 覆盖；调用
 ## `use_world_weather()` 恢复。
 @export var manual_override := false
+## 连续时间 × 天气参数模型。关闭只用于极端兼容/对照，默认启用。
+@export var visual_weather_enabled := true
 
 @export_group("Reflection")
 @export var probe_size := Vector3(240.0, 70.0, 240.0)
@@ -130,6 +134,14 @@ const CLOUD_UPDATE_HZ := 10.0
 var _wet_scan_done := false
 var _applied_wetness := -1.0
 var _last_manual := false
+var _weather_model: VisualWeatherModel
+var _model_dirty := true
+var _model_accum := 0.0
+var _model_auto_advancing := false
+var _studio_layer: CanvasLayer
+var _lightning_flash := 0.0
+var _lightning_timer := 1.0
+var _lightning_counter := 0
 ## 场景结构变化时才重新发现 WorldBody/Car/RainSystem；否则每 0.5 s 全树
 ## `find_children` 在几千节点的赛道上纯属浪费。
 var _runtime_dirty := true
@@ -145,9 +157,10 @@ func _ready() -> void:
 	_find_bindings()
 	_create_probe()
 	call_deferred("_refresh_probe")
+	_init_weather_model()
 	# start at dry, then let the world weather drive if available.
-	wetness = 0.0
-	target_wetness = 0.0
+	wetness = _weather_model.wetness if _weather_model != null else 0.0
+	target_wetness = wetness
 	# 调试：VETTURA_NO_CAR_SHADOW=1 关掉车底接触阴影，用来做贴地感 A/B。
 	if OS.get_environment("VETTURA_NO_CAR_SHADOW") == "1":
 		contact_shadow_enabled = false
@@ -157,8 +170,14 @@ func _ready() -> void:
 		manual_override = true
 		wetness = clampf(env_wet.to_float(), 0.0, 1.0)
 		target_wetness = wetness
-	_apply_wetness(wetness, true)
+		if _weather_model != null:
+			_weather_model.wetness = wetness
+	if visual_weather_enabled and _weather_model != null:
+		_apply_model(true)
+	else:
+		_apply_wetness(wetness, true)
 	RenderingServer.global_shader_parameter_set("wetness", wetness)
+	call_deferred("_install_weather_studio")
 	set_process(true)
 	print("[weather-rig] method=%s forward_plus=%s probe=%s" % [
 		RenderingServer.get_current_rendering_method(), str(_forward_plus),
@@ -169,6 +188,190 @@ func _ready() -> void:
 		# 只置脏标记，真正的扫描仍由 0.5s 节流器做。
 		get_tree().node_added.connect(_on_scene_child)
 		get_tree().node_removed.connect(_on_scene_child)
+
+
+func _init_weather_model() -> void:
+	_weather_model = VisualWeatherModel.new()
+	_weather_model.apply_preset("clear_noon", false)
+	var want_preset := OS.get_environment("VETTURA_WEATHER_PRESET")
+	if not want_preset.is_empty():
+		_weather_model.apply_preset(want_preset, false)
+	var want_time := OS.get_environment("VETTURA_TIME")
+	if want_time.is_valid_float():
+		_weather_model.set_time_seconds(want_time.to_float())
+	var want_time_scale := OS.get_environment("VETTURA_TIME_SCALE")
+	if want_time_scale.is_valid_float():
+		_weather_model.time_scale = clampf(want_time_scale.to_float(), 0.0, 3600.0)
+	if not _weather_model.changed.is_connected(_on_weather_model_changed):
+		_weather_model.changed.connect(_on_weather_model_changed)
+	_model_dirty = true
+
+
+func _install_weather_studio() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if _studio_layer != null and is_instance_valid(_studio_layer):
+		return
+	if not ResourceLoader.exists("res://game/render/weather_studio.gd"):
+		return
+	var script := load("res://game/render/weather_studio.gd") as Script
+	if script == null:
+		return
+	var studio := script.new() as CanvasLayer
+	if studio == null:
+		return
+	_studio_layer = studio
+	add_child(studio)
+	if studio.has_method("setup"):
+		studio.call("setup", self, _weather_model)
+	if OS.get_environment("VETTURA_WEATHER_STUDIO") == "1":
+		studio.visible = true
+
+
+func weather_model() -> VisualWeatherModel:
+	return _weather_model
+
+
+func _on_weather_model_changed() -> void:
+	if _model_auto_advancing:
+		return
+	_model_dirty = true
+	manual_override = true
+	if _weather_model == null:
+		return
+	wetness = _weather_model.wetness
+	target_wetness = wetness
+	if visual_weather_enabled:
+		_apply_model(true)
+	else:
+		_apply_wetness(wetness, true)
+	RenderingServer.global_shader_parameter_set("wetness", wetness)
+
+
+## 新模型驱动：时间给太阳与天空基准，天气给云/雨/雾/风/温压湿的连续修正。
+func _apply_model(force: bool) -> void:
+	if environment == null or _weather_model == null:
+		return
+	var d := _weather_model.derived()
+	var w := clampf(float(d["wetness"]), 0.0, 1.0)
+	if not force and absf(w - _applied_wetness) < 0.0004 and not _model_dirty:
+		return
+	_model_dirty = false
+	_applied_wetness = w
+	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+	var exposure := float(d["exposure"])
+	var ambient := float(d["ambient_energy"])
+	if _mobile:
+		exposure *= MOBILE_EXPOSURE_GAIN
+		ambient *= MOBILE_AMBIENT_GAIN
+	environment.tonemap_exposure = exposure
+	if environment.get("tonemap_agx_white") != null:
+		environment.set("tonemap_agx_white", lerpf(12.0, 8.0, clampf(float(d["rain_amount"]) * 0.8 + float(d["night"]) * 0.25, 0.0, 1.0)))
+	if environment.get("tonemap_agx_contrast") != null:
+		environment.set("tonemap_agx_contrast", lerpf(1.06, 0.97, clampf(float(d["rain_amount"]) * 0.8 + (1.0 - float(d["day"])) * 0.20, 0.0, 1.0)))
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = d["ambient_color"]
+	environment.ambient_light_energy = ambient + _lightning_flash * 1.35
+	if _forward_plus or w < 0.08:
+		environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	else:
+		environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	environment.fog_enabled = true
+	environment.fog_density = float(d["fog_density"])
+	environment.fog_aerial_perspective = float(d["fog_aerial"])
+	environment.fog_sky_affect = float(d["fog_sky_affect"])
+	environment.fog_light_color = d["fog_light_color"]
+	environment.fog_light_energy = float(d["fog_light_energy"])
+	environment.fog_height = 0.0
+	environment.fog_height_density = 0.0
+	if _forward_plus:
+		environment.ssao_enabled = true
+		environment.ssil_enabled = true
+		environment.ssr_enabled = w > 0.05 and OS.get_environment("VETTURA_NO_SSR") != "1"
+		environment.volumetric_fog_enabled = w > 0.10 or float(d["fog_density"]) > 0.0022
+		environment.volumetric_fog_density = clampf(float(d["fog_density"]) * 1.15, 0.0, 0.012)
+		environment.volumetric_fog_albedo = (d["fog_light_color"] as Color).lerp(Color(0.35, 0.40, 0.48), w * 0.45)
+		environment.volumetric_fog_anisotropy = lerpf(0.35, 0.66, clampf(w + float(d["night"]) * 0.15, 0.0, 1.0))
+		environment.volumetric_fog_length = lerpf(96.0, 54.0, clampf(w * 0.7 + (1.0 - float(d["visibility_km"]) / 24.0) * 0.3, 0.0, 1.0))
+		environment.volumetric_fog_sky_affect = clampf(float(d["fog_sky_affect"]) * 0.75, 0.0, 0.35)
+	else:
+		environment.ssao_enabled = false
+		environment.ssil_enabled = false
+		environment.ssr_enabled = false
+		environment.volumetric_fog_enabled = false
+	environment.glow_enabled = true
+	RenderTier.apply_glow_levels(environment, _mobile)
+	environment.glow_hdr_threshold = float(d["glow_threshold"])
+	environment.glow_intensity = float(d["glow_intensity"]) + _lightning_flash * 0.35
+	environment.glow_bloom = float(d["glow_bloom"])
+	environment.glow_hdr_scale = lerpf(2.0, 3.0, w)
+	environment.glow_hdr_luminance_cap = lerpf(8.0, 14.0, w)
+	environment.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+	RenderFX.apply_environment_adjustment(environment, 1.0, float(d["contrast"]), float(d["saturation"]))
+	if _probe != null:
+		_probe.intensity = 1.0 if _forward_plus else lerpf(1.0, 0.18, smoothstep(0.10, 0.80, w))
+	_apply_sky_model(d)
+	_apply_sun_model(d)
+	_apply_emissive(clampf(maxf(w, float(d["night"]) * 0.55), 0.0, 1.0))
+	if _runtime.has("rain"):
+		var rain: RainSystem = _runtime["rain"]
+		if rain != null and is_instance_valid(rain):
+			var liquid := float(d["rain_amount"]) * (1.0 - float(d["snow_fraction"]) * 0.85)
+			rain.rain_amount = clampf(liquid, 0.0, 1.0)
+			rain.ground_wetness = w
+	RenderingServer.global_shader_parameter_set("wetness", w)
+
+
+func _apply_sky_model(d: Dictionary) -> void:
+	if _sky_material == null:
+		return
+	_sky_material.set_shader_parameter("sky_top_color", d["sky_top"])
+	_sky_material.set_shader_parameter("sky_horizon_color", d["sky_horizon"])
+	_sky_material.set_shader_parameter("ground_color", d["ground_color"])
+	_sky_material.set_shader_parameter("sun_color", d["sun_color"])
+	_sky_material.set_shader_parameter("cloud_coverage", float(d["cloud_coverage"]))
+	_sky_material.set_shader_parameter("cloud_opacity", float(d["cloud_opacity"]))
+	_sky_material.set_shader_parameter("cloud_sharpness", float(d["cloud_sharpness"]))
+	_sky_material.set_shader_parameter("cloud_altitude", float(d["cloud_altitude"]))
+	_sky_material.set_shader_parameter("cloud_lit_color", d["cloud_lit_color"])
+	_sky_material.set_shader_parameter("cloud_shadow_color", d["cloud_shadow_color"])
+	_sky_material.set_shader_parameter("sky_exposure", float(d["sky_exposure"]))
+	_sky_material.set_shader_parameter("sun_disc_intensity", float(d["sun_disc_intensity"]))
+	_sky_material.set_shader_parameter("sun_glow_intensity", float(d["sun_glow_intensity"]))
+	_sky_material.set_shader_parameter("night", float(d["night"]))
+	_sky_material.set_shader_parameter("star_intensity", float(d["star_intensity"]))
+	_sky_material.set_shader_parameter("moon_intensity", float(d["moon_intensity"]))
+	_sky_material.set_shader_parameter("moon_direction", d["moon_direction"])
+	_sky_material.set_shader_parameter("horizon_haze", float(d["horizon_haze"]))
+	_sky_material.set_shader_parameter("lightning_flash", _lightning_flash)
+	_sky_material.set_shader_parameter("cloud_quality", 1.0 if _forward_plus else 0.0)
+	_sky_material.set_shader_parameter("cloud_offset", _cloud_offset)
+
+
+func _apply_sun_model(d: Dictionary) -> void:
+	if sun == null or not is_instance_valid(sun):
+		_find_bindings()
+		if sun == null:
+			return
+	var light_dir: Vector3 = d["sun_direction"]
+	if light_dir.y < 0.07:
+		light_dir = d["moon_direction"]
+	light_dir.y = maxf(light_dir.y, 0.08)
+	light_dir = light_dir.normalized()
+	sun.transform.basis = Basis.looking_at(-light_dir, Vector3.UP)
+	sun.light_energy = float(d["sun_energy"])
+	sun.light_color = d["sun_color"]
+	sun.shadow_enabled = OS.get_environment("VETTURA_NO_SUN_SHADOW") != "1"
+	sun.shadow_opacity = float(d["shadow_opacity"])
+	sun.shadow_blur = float(d["shadow_blur"])
+	sun.light_angular_distance = float(d["sun_angular_deg"])
+	var w := clampf(float(d["wetness"]), 0.0, 1.0)
+	if _mobile:
+		RenderTier.apply_sun_shadow(sun, true, w)
+	else:
+		sun.directional_shadow_max_distance = float(d["shadow_distance"])
+	sun.light_volumetric_fog_energy = lerpf(1.6, 0.35, clampf(float(d["fog_density"]) * 150.0, 0.0, 1.0))
+	sun.light_specular = clampf(float(d["sun_energy"]) / 3.0, 0.05, 1.0)
 
 
 func _prepare_environment() -> void:
@@ -317,14 +520,49 @@ func _refresh_probe() -> void:
 	_probe_refreshing = false
 
 
+## 雷暴闪光：频率来自天气参数，但用确定性哈希排期，回放/截图不依赖系统随机。
+func _advance_lightning(delta: float) -> void:
+	var rate := 0.0
+	if _weather_model != null and visual_weather_enabled:
+		rate = maxf(_weather_model.lightning_rate_per_min, 0.0)
+	_lightning_flash = maxf(0.0, _lightning_flash - delta * 4.8)
+	if rate <= 0.001:
+		_lightning_timer = maxf(_lightning_timer, 1.0)
+		_lightning_flash = 0.0
+		return
+	_lightning_timer -= delta
+	if _lightning_timer <= 0.0:
+		_lightning_counter += 1
+		var hash := fposmod(sin(float(_lightning_counter) * 12.9898 + 4.1414) * 43758.5453, 1.0)
+		_lightning_flash = clampf(0.65 + 0.35 * hash, 0.0, 1.0)
+		var interval := 60.0 / maxf(rate, 0.1)
+		_lightning_timer = interval * (0.55 + 0.45 * hash)
+
+
 func _process(delta: float) -> void:
 	_process_clouds(delta)
 	# 车底阴影必须逐帧跟随：放在 `_drive_runtime`（2 Hz）里会拖影。
 	_update_car_shadows(delta)
-	wetness = move_toward(wetness, target_wetness, delta / maxf(transition_seconds, 0.01))
-	RenderingServer.global_shader_parameter_set("wetness", wetness)
-	if absf(wetness - _applied_wetness) > 0.0005:
-		_apply_wetness(wetness, false)
+	if visual_weather_enabled and _weather_model != null:
+		_model_auto_advancing = true
+		_weather_model.advance(delta)
+		_model_auto_advancing = false
+		_advance_lightning(delta)
+		if _lightning_flash > 0.005:
+			_model_dirty = true
+		wetness = _weather_model.wetness
+		target_wetness = wetness
+		_model_accum += delta
+		if _model_dirty or _model_accum >= 1.0 / MODEL_UPDATE_HZ:
+			_model_accum = 0.0
+			_model_dirty = true
+			_apply_model(false)
+		RenderingServer.global_shader_parameter_set("wetness", wetness)
+	else:
+		wetness = move_toward(wetness, target_wetness, delta / maxf(transition_seconds, 0.01))
+		RenderingServer.global_shader_parameter_set("wetness", wetness)
+		if absf(wetness - _applied_wetness) > 0.0005:
+			_apply_wetness(wetness, false)
 	_runtime_timer -= delta
 	if _runtime_timer <= 0.0:
 		_runtime_timer = 0.5
@@ -349,7 +587,13 @@ func _process(delta: float) -> void:
 func _process_clouds(delta: float) -> void:
 	if _sky_material == null:
 		return
-	_cloud_offset += Vector2(0.012, 0.004) * delta
+	var drift := Vector2(0.012, 0.004)
+	if _weather_model != null and visual_weather_enabled:
+		var rad := deg_to_rad(_weather_model.wind_direction_deg)
+		var speed := clampf(_weather_model.wind_speed_mps, 0.0, 30.0)
+		drift = Vector2(-sin(rad), -cos(rad)) * (0.0035 + 0.0011 * speed)
+		drift += Vector2(0.0025, 0.0008)
+	_cloud_offset += drift * delta
 	_cloud_offset = _cloud_offset.posmod(1024.0)
 	_cloud_accum += delta
 	if _cloud_accum < 1.0 / CLOUD_UPDATE_HZ:
@@ -1012,16 +1256,26 @@ func _under_vehicle(node: Node) -> bool:
 
 func set_weather(kind: String) -> void:
 	manual_override = true
+	var preset := "clear_noon"
 	match kind.to_lower():
 		"dry":
-			target_wetness = 0.0
+			preset = "clear_noon"
 		"drizzle":
-			target_wetness = 0.45
+			preset = "rain"
 		"storm":
-			target_wetness = 1.0
+			preset = "storm"
 		_:
 			Log.load_warn("[weather-rig] unknown weather '%s'" % kind)
 			return
+	if _weather_model != null and visual_weather_enabled:
+		_weather_model.apply_preset(preset, false)
+		_weather_model.surface_memory_enabled = true
+		target_wetness = _weather_model.wetness
+		wetness = target_wetness
+		_model_dirty = true
+		_apply_model(true)
+	else:
+		target_wetness = 0.0 if kind.to_lower() == "dry" else (0.45 if kind.to_lower() == "drizzle" else 1.0)
 	_probe_timer = 0.0
 	_refresh_probe()
 	print("[weather-rig] set_weather=%s target=%.2f" % [kind, target_wetness])
@@ -1031,7 +1285,13 @@ func debug_set_wetness(value: float) -> void:
 	manual_override = true
 	wetness = clampf(value, 0.0, 1.0)
 	target_wetness = wetness
-	_apply_wetness(wetness, true)
+	if _weather_model != null:
+		_weather_model.wetness = wetness
+	if visual_weather_enabled and _weather_model != null:
+		_model_dirty = true
+		_apply_model(true)
+	else:
+		_apply_wetness(wetness, true)
 	RenderingServer.global_shader_parameter_set("wetness", wetness)
 	_probe_timer = 0.0
 
@@ -1045,7 +1305,27 @@ func sync_from_world(world: Node) -> void:
 	if manual_override or world == null or not world.has_method("get_weather"):
 		return
 	var w: Dictionary = world.call("get_weather")
-	target_wetness = clampf(maxf(float(w.get("wetness", 0.0)), float(w.get("rain", 0.0))), 0.0, 1.0)
+	var target := clampf(maxf(float(w.get("wetness", 0.0)), float(w.get("rain", 0.0))), 0.0, 1.0)
+	target_wetness = target
+	if _weather_model != null and visual_weather_enabled:
+		_weather_model.wetness = target
+		_weather_model.surface_memory_enabled = false
+		var rain_norm := clampf(float(w.get("rain", 0.0)), 0.0, 1.0)
+		_weather_model.rain_rate_mm_h = float(w.get("rain_rate", 65.0 * rain_norm * rain_norm))
+		rain_norm = clampf(sqrt(maxf(_weather_model.rain_rate_mm_h, 0.0) / 50.0), 0.0, 1.0)
+		_weather_model.snow_fraction = clampf(float(w.get("snow", 0.0)), 0.0, 1.0)
+		_weather_model.set_basic_cloud(maxf(0.28, minf(1.0, 0.28 + rain_norm * 0.72)))
+		_weather_model.air_temperature_c = float(w.get("air_c", _weather_model.air_temperature_c))
+		_weather_model.relative_humidity = float(w.get("humidity", _weather_model.relative_humidity))
+		var pressure := float(w.get("pressure_hpa", 0.0))
+		if pressure > 0.0:
+			_weather_model.pressure_hpa = pressure
+		_weather_model.visibility_km = clampf(24.0 * (1.0 - 0.80 * sqrt(rain_norm)), 1.0, 24.0)
+		var wind: Vector3 = w.get("wind", Vector3.ZERO)
+		_weather_model.wind_speed_mps = clampf(Vector2(wind.x, wind.z).length(), 0.0, 40.0)
+		if _weather_model.wind_speed_mps > 0.05:
+			_weather_model.wind_direction_deg = fposmod(rad_to_deg(atan2(-wind.x, -wind.z)), 360.0)
+		_model_dirty = true
 	# 让 RainSystem 的密度和道路湿材质与统一值一致。
 	if _runtime.has("rain"):
 		var rain: RainSystem = _runtime["rain"]

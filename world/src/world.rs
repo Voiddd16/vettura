@@ -1300,16 +1300,23 @@ impl World {
     }
 
     fn advance_weather(&mut self, dt: f32) {
-        let Some(target) = self.weather_target else {
-            return;
-        };
-        let blend = (self.weather_rate * dt).clamp(0.0, 1.0);
-        self.weather = Weather::lerp(&self.weather, &target, blend);
-        for vehicle in &self.vehicles {
-            vehicle.set_weather(&self.weather);
+        let mut touched = false;
+        if let Some(target) = self.weather_target {
+            let blend = (self.weather_rate * dt).clamp(0.0, 1.0);
+            self.weather = Weather::lerp(&self.weather, &target, blend);
+            touched = true;
+            if blend >= 1.0 {
+                self.weather_target = None;
+            }
         }
-        if blend >= 1.0 {
-            self.weather_target = None;
+        if self.weather.hydrology_active {
+            self.weather.advance_surface(dt);
+            touched = true;
+        }
+        if touched {
+            for vehicle in &self.vehicles {
+                vehicle.set_weather(&self.weather);
+            }
         }
     }
 
@@ -1351,9 +1358,9 @@ impl World {
 
     /// Air density at this track's altitude, kg/m³.
     pub fn air_density_kg_m3(&self) -> f32 {
-        // ISA scale height, ~8.5 km.
-        let density = self.weather.air_density_kg_m3.max(0.0) * (-self.altitude_m / 8_500.0).exp();
-        density.clamp(0.02, 5.0)
+        // QNH/temperature/humidity model when atmosphere data is authored; otherwise
+        // the legacy base density × scale-height exponential remains bit-compatible.
+        self.weather.air_density_at_altitude(self.altitude_m)
     }
 
     /// Road-surface temperature the world has evolved to, °C.

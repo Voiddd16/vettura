@@ -51,6 +51,8 @@ uniform float moon_intensity : hint_range(0.0, 4.0) = 0.0;
 uniform vec3 moon_direction = vec3(0.35, 0.45, -0.82);
 uniform float horizon_haze : hint_range(0.0, 1.0) = 0.45;
 uniform float sky_exposure : hint_range(0.1, 4.0) = 1.0;
+// 雷暴云内闪光照亮云层的瞬时项，由 WeatherRig 驱动（0 无闪电）。
+uniform float lightning_flash : hint_range(0.0, 1.0) = 0.0;
 
 float hash13(vec3 p) {
 	p = fract(p * 0.1031);
@@ -202,6 +204,14 @@ void sky() {
 
 	// 云层叠在渐变与太阳光晕之上；云层自身已经按天光调过色。
 	color += cloud_layer(dir, sun_dir);
+
+	// 雷暴：云内闪光从云层背后透出，只照亮上半球且带噪声起伏，避免整屏纯白。
+	if (lightning_flash > 0.001) {
+		float sky_mask = smoothstep(-0.02, 0.10, dir.y) * (0.25 + 0.75 * smoothstep(0.0, 0.55, dir.y));
+		float flicker = 0.55 + 0.45 * noise_at(dir.xz * 1.7 + vec2(cloud_offset.x * 0.07, 3.1));
+		vec3 bolt = vec3(0.52, 0.64, 0.96) + cloud_lit_color * 0.35;
+		color += bolt * lightning_flash * sky_mask * flicker * 1.45;
+	}
 
 	COLOR = max(color, vec3(0.0)) * sky_exposure;
 }
