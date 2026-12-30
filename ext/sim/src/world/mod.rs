@@ -2323,6 +2323,8 @@ impl WorldBody {
         dict.set("pressure_hpa", weather.pressure_hpa);
         dict.set("hydrology", weather.hydrology_active);
         dict.set("grip_scale", weather.grip_scale);
+        dict.set("wind_gust", weather.wind_gust_mps);
+        dict.set("wind_gust_period", weather.wind_gust_period_s);
         dict.set(
             "wind",
             Vector3::new(weather.wind.x, weather.wind.y, weather.wind.z),
@@ -2379,6 +2381,12 @@ impl WorldBody {
         }
         if let Some(value) = params.get("grip_scale") {
             weather.grip_scale = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("wind_gust") {
+            let period = params
+                .get("wind_gust_period")
+                .map_or(weather.wind_gust_period_s, |v| v.to::<f64>() as f32);
+            weather = weather.with_wind_gust(value.to::<f64>() as f32, period);
         }
         world.set_weather(weather.clamped());
     }

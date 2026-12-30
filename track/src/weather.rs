@@ -50,6 +50,11 @@ pub struct Weather {
     /// When true, `advance_surface(dt)` evolves `wetness` from rainfall and evaporation.
     /// Existing snapshot-style `Weather::wet` keeps this off for deterministic tests.
     pub hydrology_active: bool,
+    /// Peak gust amplitude, m/s added to (or removed from) the mean wind speed.
+    /// `0` keeps the steady `wind` field. Gusts are deterministic in time/position.
+    pub wind_gust_mps: f32,
+    /// Period of the dominant gust cycle, seconds. `<= 0` falls back to 6 s.
+    pub wind_gust_period_s: f32,
 }
 
 impl Default for Weather {
@@ -81,6 +86,8 @@ impl Weather {
             relative_humidity: 0.45,
             pressure_hpa: 0.0,
             hydrology_active: false,
+            wind_gust_mps: 0.0,
+            wind_gust_period_s: 6.0,
         }
     }
 
@@ -211,9 +218,17 @@ impl Weather {
         } else {
             0.0
         };
-        // ~20 deg of excess at full sun on dry asphalt.
+        // ~20 deg of excess at full sun on dry asphalt. Wind strips the
+        // surface boundary layer so a breezy day runs cooler; rain cools the
+        // road directly by evaporation and advection. Both terms are exactly
+        // zero by default (still air, no rain), preserving the old curve.
         let dry = (1.0 - self.wetness.clamp(0.0, 1.0)).max(0.0);
-        self.air_temperature_c + sun * 0.025 * dry
+        let wind_speed = self.wind.length().max(0.0);
+        let wind_cooling = 1.0 + wind_speed * 0.022;
+        let liquid_rain = self.rain_rate_mm_h.max(0.0) * (1.0 - self.snow_fraction.clamp(0.0, 1.0));
+        let rain_cooling = (liquid_rain / 40.0).min(1.5) * 2.4
+            * (0.4 + 0.6 * self.wetness.clamp(0.0, 1.0));
+        self.air_temperature_c + sun * 0.025 * dry / wind_cooling - rain_cooling
     }
 
     /// Temperature a component sitting in the open should relax toward, °C.
@@ -233,6 +248,38 @@ impl Weather {
     pub fn with_wind(mut self, wind: Vec3) -> Self {
         self.wind = if wind.is_finite() { wind } else { Vec3::ZERO };
         self
+    }
+
+    /// Add deterministic gusts of `amplitude_mps` on a `period_s` cycle.
+    pub fn with_wind_gust(mut self, amplitude_mps: f32, period_s: f32) -> Self {
+        self.wind_gust_mps = finite_clamp(amplitude_mps, 0.0, 25.0, 0.0);
+        self.wind_gust_period_s = finite_clamp(period_s, 0.4, 120.0, 6.0);
+        self
+    }
+
+    /// Effective wind vector at a point and time, including deterministic gusts.
+    ///
+    /// Gusts modulate speed along the mean wind direction with a multi-frequency
+    /// travelling wave, so an entire track feels gusts roll through instead of
+    /// every car seeing the same random jitter. At `wind_gust_mps == 0` this is
+    /// bit-identical to `self.wind`.
+    pub fn wind_at(&self, position: Vec3, time_s: f32) -> Vec3 {
+        if !(self.wind_gust_mps.is_finite() && self.wind_gust_mps > 0.0) {
+            return self.wind;
+        }
+        let speed = self.wind.length();
+        if !(speed.is_finite() && speed > 0.05) || !time_s.is_finite() {
+            return self.wind;
+        }
+        let period = self.wind_gust_period_s.max(0.4);
+        let omega = std::f32::consts::TAU / period;
+        // Spatial phase makes the gust front travel across the track.
+        let phase = position.x * 0.045 + position.z * 0.052;
+        let wave = 0.58 * (omega * time_s + phase).sin()
+            + 0.27 * ((omega * 2.37) * time_s - phase * 1.7).sin()
+            + 0.15 * ((omega * 0.61) * time_s + phase * 0.6).sin();
+        let gust_speed = (speed + self.wind_gust_mps * wave).clamp(0.0, 120.0);
+        self.wind * (gust_speed / speed)
     }
 
     pub fn with_grip_scale(mut self, grip_scale: f32) -> Self {
@@ -260,7 +307,16 @@ impl Weather {
         } else {
             1.0
         };
-        (surface * scale).clamp(0.1, 2.0)
+        // Include the tyre working window so AI planning slows on a cold
+        // morning or a scorched surface. Normalised to the 32 deg default so
+        // the dry benchmark grip stays exactly 1.0.
+        let reference_temp_grip = track_temperature_grip(32.0);
+        let temp_factor = if reference_temp_grip > 0.0 {
+            track_temperature_grip(self.track_temperature_c) / reference_temp_grip
+        } else {
+            1.0
+        };
+        (surface * scale * temp_factor).clamp(0.1, 2.0)
     }
 
     pub fn with_air_density(mut self, density_kg_m3: f32) -> Self {
@@ -283,6 +339,8 @@ impl Weather {
         self.rain_rate_mm_h = finite_clamp(self.rain_rate_mm_h, 0.0, 200.0, 0.0);
         self.snow_fraction = finite_clamp(self.snow_fraction, 0.0, 1.0, 0.0);
         self.relative_humidity = finite_clamp(self.relative_humidity, 0.0, 1.0, 0.45);
+        self.wind_gust_mps = finite_clamp(self.wind_gust_mps, 0.0, 25.0, 0.0);
+        self.wind_gust_period_s = finite_clamp(self.wind_gust_period_s, 0.4, 120.0, 6.0);
         self.pressure_hpa = if self.pressure_hpa.is_finite() && self.pressure_hpa > 0.0 {
             self.pressure_hpa.clamp(850.0, 1080.0)
         } else {
@@ -318,6 +376,8 @@ impl Weather {
                 m(from.pressure_hpa, to.pressure_hpa)
             },
             hydrology_active: from.hydrology_active || to.hydrology_active,
+            wind_gust_mps: m(from.wind_gust_mps, to.wind_gust_mps),
+            wind_gust_period_s: m(from.wind_gust_period_s, to.wind_gust_period_s),
         }
     }
 
@@ -546,6 +606,30 @@ mod tests {
         let legacy = Weather::dry().air_density_at_altitude(4_500.0);
         assert!((legacy - 0.716).abs() < 0.01, "legacy rho={legacy}");
     }
+
+    #[test]
+    fn wind_gusts_are_deterministic_and_travel_with_position() {
+        let calm = Weather::dry().with_wind(Vec3::new(4.0, 0.0, 0.0));
+        assert_eq!(calm.wind_at(Vec3::ZERO, 3.0), calm.wind);
+
+        let gusty = calm.with_wind_gust(3.0, 5.0);
+        let a = gusty.wind_at(Vec3::new(10.0, 0.0, 20.0), 3.0);
+        let b = gusty.wind_at(Vec3::new(10.0, 0.0, 20.0), 3.0);
+        assert_eq!(a, b, "same input must be bit-identical");
+        assert!(a.x >= 0.0 && a.y == 0.0 && a.z == 0.0, "gust stays along wind: {a:?}");
+        let farside = gusty.wind_at(Vec3::new(260.0, 0.0, 20.0), 3.0);
+        assert!((a.x - farside.x).abs() > 0.05, "gust front should travel across track");
+    }
+
+    #[test]
+    fn wind_and_rain_cool_the_road() {
+        let still = Weather::dry();
+        let breezy = still.with_wind(Vec3::new(12.0, 0.0, 0.0));
+        assert!(breezy.sun_equilibrium_temperature_c() < still.sun_equilibrium_temperature_c());
+        let mut rainy = still.with_rain_rate(24.0, 0.0).with_wetness(0.9);
+        rainy.hydrology_active = false;
+        assert!(rainy.sun_equilibrium_temperature_c() < still.sun_equilibrium_temperature_c());
+    }
 }
 
 #[cfg(test)]
@@ -566,5 +650,18 @@ mod ai_grip_tests {
             ..Weather::dry()
         };
         assert!(broken.road_grip_factor().is_finite());
+    }
+
+    #[test]
+    fn ai_grip_follows_the_tyre_temperature_window() {
+        let base = Weather::dry().road_grip_factor();
+        let cold = Weather::dry()
+            .with_temperatures(0.0, 0.0)
+            .road_grip_factor();
+        let hot = Weather::dry()
+            .with_temperatures(32.0, 80.0)
+            .road_grip_factor();
+        assert!(cold < base, "cold road should slow AI: {cold} vs {base}");
+        assert!(hot < base, "overheated road should slow AI: {hot} vs {base}");
     }
 }

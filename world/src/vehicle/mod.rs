@@ -1494,7 +1494,7 @@ impl VehicleRuntime {
         &self,
         physics: &mut PhysicsWorld,
         _weather: &Weather,
-        linear: Vec3,
+        _linear: Vec3,
         relative_air: Vec3,
         dirty_air_exposure: f32,
         air_density_kg_m3: f32,
@@ -1510,8 +1510,6 @@ impl VehicleRuntime {
         let forward_signed = orientation * Vec3::NEG_Z;
         let forward = Vec3::new(forward_signed.x, 0.0, forward_signed.z).normalize_or_zero();
         let right = orientation * Vec3::X;
-        // The car's own velocity, not the wind-corrected one: sideslip is a
-        // property of the chassis, and a crosswind alone should not yaw it.
         let speed = self.snapshot.linear_velocity.length();
         let air_speed_mps = relative_air.length();
 
@@ -1602,10 +1600,15 @@ impl VehicleRuntime {
         // sideslip. Acting behind the centre of mass, it also yaws the car back
         // towards travelling straight, which is the weathervane effect that
         // makes a car with real aerodynamic data feel stable at speed.
+        //
+        // Crosswind is part of the relative airflow, so side force and the
+        // restoring yaw moment see the wind: a steady beam wind pushes the car
+        // downwind while the weathervane moment turns its nose into it. The
+        // stationary guard stays on forward speed so parked cars do not creep.
         let side_forward = self.snapshot.forward_speed_mps.max(0.0);
-        let lateral_speed = linear.dot(right);
-        if spec.aero.side_force_coeff > 0.0 && side_forward.abs() + lateral_speed.abs() > 0.5 {
-            let sideslip = lateral_speed.atan2(side_forward.abs().max(0.5));
+        let lateral_speed = relative_air.dot(right);
+        if spec.aero.side_force_coeff > 0.0 && side_forward > 0.5 {
+            let sideslip = lateral_speed.atan2(side_forward.max(0.5));
             let side_force_n =
                 spec.aero
                     .side_force_n(relative_air.length(), side_forward.abs(), sideslip);

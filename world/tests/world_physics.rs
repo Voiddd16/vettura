@@ -505,7 +505,7 @@ fn drs_cuts_drag_when_the_car_has_it() {
     // system: the DRS car must stay slightly faster, because drag is lower.
     let speed_after = |spec: VehicleSpec, drs: bool| -> f32 {
         let mut world = World::new(SurfaceMap::new()).unwrap();
-        let car = world.add_vehicle(spec, Pose::default()).unwrap();
+        let car = world.add_vehicle(spec.clone(), Pose::default()).unwrap();
         settle(&mut world, car);
         world
             .set_controls(
@@ -1091,6 +1091,48 @@ fn aero_side_force_straightens_a_sliding_car() {
     assert!(
         slid.dot(glam::Vec3::NEG_Z) > 1.0,
         "the car lost all forward speed: {slid:?}"
+    );
+}
+
+#[test]
+fn crosswind_pushes_and_yaws_a_moving_car_with_aero_data() {
+    let spec = VehicleSpec {
+        aero: AeroSpec {
+            downforce_coeff: 6.0,
+            side_force_coeff: 8.0,
+            center_of_pressure_m: 1.2,
+            ..AeroSpec::default()
+        },
+        ..VehicleSpec::default()
+    };
+    let run = |wind: Vec3| -> (Vec3, Vec3) {
+        let mut world = World::new(SurfaceMap::new()).unwrap();
+        let car = world.add_vehicle(spec.clone(), Pose::default()).unwrap();
+        settle(&mut world, car);
+        world
+            .set_controls(
+                car,
+                Controls {
+                    throttle: 1.0,
+                    ..Controls::default()
+                },
+            )
+            .unwrap();
+        step(&mut world, 240 * 3);
+        world.set_weather(Weather::dry().with_wind(wind));
+        step(&mut world, 90);
+        let snapshot = world.snapshot(car).unwrap();
+        (snapshot.linear_velocity, snapshot.angular_velocity)
+    };
+    let (base_velocity, base_yaw) = run(Vec3::ZERO);
+    let (wind_velocity, wind_yaw) = run(Vec3::new(8.0, 0.0, 0.0));
+    assert!(
+        (wind_velocity.x - base_velocity.x).abs() > 0.03,
+        "beam wind should change lateral velocity: base={base_velocity:?} wind={wind_velocity:?}"
+    );
+    assert!(
+        (wind_yaw.y - base_yaw.y).abs() > 1.0e-4,
+        "weathervane moment should yaw the car into the wind: base={base_yaw:?} wind={wind_yaw:?}"
     );
 }
 

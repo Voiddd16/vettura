@@ -170,6 +170,8 @@ pub struct World {
     fixed_dt: f32,
     max_substeps: u32,
     accumulator: f32,
+    /// Deterministic simulation clock in seconds, drives travelling gusts.
+    sim_time_s: f64,
     impacts: Vec<ImpactEvent>,
     /// Rubber laid down by the cars on this world's track, when a track with
     /// `groove.ini` was installed.
@@ -261,6 +263,7 @@ impl World {
             fixed_dt: 1.0 / 600.0,
             max_substeps: 32,
             accumulator: 0.0,
+            sim_time_s: 0.0,
             impacts: Vec::new(),
             groove: None,
         })
@@ -754,6 +757,7 @@ impl World {
             )));
         }
 
+        self.sim_time_s += dt as f64;
         self.advance_weather(dt);
         // The road soaks up the sun (or sheds it in the rain), and every part
         // of the tyre and brake model reads its temperature. This comes first
@@ -1357,6 +1361,11 @@ impl World {
     }
 
     /// Air density at this track's altitude, kg/m³.
+    /// Effective wind at a world position, including deterministic gusts.
+    pub fn wind_at(&self, position: Vec3) -> Vec3 {
+        self.weather.wind_at(position, self.sim_time_s as f32)
+    }
+
     pub fn air_density_kg_m3(&self) -> f32 {
         // QNH/temperature/humidity model when atmosphere data is authored; otherwise
         // the legacy base density × scale-height exponential remains bit-compatible.
@@ -1400,18 +1409,28 @@ impl World {
         // in someone's wake. This is per-car physics, not a race rule.
         // The altitude-scaled density is read before the borrow is split.
         let altitude_density = self.air_density_kg_m3();
+        let wind_time = self.sim_time_s as f32;
+        let winds: Vec<Vec3> = self
+            .vehicles
+            .iter()
+            .map(|v| self.weather.wind_at(v.snapshot.position, wind_time))
+            .collect();
         let Self {
             physics, vehicles, ..
         } = self;
         let exposures = &dirty_air_exposures(vehicles)[..];
 
-        for (vehicle, _drag_exposure) in vehicles.iter_mut().zip(exposures) {
+        for ((vehicle, _drag_exposure), wind) in vehicles
+            .iter_mut()
+            .zip(exposures)
+            .zip(winds.iter())
+        {
             let linear = {
                 let body = physics.body(vehicle.body)?;
                 j2p(body.linear_velocity())
             };
 
-            let relative_air = linear - weather.wind;
+            let relative_air = linear - *wind;
             let air_speed = relative_air.length();
             // Drag comes from the car's own wing tables when it has them, and
             // from the aggregate frontal area otherwise. DRS opens the rear
@@ -1454,9 +1473,13 @@ impl World {
 
         // Aero (per-axle downforce with ride-height fade) and the fuel load
         // inertia need the snapshot, so they are applied per vehicle.
-        for (vehicle, exposure) in vehicles.iter_mut().zip(exposures) {
+        for ((vehicle, exposure), wind) in vehicles
+            .iter_mut()
+            .zip(exposures)
+            .zip(winds.iter())
+        {
             let linear = vehicle.snapshot.linear_velocity;
-            let relative_air = linear - weather.wind;
+            let relative_air = linear - *wind;
             vehicle.apply_aero_forces(
                 physics,
                 &weather,
