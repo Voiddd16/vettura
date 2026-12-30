@@ -12,6 +12,13 @@
 // 增加 roughness/specular 来“反光”。wetness 来自 project.godot 的 global
 // uniform，由 WeatherRig 统一广播。
 //
+// 草地外观参考来源（模仿，不复制资产）：
+// - CSP GrassFX（mods/imitate/acc-shaders/custom/grass/*、acc-extension-config
+//   的 [GRASS_FX]）：SHAPE_SIZE / SHAPE_CUT / SHAPE_TIDY 的修剪形态语义，
+//   以及软包裹光照 + 逆光透射的草叶着色；
+// - OverTake「Grass Textures Pack for default tracks (2D Meshes)」（medievalcpu）：
+//   更密的高分辨率草叶图集，以及远处草色向脚下草皮对齐，消除距离色带。
+//
 // 与上一版的差别：
 // 1. 噪声全部换成一张可平铺噪声场贴图（`field_tex`）：顶点少算 ~28 次 hash、
 //    片元少算 ~12 次 hash，移动端收益最大，视觉上反而更连贯（无 hash 台阶）；
@@ -44,6 +51,12 @@ uniform float variation_strength : hint_range(0.0, 0.5) = 0.14;
 // 比脚下地面暗一档，边界因此变成一条硬边。
 uniform float root_darkness : hint_range(0.0, 0.8) = 0.28;
 uniform float clump_strength : hint_range(0.0, 1.0) = 0.55;
+// CSP GRASS_FX 形态语义：整株高度倍率、修剪程度、修剪整齐度（压低株高/歪斜差异）。
+uniform float shape_size : hint_range(0.25, 3.0) = 1.0;
+uniform float shape_cut : hint_range(0.0, 1.0) = 0.0;
+uniform float shape_tidy : hint_range(0.0, 1.0) = 0.0;
+// 远处草叶反照率向地面色收拢的强度，避免淡出前出现色相带。
+uniform float ground_blend : hint_range(0.0, 1.0) = 0.65;
 
 // 车推草：xyz = 车世界坐标，w = 影响半径（0 = 关闭）；strength 由 GrassFX
 // 按车速给（停着的车也压草，但不会把草掀起来）。
@@ -58,6 +71,7 @@ varying vec3 v_color;
 varying vec2 v_field_uv;
 varying float v_height;
 varying float v_fade;
+varying float v_far;
 
 // 世界方向 → 卡片模型空间。卡片基（right/up/back）是正交单位基，转置即可。
 vec3 world_to_model(vec3 v, vec3 right, vec3 up, vec3 back) {
@@ -123,14 +137,20 @@ void vertex() {
 	float far = smoothstep(far_start, far_end, dist);
 	VERTEX.x *= mix(1.0, 1.85, far);
 
+	// CSP GRASS_FX 形态：SHAPE_SIZE 整株高度，SHAPE_CUT 修剪后的矮化，
+	// SHAPE_TIDY 让同一片草的株高差异更整齐（赛道“刚剪过 / 久未剪”）。
+	float height_scale = shape_size * mix(1.0, 0.60, shape_cut);
+	VERTEX.y *= height_scale;
+
 	// 世界空间团块：同一片草地有疏有密，株高也跟着变。
 	float clump = textureLod(field_tex, field_uv, 0.0).b;
-	VERTEX.y *= mix(0.72, 1.18, smoothstep(0.12, 0.86, clump));
+	float clump_height = mix(0.72, 1.18, smoothstep(0.12, 0.86, clump));
+	VERTEX.y *= mix(1.0, clump_height, 1.0 - shape_tidy * 0.55);
 
 	// 叶片从根到尖收窄，避免“上下同宽”的纸片。
 	VERTEX.x *= mix(1.0, 0.26, height);
-	// 每株一点固定歪斜：全竖直的卡片像针床，微倾才像草。
-	float lean = (fract(phase * 7.13) - 0.5) * 0.7;
+	// 每株一点固定歪斜：全竖直的卡片像针床，微倾才像草；修剪整齐度越低越整齐。
+	float lean = (fract(phase * 7.13) - 0.5) * 0.7 * mix(1.0, 0.5, shape_tidy);
 	VERTEX.x += lean * height;
 
 	// 世界空间风场：两层不同尺度/滚动速度的噪声（文章的 wind_noise +
@@ -168,6 +188,8 @@ void vertex() {
 	v_height = height;
 	// 距离淡出放顶点：每株算一次，不必逐像素再算相机距离。
 	v_fade = 1.0 - smoothstep(fade_start, fade_end, dist);
+	// 远景色对齐区间比淡出更早开始，让草在消失前先和脚下草皮同色。
+	v_far = smoothstep(far_start, fade_end, dist);
 }
 
 void fragment() {
@@ -196,10 +218,17 @@ void fragment() {
 	// 枯草色按线性空间给（图集现在是线性贴图），别用 sRGB 观感的亮棕。
 	color = mix(color, vec3(0.12, 0.10, 0.055) * (0.7 + 0.3 * variation), dry * 0.32);
 
+	// 远方草色对齐（Grass Textures Pack 0.3c 的 50 m 色差修正）：ground_tint
+	// 是草地贴图的平均色倍率，乘 0.45 近似线性反照率，草叶淡出前先收过去，
+	// 不会在远处留下一圈比草皮亮或暗的色带。
+	vec3 ground_col = ground_tint.rgb * tint.rgb * 0.45;
+	color = mix(color, ground_col, clamp(v_far, 0.0, 1.0) * ground_blend);
+
 	float wet = clamp(wetness, 0.0, 1.0);
 	// 去饱和：草不能是荧光绿；保留一点色相但让明度主导。
 	float luma = dot(color, vec3(0.299, 0.587, 0.114));
-	color = mix(vec3(luma), color, 0.72);
+	// Grass Textures Pack 的「slight bit saturation」：比旧版略增饱和度，但不荧光。
+	color = mix(vec3(luma), color, 0.77);
 	// 雨天着色（CSP `ac.configureGrassShading` 同义）：湿草更暗、更冷、更灰，
 	// 不能只是整体乘一个 0.8——那样在阴雨光比下仍然像荧光绿。
 	color = mix(color, vec3(luma * 0.86, luma * 0.94, luma * 1.04), wet * 0.30);
@@ -210,7 +239,23 @@ void fragment() {
 	// 草叶不是薄平面：世界 up 当受光法线，再和卡片法线柔和混合。
 	vec3 up_view = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 	NORMAL = normalize(mix(up_view, NORMAL, 0.25));
-	BACKLIGHT = tex.rgb * v_color * vec3(0.08, 0.13, 0.04);
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.03;
+}
+
+// 草叶光照：软包裹漫反射 + 逆光透射（CSP 草叶着色思路）。
+// 用 LIGHT/VIEW 关系做透射，太阳在草后方时叶尖发亮；LIGHT_COLOR 已带
+// WeatherRig 算出的时刻色温，黄昏天然偏暖。ATTENUATION 保留阴影接触。
+void light() {
+	float ndl = dot(NORMAL, LIGHT);
+	float diffuse = clamp(ndl, 0.0, 1.0);
+	float wrap = clamp((ndl + 0.35) / 1.35, 0.0, 1.0);
+	float back = pow(clamp(dot(-LIGHT, VIEW), 0.0, 1.0), 2.0)
+		* (0.35 + 0.65 * clamp(v_height, 0.0, 1.0));
+	// 湿叶透光弱一些；不提高粗糙度/高光，保持 ROUGH 类约束。
+	float wet = clamp(wetness, 0.0, 1.0);
+	float trans = back * mix(1.0, 0.5, wet);
+	vec3 tinted = mix(vec3(1.0), vec3(1.18, 1.06, 0.72), 0.55);
+	vec3 light_term = vec3(diffuse * 0.75 + wrap * 0.25) + tinted * (trans * 0.62);
+	DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * light_term;
 }

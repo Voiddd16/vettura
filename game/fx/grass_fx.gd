@@ -56,6 +56,10 @@ var _variant_weight_total := 1.0
 var _density_clamped := 1.0
 var _group_count := 0
 var _mask_main_threshold := 0.0
+# CSP [GRASS_FX] 形态：SHAPE_SIZE / SHAPE_CUT / SHAPE_TIDY（支持 "0.5, 1" 区间写法取均值）。
+var _shape_size := 1.0
+var _shape_cut := 0.0
+var _shape_tidy := 0.0
 var _full_track := false
 var _full_built := false
 var _is_mobile := false
@@ -201,6 +205,12 @@ func _apply_records(records: Array) -> void:
 				_grid_rows = maxi(1, int(str(grid[1]).to_float()))
 		if values.has("mask_main_threshold"):
 			_mask_main_threshold = _float(values["mask_main_threshold"], _mask_main_threshold)
+		if values.has("shape_size"):
+			_shape_size = clampf(_range_average(values["shape_size"], _shape_size), 0.25, 3.0)
+		if values.has("shape_cut"):
+			_shape_cut = clampf(_range_average(values["shape_cut"], _shape_cut), 0.0, 1.0)
+		if values.has("shape_tidy"):
+			_shape_tidy = clampf(_range_average(values["shape_tidy"], _shape_tidy), 0.0, 1.0)
 		if String(record.get("name", "")).begins_with("GRASS_FX_TEXTURE_GROUP"):
 			_group_count += 1
 		# CONFIGURATION 里的 texture_group_N_chance；按变体权重使用。
@@ -256,6 +266,9 @@ func _create_multimeshes() -> void:
 	# 远处不缩小、靠加宽补偿密度：起点比淡出更早，两个区间重叠才不会中景秃。
 	_material.set_shader_parameter("far_start", 22.0 if _is_mobile else 28.0)
 	_material.set_shader_parameter("far_end", 48.0 if _is_mobile else 66.0)
+	_material.set_shader_parameter("shape_size", _shape_size)
+	_material.set_shader_parameter("shape_cut", _shape_cut)
+	_material.set_shader_parameter("shape_tidy", _shape_tidy)
 
 	var cells := mini(_grid_cols * _grid_rows, 8)
 	if _group_count > cells:
@@ -848,11 +861,19 @@ func _mix_lattice(coarse: Image, fine: Image) -> Image:
 	return image
 
 
+## 程序化草叶图集。
+##
+## 参考 OverTake `Grass Textures Pack for default tracks (2D Meshes)`（medievalcpu）：
+## - 「More Dense / high resolution」：同样 2×2 图集，格子从 128 提到 256 px，每格
+##   草叶从 7 片提到 20 片（移动端按作者的 light 版思路降到 128 px / 12 片）；
+## - 每片草叶有独立的高度、弯曲、宽度、色相与明度，避免整格像复制粘贴；
+## - 比原版略增饱和度（“slight bit saturation … not too much”）；
+## - 贴图带 mipmap：远处 minification 不再闪烁，配合远处色对齐收口。
 func _make_procedural_atlas() -> Texture2D:
 	_grid_cols = 2
 	_grid_rows = 2
-	# 64 px 的格子贴到 0.6 m 卡片上，近景会被放大成“糊叶”；128 px 才够锐。
-	var cell := 128
+	var cell := 128 if _is_mobile else 256
+	var blades_per_card := 12 if _is_mobile else 20
 	var image := Image.create(cell * 2, cell * 2, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0, 0, 0, 0))
 	var rng := RandomNumberGenerator.new()
@@ -860,36 +881,69 @@ func _make_procedural_atlas() -> Texture2D:
 	for variant in 4:
 		var cx := (variant % 2) * cell
 		var cy := (variant / 2) * cell
-		for blade in 7:
-			var base_x := cx + rng.randf_range(12.0, float(cell) - 12.0)
-			var bend := rng.randf_range(-18.0, 18.0)
-			var height := rng.randf_range(float(cell) * 0.55, float(cell) * 0.96)
-			# 程序化图集不走导入器：`grass_atlas` 带 `source_color`，但 ImageTexture
-			# 的 RGBA8 在多数驱动上不会被硬件当 sRGB 解码，所以这里按 sRGB 观感
-			# 选色后**自己转一次线性**（转两次会掉到 0.01，草比草皮暗三四倍；
-			# 一次都不转又会荧光绿）。×2.4 是把图集的平均色抬到阴天草地的反照率
-			# 区间（线性 0.20 上下，对应 sRGB 0.5 的亮绿）。
+		for blade in blades_per_card:
+			# 根部沿卡片底部均匀铺开再加抖动：保证每张卡片两侧都长满，不会出现
+			# 半边空白的“秃卡片”，同时不排成等距栅栏。
+			var spread := clampf(
+				(float(blade) + 0.5) / float(blades_per_card) + rng.randf_range(-0.035, 0.035),
+				0.05, 0.95)
+			var base_x := cx + float(cell) * spread
+			var bend := rng.randf_range(-0.16, 0.16) * float(cell)
+			var height := rng.randf_range(0.42, 0.99) * float(cell)
+			var width_base := rng.randf_range(0.014, 0.032) * float(cell)
+			var width_tip := maxf(0.7, width_base * rng.randf_range(0.10, 0.22))
+			# 比原版略高的饱和度（R/G 略抬、B 略低），单叶之间再有轻微色相/明度差。
 			var srgb := Color(
-				rng.randf_range(0.30, 0.42),
-				rng.randf_range(0.40, 0.56),
-				rng.randf_range(0.19, 0.28),
+				rng.randf_range(0.28, 0.41),
+				rng.randf_range(0.45, 0.62),
+				rng.randf_range(0.16, 0.25),
 				1.0
 			).srgb_to_linear()
-			var green := Color(
-				clampf(srgb.r * 2.4, 0.0, 1.0),
-				clampf(srgb.g * 2.4, 0.0, 1.0),
-				clampf(srgb.b * 2.4, 0.0, 1.0),
+			var gain := rng.randf_range(0.80, 1.12)
+			var root_col := Color(
+				clampf(srgb.r * 2.4 * gain * 0.82, 0.0, 1.0),
+				clampf(srgb.g * 2.4 * gain * 0.88, 0.0, 1.0),
+				clampf(srgb.b * 2.4 * gain * 0.78, 0.0, 1.0),
+				1.0
+			)
+			var tip_col := Color(
+				clampf(srgb.r * 2.4 * gain * 1.08, 0.0, 1.0),
+				clampf(srgb.g * 2.4 * gain * 1.04, 0.0, 1.0),
+				clampf(srgb.b * 2.4 * gain * 0.92, 0.0, 1.0),
 				1.0
 			)
 			for y in int(height):
 				var t := float(y) / height
 				var x := base_x + bend * t * t
-				var width := lerpf(6.0, 1.6, t)
-				for w in range(-int(width), int(width) + 1):
-					var px := int(round(x)) + w
+				var half_w := lerpf(width_base, width_tip, pow(t, 0.8)) * 0.5
+				# 叶尖 12% 做 alpha 收尖，避免硬切平头。
+				var tip_fade := clampf((1.0 - t) / 0.12, 0.0, 1.0)
+				var color := root_col.lerp(tip_col, t)
+				var px0 := int(floor(x - half_w - 1.0))
+				var px1 := int(ceil(x + half_w + 1.0))
+				for px in range(px0, px1 + 1):
 					var py := cy + cell - 1 - y
-					if px >= cx and px < cx + cell and py >= cy and py < cy + cell:
-						image.set_pixel(px, py, green)
+					if px < cx or px >= cx + cell or py < cy or py >= cy + cell:
+						continue
+					# 1 px 抗锯齿软边：越靠叶缘覆盖越低。
+					var d := absf(float(px) + 0.5 - x)
+					var cov := clampf(half_w + 0.75 - d, 0.0, 1.0)
+					var a := clampf(cov * tip_fade, 0.0, 1.0)
+					if a <= 0.002:
+						continue
+					var old := image.get_pixel(px, py)
+					var out_a := a + old.a * (1.0 - a)
+					if out_a <= 0.002:
+						continue
+					var w := a / out_a
+					image.set_pixel(px, py, Color(
+						color.r * w + old.r * (1.0 - w),
+						color.g * w + old.g * (1.0 - w),
+						color.b * w + old.b * (1.0 - w),
+						out_a
+					))
+	# 远处缩小到几像素时靠 mipmap 稳住枝叶覆盖率，不然整片草会闪。
+	image.generate_mipmaps()
 	return ImageTexture.create_from_image(image)
 
 
@@ -897,6 +951,19 @@ func _parts(value: Variant) -> Array:
 	if value is Array:
 		return value
 	return str(value).split(",", false)
+
+
+## CSP 的 SHAPE_* 允许写单个值或 "min, max" 区间；这里取区间均值。
+func _range_average(value: Variant, fallback: float) -> float:
+	var parts := _parts(value)
+	var total := 0.0
+	var count := 0
+	for part in parts:
+		var text := str(part).strip_edges()
+		if text.is_valid_float():
+			total += text.to_float()
+			count += 1
+	return total / float(count) if count > 0 else fallback
 
 
 func _float(value: Variant, fallback: float) -> float:
