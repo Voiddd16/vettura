@@ -55,6 +55,12 @@ pub struct Weather {
     pub wind_gust_mps: f32,
     /// Period of the dominant gust cycle, seconds. `<= 0` falls back to 6 s.
     pub wind_gust_period_s: f32,
+    /// Standing-water fill fraction, `0..=1`, applied to authored puddle patches.
+    /// Hydrated puddles fill with rain and drain slowly after it stops.
+    pub puddle_fill: f32,
+    /// Snow cover on the racing surface, `0..=1`. Accumulates below freezing
+    /// and melts with warmth, sun and wind; costs grip and raises AI caution.
+    pub snow_cover: f32,
 }
 
 impl Default for Weather {
@@ -88,6 +94,8 @@ impl Weather {
             hydrology_active: false,
             wind_gust_mps: 0.0,
             wind_gust_period_s: 6.0,
+            puddle_fill: 1.0,
+            snow_cover: 0.0,
         }
     }
 
@@ -119,6 +127,12 @@ impl Weather {
     pub fn with_rain_rate(mut self, rain_rate_mm_h: f32, snow_fraction: f32) -> Self {
         self.rain_rate_mm_h = finite_clamp(rain_rate_mm_h, 0.0, 200.0, 0.0);
         self.snow_fraction = finite_clamp(snow_fraction, 0.0, 1.0, 0.0);
+        if !self.hydrology_active {
+            // A session that just enabled live hydrology starts with no
+            // standing water or snow until the weather puts it there.
+            self.puddle_fill = 0.0;
+            self.snow_cover = 0.0;
+        }
         self.hydrology_active = true;
         self.rain_intensity = (self.rain_rate_mm_h / 50.0).sqrt().clamp(0.0, 1.0);
         self
@@ -128,6 +142,16 @@ impl Weather {
     pub fn with_atmosphere(mut self, pressure_hpa: f32, relative_humidity: f32) -> Self {
         self.pressure_hpa = finite_clamp(pressure_hpa, 850.0, 1080.0, 1013.25);
         self.relative_humidity = finite_clamp(relative_humidity, 0.0, 1.0, 0.45);
+        self
+    }
+
+    pub fn with_puddle_fill(mut self, puddle_fill: f32) -> Self {
+        self.puddle_fill = finite_clamp(puddle_fill, 0.0, 1.0, 1.0);
+        self
+    }
+
+    pub fn with_snow_cover(mut self, snow_cover: f32) -> Self {
+        self.snow_cover = finite_clamp(snow_cover, 0.0, 1.0, 0.0);
         self
     }
 
@@ -184,6 +208,36 @@ impl Weather {
             self.wetness = (self.wetness - dry * dt).max(0.0);
         }
         self.rain_intensity = (self.rain_rate_mm_h.max(0.0) / 50.0).sqrt().clamp(0.0, 1.0);
+
+        // Standing water fills once the surface is soaked and drains slowly
+        // afterwards (puddles dry slower than the thin film).
+        let sun = (self.sun_w_m2 / 800.0).clamp(0.0, 1.2);
+        let rain_factor = (liquid / 8.0).clamp(0.0, 1.0);
+        let fill_target =
+            (((self.wetness.clamp(0.0, 1.0) - 0.25) / 0.60).clamp(0.0, 1.0) * rain_factor);
+        let fill_step = if self.puddle_fill < fill_target {
+            (0.00050 + 0.00002 * liquid) * dt
+        } else {
+            0.00004 * (0.35 + sun * 0.8) * dt
+        };
+        let fill = self.puddle_fill.clamp(0.0, 1.0);
+        self.puddle_fill = if fill < fill_target {
+            (fill + fill_step).min(fill_target)
+        } else {
+            (fill - fill_step).max(fill_target)
+        };
+
+        // Snow accumulates below freezing and melts once the air is above it.
+        let solid = self.rain_rate_mm_h.max(0.0) * self.snow_fraction.clamp(0.0, 1.0);
+        if solid > 0.05 && self.air_temperature_c <= 2.0 {
+            let accumulation = (solid / 25.0).min(1.5) * 0.00080 * dt;
+            self.snow_cover = (self.snow_cover.clamp(0.0, 1.0) + accumulation).min(1.0);
+        } else {
+            let warmth = (self.air_temperature_c.max(0.0) / 10.0) * 0.00010;
+            let wind = Vec3::new(self.wind.x, 0.0, self.wind.z).length();
+            let melt = (warmth + sun * 0.00007 + wind * 0.000004) * dt;
+            self.snow_cover = (self.snow_cover.clamp(0.0, 1.0) - melt).max(0.0);
+        }
     }
 
     pub fn with_temperatures(mut self, air_c: f32, track_c: f32) -> Self {
@@ -316,7 +370,8 @@ impl Weather {
         } else {
             1.0
         };
-        (surface * scale * temp_factor).clamp(0.1, 2.0)
+        let snow = (1.0 - 0.38 * self.snow_cover.clamp(0.0, 1.0)).max(0.4);
+        (surface * scale * temp_factor * snow).clamp(0.1, 2.0)
     }
 
     pub fn with_air_density(mut self, density_kg_m3: f32) -> Self {
@@ -341,6 +396,8 @@ impl Weather {
         self.relative_humidity = finite_clamp(self.relative_humidity, 0.0, 1.0, 0.45);
         self.wind_gust_mps = finite_clamp(self.wind_gust_mps, 0.0, 25.0, 0.0);
         self.wind_gust_period_s = finite_clamp(self.wind_gust_period_s, 0.4, 120.0, 6.0);
+        self.puddle_fill = finite_clamp(self.puddle_fill, 0.0, 1.0, 1.0);
+        self.snow_cover = finite_clamp(self.snow_cover, 0.0, 1.0, 0.0);
         self.pressure_hpa = if self.pressure_hpa.is_finite() && self.pressure_hpa > 0.0 {
             self.pressure_hpa.clamp(850.0, 1080.0)
         } else {
@@ -378,6 +435,8 @@ impl Weather {
             hydrology_active: from.hydrology_active || to.hydrology_active,
             wind_gust_mps: m(from.wind_gust_mps, to.wind_gust_mps),
             wind_gust_period_s: m(from.wind_gust_period_s, to.wind_gust_period_s),
+            puddle_fill: m(from.puddle_fill, to.puddle_fill),
+            snow_cover: m(from.snow_cover, to.snow_cover),
         }
     }
 
@@ -408,7 +467,8 @@ impl Weather {
         let effective_water_m = (water_depth_m.max(0.0) + water_film_mm.max(0.0) * 0.001).max(0.0);
         let aquaplaning = aquaplaning_factor(speed_mps, effective_water_m);
 
-        (base * temperature * self.grip_scale * aquaplaning).clamp(0.01, 2.5)
+        let snow = (1.0 - 0.42 * self.snow_cover.clamp(0.0, 1.0)).max(0.35);
+        (base * temperature * self.grip_scale * aquaplaning * snow).clamp(0.01, 2.5)
     }
 
     /// Dynamic water film thickness a tyre reaches in the steady state, mm.
@@ -622,6 +682,47 @@ mod tests {
     }
 
     #[test]
+    fn puddles_fill_in_rain_and_drain_when_dry() {
+        let mut weather = Weather::dry().with_rain_rate(30.0, 0.0);
+        assert_eq!(weather.puddle_fill, 0.0, "hydrology starts drained");
+        for _ in 0..1200 {
+            weather.advance_surface(1.0);
+        }
+        let filled = weather.puddle_fill;
+        assert!(filled > 0.3, "rain should fill puddles: {filled}");
+        weather.rain_rate_mm_h = 0.0;
+        for _ in 0..1200 {
+            weather.advance_surface(1.0);
+        }
+        assert!(weather.puddle_fill < filled, "standing water should drain");
+    }
+
+    #[test]
+    fn snow_accumulates_below_freezing_and_melts_in_warmth() {
+        let mut cold = Weather::dry()
+            .with_rain_rate(20.0, 1.0)
+            .with_temperatures(-3.0, -2.0);
+        for _ in 0..900 {
+            cold.advance_surface(1.0);
+        }
+        let cover = cold.snow_cover;
+        assert!(cover > 0.3, "snow should settle: {cover}");
+        cold.rain_rate_mm_h = 0.0;
+        cold.air_temperature_c = 12.0;
+        cold.track_temperature_c = 12.0;
+        cold.sun_w_m2 = 700.0;
+        for _ in 0..1800 {
+            cold.advance_surface(1.0);
+        }
+        assert!(cold.snow_cover < cover * 0.8, "warmth should melt snow");
+        let mut warm = Weather::dry().with_rain_rate(20.0, 1.0);
+        for _ in 0..600 {
+            warm.advance_surface(1.0);
+        }
+        assert_eq!(warm.snow_cover, 0.0, "warm rain is not snow cover");
+    }
+
+    #[test]
     fn wind_and_rain_cool_the_road() {
         let still = Weather::dry();
         let breezy = still.with_wind(Vec3::new(12.0, 0.0, 0.0));
@@ -663,5 +764,15 @@ mod ai_grip_tests {
             .road_grip_factor();
         assert!(cold < base, "cold road should slow AI: {cold} vs {base}");
         assert!(hot < base, "overheated road should slow AI: {hot} vs {base}");
+    }
+
+    #[test]
+    fn snow_cover_costs_grip_for_cars_and_ai() {
+        let dry = Weather::dry();
+        let snowy = dry.with_snow_cover(1.0);
+        let surface = SurfaceKind::Asphalt.properties();
+        assert!(snowy.grip_for_wheel(&surface, 15.0, 0.0, 0.0)
+            < dry.grip_for_wheel(&surface, 15.0, 0.0, 0.0));
+        assert!(snowy.road_grip_factor() < dry.road_grip_factor());
     }
 }

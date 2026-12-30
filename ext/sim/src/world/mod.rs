@@ -2323,6 +2323,8 @@ impl WorldBody {
         dict.set("pressure_hpa", weather.pressure_hpa);
         dict.set("hydrology", weather.hydrology_active);
         dict.set("grip_scale", weather.grip_scale);
+        dict.set("puddle_fill", weather.puddle_fill);
+        dict.set("snow_cover", weather.snow_cover);
         dict.set("wind_gust", weather.wind_gust_mps);
         dict.set("wind_gust_period", weather.wind_gust_period_s);
         dict.set(
@@ -2381,6 +2383,12 @@ impl WorldBody {
         }
         if let Some(value) = params.get("grip_scale") {
             weather.grip_scale = value.to::<f64>() as f32;
+        }
+        if let Some(value) = params.get("puddle_fill") {
+            weather = weather.with_puddle_fill(value.to::<f64>() as f32);
+        }
+        if let Some(value) = params.get("snow_cover") {
+            weather = weather.with_snow_cover(value.to::<f64>() as f32);
         }
         if let Some(value) = params.get("wind_gust") {
             let period = params

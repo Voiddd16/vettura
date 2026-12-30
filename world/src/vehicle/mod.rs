@@ -904,6 +904,9 @@ impl VehicleRuntime {
         let reference_position = position + orientation * (Vec3::NEG_Y * self.spec.cg_height_m);
 
         let mut wheels = [WheelSnapshot::default(); 4];
+        // Authored puddle patches hold the maximum depth; how much water is
+        // actually standing in them follows the live hydrology fill state.
+        let puddle_fill = self.weather_stub.puddle_fill.clamp(0.0, 1.0);
         for (index, slot) in wheels.iter_mut().enumerate() {
             let spec = &self.spec.wheels[index];
             let radius = spec.radius_m.max(0.01);
@@ -920,7 +923,7 @@ impl VehicleRuntime {
                 *slot = WheelSnapshot {
                     contact_point: wheel_center,
                     surface: sample.surface,
-                    water_depth_m: sample.water_depth_m,
+                    water_depth_m: sample.water_depth_m * puddle_fill,
                     ..WheelSnapshot::default()
                 };
                 continue;
@@ -965,7 +968,7 @@ impl VehicleRuntime {
                 contact_point,
                 contact_normal,
                 surface: surface_sample.surface,
-                water_depth_m: surface_sample.water_depth_m,
+                water_depth_m: surface_sample.water_depth_m * puddle_fill,
                 suspension_length_m: state.suspension_length,
                 hit_hard_point: state.hit_hard_point,
                 // Jolt's lambda only covers its own linear spring; the
